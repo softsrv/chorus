@@ -107,7 +107,7 @@ func main() {
 
 	// The family calendar reads a household's chosen Google calendar; with
 	// Google Calendar unavailable it reports "unavailable".
-	familyCalendar := app.NewFamilyCalendar(queries, googleCalendar)
+	familyCalendar := app.NewFamilyCalendar(queries, pool, googleCalendar)
 
 	// ── Background context (token cleanup + rate-limiter sweepers) ────────────
 	// cleanupCtx is cancelled after the HTTP server drains, giving background

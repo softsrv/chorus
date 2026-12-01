@@ -14,14 +14,23 @@ import (
 
 const clearGoogleCalendarRefusal = `-- name: ClearGoogleCalendarRefusal :execrows
 UPDATE google_calendar_connections
-SET failure_cause = NULL, failure_actor = NULL, updated_at = NOW()
-WHERE user_id = $1 AND broken = false AND failure_actor = 'family_calendar_setter'
+SET failure_cause = NULL, failure_actor = NULL, failure_calendar_id = NULL, updated_at = NOW()
+WHERE user_id = $1 AND refresh_token_enc = $2 AND broken = false
+  AND failure_actor = 'family_calendar_setter' AND failure_calendar_id = $3
 `
 
-// Clears a stale setter-scoped record on a connection that is not broken. A
-// broken connection and a connecting member's record stay until a reconnect.
-func (q *Queries) ClearGoogleCalendarRefusal(ctx context.Context, userID uuid.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, clearGoogleCalendarRefusal, userID)
+type ClearGoogleCalendarRefusalParams struct {
+	UserID            uuid.UUID   `json:"user_id"`
+	RefreshTokenEnc   []byte      `json:"refresh_token_enc"`
+	FailureCalendarID pgtype.Text `json:"failure_calendar_id"`
+}
+
+// Clears a stale setter-scoped record once a call on that same calendar
+// (failure_calendar_id) succeeded with the credential refresh_token_enc. A
+// record about another household's calendar, a broken connection and a
+// connecting member's record stay until a reconnect.
+func (q *Queries) ClearGoogleCalendarRefusal(ctx context.Context, arg ClearGoogleCalendarRefusalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearGoogleCalendarRefusal, arg.UserID, arg.RefreshTokenEnc, arg.FailureCalendarID)
 	if err != nil {
 		return 0, err
 	}
@@ -30,7 +39,7 @@ func (q *Queries) ClearGoogleCalendarRefusal(ctx context.Context, userID uuid.UU
 
 const deleteGoogleCalendarConnectionByUser = `-- name: DeleteGoogleCalendarConnectionByUser :one
 DELETE FROM google_calendar_connections WHERE user_id = $1
-RETURNING id, user_id, access_token_enc, refresh_token_enc, token_expiry, access_level, broken, created_at, updated_at, failure_cause, failure_actor
+RETURNING id, user_id, access_token_enc, refresh_token_enc, token_expiry, access_level, broken, created_at, updated_at, failure_cause, failure_actor, failure_calendar_id
 `
 
 // Returns the deleted row so its token can be revoked at Google afterwards.
@@ -49,12 +58,13 @@ func (q *Queries) DeleteGoogleCalendarConnectionByUser(ctx context.Context, user
 		&i.UpdatedAt,
 		&i.FailureCause,
 		&i.FailureActor,
+		&i.FailureCalendarID,
 	)
 	return i, err
 }
 
 const getGoogleCalendarConnectionByUser = `-- name: GetGoogleCalendarConnectionByUser :one
-SELECT id, user_id, access_token_enc, refresh_token_enc, token_expiry, access_level, broken, created_at, updated_at, failure_cause, failure_actor FROM google_calendar_connections WHERE user_id = $1
+SELECT id, user_id, access_token_enc, refresh_token_enc, token_expiry, access_level, broken, created_at, updated_at, failure_cause, failure_actor, failure_calendar_id FROM google_calendar_connections WHERE user_id = $1
 `
 
 func (q *Queries) GetGoogleCalendarConnectionByUser(ctx context.Context, userID uuid.UUID) (GoogleCalendarConnection, error) {
@@ -72,13 +82,14 @@ func (q *Queries) GetGoogleCalendarConnectionByUser(ctx context.Context, userID 
 		&i.UpdatedAt,
 		&i.FailureCause,
 		&i.FailureActor,
+		&i.FailureCalendarID,
 	)
 	return i, err
 }
 
 const markGoogleCalendarConnectionBroken = `-- name: MarkGoogleCalendarConnectionBroken :execrows
 UPDATE google_calendar_connections
-SET broken = true, failure_cause = $2, failure_actor = $3, updated_at = NOW()
+SET broken = true, failure_cause = $2, failure_actor = $3, failure_calendar_id = NULL, updated_at = NOW()
 WHERE user_id = $1 AND broken = false AND refresh_token_enc = $4
 `
 
@@ -89,7 +100,8 @@ type MarkGoogleCalendarConnectionBrokenParams struct {
 	RefreshTokenEnc []byte      `json:"refresh_token_enc"`
 }
 
-// Stores broken with why and who has to act. Guarded on broken = false so the
+// Stores broken with why and who has to act (a connecting-member cause: it
+// drops any calendar the record was about). Guarded on broken = false so the
 // first recorded cause stays until a reconnect; and on refresh_token_enc, the
 // credential the failure was seen on, so a reconnect that replaced it while
 // the failing call was in flight is never marked. Zero rows means it was
@@ -109,20 +121,32 @@ func (q *Queries) MarkGoogleCalendarConnectionBroken(ctx context.Context, arg Ma
 
 const recordGoogleCalendarRefusal = `-- name: RecordGoogleCalendarRefusal :execrows
 UPDATE google_calendar_connections
-SET failure_cause = $2, failure_actor = $3, updated_at = NOW()
-WHERE user_id = $1 AND broken = false AND failure_cause IS NULL
+SET failure_cause = $2, failure_actor = $3, failure_calendar_id = $4, updated_at = NOW()
+WHERE user_id = $1 AND refresh_token_enc = $5 AND broken = false AND failure_cause IS NULL
 `
 
 type RecordGoogleCalendarRefusalParams struct {
-	UserID       uuid.UUID   `json:"user_id"`
-	FailureCause pgtype.Text `json:"failure_cause"`
-	FailureActor pgtype.Text `json:"failure_actor"`
+	UserID            uuid.UUID   `json:"user_id"`
+	FailureCause      pgtype.Text `json:"failure_cause"`
+	FailureActor      pgtype.Text `json:"failure_actor"`
+	FailureCalendarID pgtype.Text `json:"failure_calendar_id"`
+	RefreshTokenEnc   []byte      `json:"refresh_token_enc"`
 }
 
-// Records a refusal that leaves the connection usable (broken stays false).
-// Only a connection with no record takes one, so the first cause wins.
+// Records a refusal about one family calendar that leaves the connection
+// usable (broken stays false); failure_calendar_id is the calendar it is
+// about. Only a connection with no record takes one, so the first cause wins,
+// and only on refresh_token_enc, the credential the refused call was made
+// with, so a reconnect that replaced it in the meantime is never marked. Zero
+// rows means there was nothing to write.
 func (q *Queries) RecordGoogleCalendarRefusal(ctx context.Context, arg RecordGoogleCalendarRefusalParams) (int64, error) {
-	result, err := q.db.Exec(ctx, recordGoogleCalendarRefusal, arg.UserID, arg.FailureCause, arg.FailureActor)
+	result, err := q.db.Exec(ctx, recordGoogleCalendarRefusal,
+		arg.UserID,
+		arg.FailureCause,
+		arg.FailureActor,
+		arg.FailureCalendarID,
+		arg.RefreshTokenEnc,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -169,10 +193,11 @@ ON CONFLICT (user_id) DO UPDATE SET
     token_expiry      = EXCLUDED.token_expiry,
     access_level      = EXCLUDED.access_level,
     broken            = false,
-    failure_cause     = NULL,
-    failure_actor     = NULL,
-    updated_at        = NOW()
-RETURNING id, user_id, access_token_enc, refresh_token_enc, token_expiry, access_level, broken, created_at, updated_at, failure_cause, failure_actor
+    failure_cause       = NULL,
+    failure_actor       = NULL,
+    failure_calendar_id = NULL,
+    updated_at          = NOW()
+RETURNING id, user_id, access_token_enc, refresh_token_enc, token_expiry, access_level, broken, created_at, updated_at, failure_cause, failure_actor, failure_calendar_id
 `
 
 type UpsertGoogleCalendarConnectionParams struct {
@@ -208,6 +233,7 @@ func (q *Queries) UpsertGoogleCalendarConnection(ctx context.Context, arg Upsert
 		&i.UpdatedAt,
 		&i.FailureCause,
 		&i.FailureActor,
+		&i.FailureCalendarID,
 	)
 	return i, err
 }

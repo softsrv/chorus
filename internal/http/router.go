@@ -57,7 +57,7 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 	familyCal := cfg.FamilyCalendar
 	if familyCal == nil {
 		// Same service main builds: it reports "unavailable" without Google.
-		familyCal = app.NewFamilyCalendar(cfg.Queries, cfg.GoogleCalendar)
+		familyCal = app.NewFamilyCalendar(cfg.Queries, cfg.Pool, cfg.GoogleCalendar)
 	}
 	familyH := handlers.NewFamilyCalendarHandler(familyCal)
 	familySvc := cfg.FamilySvc

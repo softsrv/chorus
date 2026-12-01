@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/softsrv/chorus/internal/app"
@@ -331,7 +332,7 @@ func newFamilyTestServer(t *testing.T, fake *fakeFamilyGoogle) *calendarServer {
 		UserSvc:        app.NewUserService(q),
 		HouseholdSvc:   app.NewHouseholdService(q, pool),
 		GoogleCalendar: gc,
-		FamilyCalendar: app.NewFamilyCalendar(q, gc),
+		FamilyCalendar: app.NewFamilyCalendar(q, pool, gc),
 		JWTSecret:      secret,
 	})
 	srv := httptest.NewServer(handler)
@@ -889,7 +890,8 @@ func requireNoCodeLeak(t *testing.T, what, body string) {
 }
 
 // requireFailure asserts what the connection stores: cause and actor "" mean
-// null.
+// null. A setter-scoped record is about the family calendar calY and carries
+// it; every other record carries no calendar.
 func requireFailure(t *testing.T, s *calendarServer, userID uuid.UUID, broken bool, cause, actor string) {
 	t.Helper()
 	c := s.connection(userID)
@@ -897,6 +899,13 @@ func requireFailure(t *testing.T, s *calendarServer, userID uuid.UUID, broken bo
 		c.FailureActor.String != actor || c.FailureActor.Valid != (actor != "") {
 		t.Errorf("connection = broken %v cause %+v actor %+v, want broken %v cause %q actor %q",
 			c.Broken, c.FailureCause, c.FailureActor, broken, cause, actor)
+	}
+	wantCal := ""
+	if actor == "family_calendar_setter" {
+		wantCal = calY.ID
+	}
+	if c.FailureCalendarID.String != wantCal || c.FailureCalendarID.Valid != (wantCal != "") {
+		t.Errorf("connection failure calendar = %+v, want %q", c.FailureCalendarID, wantCal)
 	}
 }
 
@@ -1035,9 +1044,14 @@ func TestFamilyCalendar_ListingRateLimitNotBroken(t *testing.T) {
 func TestFamilyCalendar_SuccessClearsSetterRecord(t *testing.T) {
 	seed := func(t *testing.T, s *calendarServer, userID uuid.UUID, broken bool, cause, actor string) {
 		t.Helper()
+		// A setter-scoped record is about the family calendar calY.
+		var calendarID any
+		if actor == "family_calendar_setter" {
+			calendarID = calY.ID
+		}
 		if _, err := s.pool.Exec(context.Background(),
-			"UPDATE google_calendar_connections SET broken = $2, failure_cause = $3, failure_actor = $4 WHERE user_id = $1",
-			userID, broken, cause, actor); err != nil {
+			"UPDATE google_calendar_connections SET broken = $2, failure_cause = $3, failure_actor = $4, failure_calendar_id = $5 WHERE user_id = $1",
+			userID, broken, cause, actor, calendarID); err != nil {
 			t.Fatalf("seed record: %v", err)
 		}
 	}
@@ -1094,7 +1108,13 @@ func TestFamilyCalendar_SuccessClearsSetterRecord(t *testing.T) {
 		// The SQL guard itself: even a setter-scoped record on a broken row
 		// is not cleared.
 		seed(t, s, setter.User.ID, true, "calendar_forbidden", "family_calendar_setter")
-		if n, err := db.New(s.pool).ClearGoogleCalendarRefusal(context.Background(), setter.User.ID); err != nil || n != 0 {
+		var cred []byte
+		if err := s.pool.QueryRow(context.Background(), "SELECT refresh_token_enc FROM google_calendar_connections WHERE user_id = $1", setter.User.ID).Scan(&cred); err != nil {
+			t.Fatalf("read credential: %v", err)
+		}
+		if n, err := db.New(s.pool).ClearGoogleCalendarRefusal(context.Background(), db.ClearGoogleCalendarRefusalParams{
+			UserID: setter.User.ID, RefreshTokenEnc: cred, FailureCalendarID: pgtype.Text{String: calY.ID, Valid: true},
+		}); err != nil || n != 0 {
 			t.Errorf("ClearGoogleCalendarRefusal on a broken row = %d, %v, want 0, nil", n, err)
 		}
 		requireFailure(t, s, setter.User.ID, true, "calendar_forbidden", "family_calendar_setter")

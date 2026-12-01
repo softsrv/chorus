@@ -97,13 +97,16 @@ type TaggedEntry struct {
 // Google is an entry's title, when a member tags the entry. A nil
 // GoogleCalendar means Google Calendar is unavailable here.
 type FamilyCalendar struct {
-	q  *db.Queries
-	gc *GoogleCalendar
+	q    *db.Queries
+	pool pgxBeginner
+	gc   *GoogleCalendar
 }
 
-// NewFamilyCalendar constructs a FamilyCalendar. gc may be nil.
-func NewFamilyCalendar(q *db.Queries, gc *GoogleCalendar) *FamilyCalendar {
-	return &FamilyCalendar{q: q, gc: gc}
+// NewFamilyCalendar constructs a FamilyCalendar. gc may be nil. pool begins
+// the transaction in which Set saves a selection and clears the record that
+// was about it.
+func NewFamilyCalendar(q *db.Queries, pool pgxBeginner, gc *GoogleCalendar) *FamilyCalendar {
+	return &FamilyCalendar{q: q, pool: pool, gc: gc}
 }
 
 // ListMyCalendars returns the caller's own Google calendars.
@@ -111,8 +114,8 @@ func (s *FamilyCalendar) ListMyCalendars(ctx context.Context, userID uuid.UUID) 
 	if s.gc == nil {
 		return MyCalendars{Status: FamilyCalendarUnavailable, Calendars: []GoogleCalendarInfo{}}, nil
 	}
-	cals, err := s.myCalendars(ctx, userID)
-	if rerr := s.gc.recordRefusal(ctx, userID, scopeCalendarList, err); rerr != nil {
+	cals, cred, err := s.myCalendars(ctx, userID)
+	if rerr := s.gc.recordRefusal(ctx, userID, cred, scopeCalendarList, "", err); rerr != nil {
 		return MyCalendars{}, rerr
 	}
 	switch {
@@ -128,17 +131,19 @@ func (s *FamilyCalendar) ListMyCalendars(ctx context.Context, userID uuid.UUID) 
 	return MyCalendars{Status: CalendarConnected, Calendars: cals}, nil
 }
 
-func (s *FamilyCalendar) myCalendars(ctx context.Context, userID uuid.UUID) ([]GoogleCalendarInfo, error) {
+// myCalendars lists the caller's calendars. cred is the refresh token the
+// call's token came from (see withToken), for the refusal write that follows.
+func (s *FamilyCalendar) myCalendars(ctx context.Context, userID uuid.UUID) ([]GoogleCalendarInfo, []byte, error) {
 	var cals []GoogleCalendarInfo
-	err := s.gc.withToken(ctx, userID, func(token, _ string) error {
+	cred, err := s.gc.withToken(ctx, userID, func(token, _ string) error {
 		var err error
 		cals, err = s.gc.listCalendars(ctx, token)
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, cred, err
 	}
-	return cals, nil
+	return cals, cred, nil
 }
 
 // Set makes calendarID, which must be on the caller's own Google calendar
@@ -163,8 +168,8 @@ func (s *FamilyCalendar) Set(ctx context.Context, userID, householdID uuid.UUID,
 		return HouseholdCalendarStatus{}, fmt.Errorf("get household calendar: %w", err)
 	}
 
-	cals, err := s.myCalendars(ctx, userID)
-	if rerr := s.gc.recordRefusal(ctx, userID, scopeCalendarList, err); rerr != nil {
+	cals, cred, err := s.myCalendars(ctx, userID)
+	if rerr := s.gc.recordRefusal(ctx, userID, cred, scopeCalendarList, "", err); rerr != nil {
 		return HouseholdCalendarStatus{}, rerr
 	}
 	switch {
@@ -192,9 +197,28 @@ func (s *FamilyCalendar) Set(ctx context.Context, userID, householdID uuid.UUID,
 	if err != nil {
 		return HouseholdCalendarStatus{}, fmt.Errorf("generate household calendar id: %w", err)
 	}
+	// The selection and the clearing of a record about this same calendar are
+	// one transaction (opened after the Google call, never across it): a
+	// failing clear leaves the previous selection and record as they were.
+	if err := s.saveSelection(ctx, id, userID, householdID, chosen, cred); err != nil {
+		return HouseholdCalendarStatus{}, err
+	}
+	return s.Status(ctx, userID, householdID)
+}
+
+// saveSelection stores chosen as the household's family calendar and clears a
+// stale record about that same calendar on the setter's connection, in one
+// transaction.
+func (s *FamilyCalendar) saveSelection(ctx context.Context, id, userID, householdID uuid.UUID, chosen *GoogleCalendarInfo, cred []byte) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	qtx := s.q.WithTx(tx)
 	// The upsert only replaces a row set by the same member, so a concurrent
 	// set by someone else still can't be overwritten.
-	if _, err := s.q.UpsertHouseholdCalendar(ctx, db.UpsertHouseholdCalendarParams{
+	if _, err := qtx.UpsertHouseholdCalendar(ctx, db.UpsertHouseholdCalendarParams{
 		ID:           id,
 		HouseholdID:  householdID,
 		SetBy:        userID,
@@ -202,15 +226,18 @@ func (s *FamilyCalendar) Set(ctx context.Context, userID, householdID uuid.UUID,
 		CalendarName: truncate(chosen.Name, 200),
 	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return HouseholdCalendarStatus{}, ErrForbidden
+			return ErrForbidden
 		}
-		return HouseholdCalendarStatus{}, fmt.Errorf("upsert household calendar: %w", err)
+		return fmt.Errorf("upsert household calendar: %w", err)
 	}
-	// Choosing again fixes a calendar the setter's record was about.
-	if err := s.gc.clearRefusal(ctx, userID); err != nil {
-		return HouseholdCalendarStatus{}, err
+	// Choosing the calendar again fixes what a record about it was for.
+	if err := s.gc.clearRefusal(ctx, qtx, userID, cred, chosen.ID); err != nil {
+		return err
 	}
-	return s.Status(ctx, userID, householdID)
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit tx: %w", err)
+	}
+	return nil
 }
 
 // Clear removes the household's family calendar. Only the member who set it
@@ -309,7 +336,7 @@ func (s *FamilyCalendar) ListEntries(ctx context.Context, userID, householdID uu
 	}
 	var entries []GoogleEntry
 	var access string
-	err = s.gc.withToken(ctx, row.SetBy, func(token, acc string) error {
+	cred, err := s.gc.withToken(ctx, row.SetBy, func(token, acc string) error {
 		var err error
 		access = acc
 		entries, err = s.gc.listEvents(ctx, token, row.CalendarID, from, to)
@@ -334,15 +361,17 @@ func (s *FamilyCalendar) ListEntries(ctx context.Context, userID, householdID uu
 			var apiErr *googleAPIError
 			errors.As(err, &apiErr)
 			slog.WarnContext(ctx, "google calendar: listing refused", "status", apiErr.status)
-			if rerr := s.gc.recordRefusal(ctx, row.SetBy, scopeCalendar, err); rerr != nil {
+			if rerr := s.gc.recordRefusal(ctx, row.SetBy, cred, scopeCalendar, row.CalendarID, err); rerr != nil {
 				return HouseholdEntries{}, rerr
 			}
 			return none(FamilyCalendarBroken), nil
 		}
 		return HouseholdEntries{}, err
 	}
-	// The listing worked, so a setter-scoped record about the calendar is stale.
-	if err := s.gc.clearRefusal(ctx, row.SetBy); err != nil {
+	// The listing worked, so a setter-scoped record about this calendar is
+	// stale. The clear is the listing's only write: if it fails the error is
+	// returned (nothing is swallowed) and the record simply stays as it was.
+	if err := s.gc.clearRefusal(ctx, s.q, row.SetBy, cred, row.CalendarID); err != nil {
 		return HouseholdEntries{}, err
 	}
 	out := make([]FamilyEntry, 0, len(entries))
@@ -408,7 +437,7 @@ func (s *FamilyCalendar) SetEntryTags(ctx context.Context, userID, householdID u
 	// One closure, so a retry after a stale-token 401 reruns the whole
 	// read-then-patch. It returns Google's raw error: the mapping below must
 	// run after withToken, or the 401 would never reach the retry.
-	err = s.gc.withToken(ctx, row.SetBy, func(token, access string) error {
+	cred, err := s.gc.withToken(ctx, row.SetBy, func(token, access string) error {
 		patching = false
 		if access != CalendarReadWrite {
 			return ErrForbidden
@@ -434,7 +463,7 @@ func (s *FamilyCalendar) SetEntryTags(ctx context.Context, userID, householdID u
 		if errors.As(err, &lookup) {
 			scope = scopeCalendar
 		}
-		if rerr := s.gc.recordRefusal(ctx, row.SetBy, scope, err); rerr != nil {
+		if rerr := s.gc.recordRefusal(ctx, row.SetBy, cred, scope, row.CalendarID, err); rerr != nil {
 			return TaggedEntry{}, rerr
 		}
 	}

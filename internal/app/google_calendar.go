@@ -662,44 +662,57 @@ func (g *GoogleCalendar) validAccessToken(ctx context.Context, userID uuid.UUID)
 // access level (CalendarReadWrite or CalendarReadOnly). A stored token that
 // has not expired is returned as it is, so Google may still refuse it.
 func (g *GoogleCalendar) validConnection(ctx context.Context, userID uuid.UUID) (string, string, error) {
-	token, access, _, err := g.connection(ctx, userID, false)
-	return token, access, err
+	t, err := g.connection(ctx, userID, false)
+	return t.token, t.access, err
 }
 
-// connection returns userID's access token and access level, and whether the
-// token is fresh: it came from refresh() in this call. A stored token is
-// reused unless it has expired, cannot be read, or forceRefresh is set. The
-// errors are errCalendarNotConnected, errCalendarBroken and
+// callToken is an access token ready for one Calendar API call, with what
+// belongs to it: the access level, whether it is fresh (it came from
+// refresh() in this call), and refreshEnc, the stored refresh token of the
+// connection row the token was read or minted from. refreshEnc identifies the
+// credential: a write about how a call made with this token went is only
+// valid while that credential is still the stored one.
+type callToken struct {
+	token      string
+	access     string
+	fresh      bool
+	refreshEnc []byte
+}
+
+// connection returns userID's access token for a Calendar API call. A stored
+// token is reused unless it has expired, cannot be read, or forceRefresh is
+// set. The errors are errCalendarNotConnected, errCalendarBroken and
 // errGoogleUnavailable (a transient refresh failure).
-func (g *GoogleCalendar) connection(ctx context.Context, userID uuid.UUID, forceRefresh bool) (string, string, bool, error) {
+func (g *GoogleCalendar) connection(ctx context.Context, userID uuid.UUID, forceRefresh bool) (callToken, error) {
 	conn, err := g.q.GetGoogleCalendarConnectionByUser(ctx, userID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", "", false, errCalendarNotConnected
+			return callToken{}, errCalendarNotConnected
 		}
-		return "", "", false, fmt.Errorf("get connection: %w", err)
+		return callToken{}, fmt.Errorf("get connection: %w", err)
 	}
 	if conn.Broken {
-		return "", conn.AccessLevel, false, errCalendarBroken
+		return callToken{access: conn.AccessLevel}, errCalendarBroken
 	}
 	if !forceRefresh && !accessTokenExpired(conn) {
 		if token, err := g.cipher.Decrypt(conn.AccessTokenEnc); err == nil && token != "" {
-			return token, conn.AccessLevel, false, nil
+			return callToken{token: token, access: conn.AccessLevel, refreshEnc: conn.RefreshTokenEnc}, nil
 		}
 		// An unreadable access token is replaced by refreshing.
 	}
 	// From here on every value comes from the row refresh returns: a
-	// reconnect that replaced the credential replaces its access level too.
+	// reconnect that replaced the credential replaces its access level and
+	// refresh token too.
 	token, conn, broken, err := g.refresh(ctx, conn)
 	switch {
 	case errors.Is(err, errRefreshTransient):
-		return "", conn.AccessLevel, false, errGoogleUnavailable
+		return callToken{access: conn.AccessLevel}, errGoogleUnavailable
 	case err != nil:
-		return "", conn.AccessLevel, false, err
+		return callToken{access: conn.AccessLevel}, err
 	case broken:
-		return "", conn.AccessLevel, false, errCalendarBroken
+		return callToken{access: conn.AccessLevel}, errCalendarBroken
 	}
-	return token, conn.AccessLevel, true, nil
+	return callToken{token: token, access: conn.AccessLevel, fresh: true, refreshEnc: conn.RefreshTokenEnc}, nil
 }
 
 // withToken runs fn with userID's access token and access level. When fn
@@ -710,22 +723,29 @@ func (g *GoogleCalendar) connection(ctx context.Context, userID uuid.UUID, force
 // twice, so it must be safe to repeat. The connection's own errors
 // (errCalendarNotConnected, errCalendarBroken, errGoogleUnavailable) come
 // back as connection returns them, also from the forced refresh.
-func (g *GoogleCalendar) withToken(ctx context.Context, userID uuid.UUID, fn func(token, access string) error) error {
-	token, access, fresh, err := g.connection(ctx, userID, false)
+//
+// It also returns the refresh token of the connection row the last attempt's
+// token came from (the retry's, after a forced refresh; the replacement's,
+// when a reconnect replaced the credential during a refresh). A caller that
+// records how the call went hands it back to recordRefusal or clearRefusal,
+// so a write never lands on a credential the call was not made with. It is
+// nil when no attempt was made.
+func (g *GoogleCalendar) withToken(ctx context.Context, userID uuid.UUID, fn func(token, access string) error) ([]byte, error) {
+	t, err := g.connection(ctx, userID, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	err = fn(token, access)
+	err = fn(t.token, t.access)
 	var apiErr *googleAPIError
-	if fresh || !errors.As(err, &apiErr) || apiErr.status != http.StatusUnauthorized {
-		return err
+	if t.fresh || !errors.As(err, &apiErr) || apiErr.status != http.StatusUnauthorized {
+		return t.refreshEnc, err
 	}
 	slog.InfoContext(ctx, "google calendar: stored access token refused, refreshing once")
-	token, access, _, err = g.connection(ctx, userID, true)
+	t, err = g.connection(ctx, userID, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return fn(token, access)
+	return t.refreshEnc, fn(t.token, t.access)
 }
 
 // googleAPIError is a non-2xx answer from the Calendar API. rateLimited is
@@ -814,40 +834,46 @@ func refusalFor(scope refusalScope, err error) (cause FailureCause, actor Failur
 }
 
 // recordRefusal stores why Google refused a call made with userID's token,
-// when refusalFor says it is a lasting refusal. A refusal of the token marks
-// the connection broken; one of the family calendar leaves it usable. The
-// first recorded cause stays until a reconnect. Anything else, and a
-// connection that is gone, is no write. A failed write is returned.
-func (g *GoogleCalendar) recordRefusal(ctx context.Context, userID uuid.UUID, scope refusalScope, err error) error {
+// when refusalFor says it is a lasting refusal. cred is the refresh token
+// withToken returned: the credential the refused call was made with. Every
+// write is conditioned on it, so a reconnect that replaced the credential
+// while the call was in flight is left untouched, and that is not an error.
+// A refusal of the token marks the connection broken; one of the family
+// calendar (calendarID) leaves it usable and remembers which calendar it is
+// about. The first recorded cause stays until a reconnect. Anything else is
+// no write. A failed write is returned.
+func (g *GoogleCalendar) recordRefusal(ctx context.Context, userID uuid.UUID, cred []byte, scope refusalScope, calendarID string, err error) error {
 	cause, actor, ok := refusalFor(scope, err)
 	if !ok {
 		return nil
 	}
 	if actor == ActorFamilyCalendarSetter {
 		if _, werr := g.q.RecordGoogleCalendarRefusal(ctx, db.RecordGoogleCalendarRefusalParams{
-			UserID:       userID,
-			FailureCause: pgtype.Text{String: string(cause), Valid: true},
-			FailureActor: pgtype.Text{String: string(actor), Valid: true},
+			UserID:            userID,
+			FailureCause:      pgtype.Text{String: string(cause), Valid: true},
+			FailureActor:      pgtype.Text{String: string(actor), Valid: true},
+			FailureCalendarID: pgtype.Text{String: calendarID, Valid: true},
+			RefreshTokenEnc:   cred,
 		}); werr != nil {
 			return fmt.Errorf("record refusal: %w", werr)
 		}
 		return nil
 	}
-	conn, gerr := g.q.GetGoogleCalendarConnectionByUser(ctx, userID)
-	if gerr != nil {
-		if errors.Is(gerr, pgx.ErrNoRows) {
-			return nil
-		}
-		return fmt.Errorf("get connection: %w", gerr)
-	}
-	_, merr := g.markBroken(ctx, conn, cause, actor)
+	// markBroken reads only the user and the credential of conn.
+	_, merr := g.markBroken(ctx, db.GoogleCalendarConnection{UserID: userID, RefreshTokenEnc: cred}, cause, actor)
 	return merr
 }
 
-// clearRefusal drops userID's stale setter-scoped record after a call
-// succeeded. A broken connection and a connecting member's record stay.
-func (g *GoogleCalendar) clearRefusal(ctx context.Context, userID uuid.UUID) error {
-	if _, err := g.q.ClearGoogleCalendarRefusal(ctx, userID); err != nil {
+// clearRefusal drops userID's stale setter-scoped record about calendarID
+// after a call on that calendar succeeded with the credential cred. A record
+// about another calendar, a broken connection and a connecting member's
+// record stay. q is the caller's, so it can run in the caller's transaction.
+func (g *GoogleCalendar) clearRefusal(ctx context.Context, q *db.Queries, userID uuid.UUID, cred []byte, calendarID string) error {
+	if _, err := q.ClearGoogleCalendarRefusal(ctx, db.ClearGoogleCalendarRefusalParams{
+		UserID:            userID,
+		RefreshTokenEnc:   cred,
+		FailureCalendarID: pgtype.Text{String: calendarID, Valid: true},
+	}); err != nil {
 		return fmt.Errorf("clear refusal: %w", err)
 	}
 	return nil

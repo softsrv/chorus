@@ -70,7 +70,7 @@ func TestIntegration_GoogleCalendarFailureCauseMigrationKeepsRows(t *testing.T) 
 	var cols int
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns
 		WHERE table_schema = current_schema() AND table_name = 'google_calendar_connections'
-		AND column_name IN ('failure_cause', 'failure_actor')`).Scan(&cols); err != nil {
+		AND column_name IN ('failure_cause', 'failure_actor', 'failure_calendar_id')`).Scan(&cols); err != nil {
 		t.Fatalf("count columns before: %v", err)
 	}
 	if cols != 0 {

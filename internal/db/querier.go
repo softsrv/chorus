@@ -95,9 +95,11 @@ type Querier interface {
 	// today (quest_claim_expires_at), after which the expiry sweep returns the
 	// quest to the pool.
 	ClaimQuest(ctx context.Context, arg ClaimQuestParams) (HouseholdQuest, error)
-	// Clears a stale setter-scoped record on a connection that is not broken. A
-	// broken connection and a connecting member's record stay until a reconnect.
-	ClearGoogleCalendarRefusal(ctx context.Context, userID uuid.UUID) (int64, error)
+	// Clears a stale setter-scoped record once a call on that same calendar
+	// (failure_calendar_id) succeeded with the credential refresh_token_enc. A
+	// record about another household's calendar, a broken connection and a
+	// connecting member's record stay until a reconnect.
+	ClearGoogleCalendarRefusal(ctx context.Context, arg ClearGoogleCalendarRefusalParams) (int64, error)
 	CountHouseholdQuestsByIDs(ctx context.Context, arg CountHouseholdQuestsByIDsParams) (int64, error)
 	CountRecentPasswordResetsByEmail(ctx context.Context, email string) (int64, error)
 	CountRecentVerificationCodesByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -392,7 +394,8 @@ type Querier interface {
 	// row. A request decided or cancelled meanwhile returns no row.
 	LockPendingRedemption(ctx context.Context, arg LockPendingRedemptionParams) (RewardRedemption, error)
 	LockUserProvisioning(ctx context.Context, id uuid.UUID) (pgtype.Timestamptz, error)
-	// Stores broken with why and who has to act. Guarded on broken = false so the
+	// Stores broken with why and who has to act (a connecting-member cause: it
+	// drops any calendar the record was about). Guarded on broken = false so the
 	// first recorded cause stays until a reconnect; and on refresh_token_enc, the
 	// credential the failure was seen on, so a reconnect that replaced it while
 	// the failing call was in flight is never marked. Zero rows means it was
@@ -504,8 +507,12 @@ type Querier interface {
 	// quest_completions: never the quest or its cooldown. The caller holds the
 	// member row's lock.
 	RecomputeMemberQuestStreak(ctx context.Context, arg RecomputeMemberQuestStreakParams) error
-	// Records a refusal that leaves the connection usable (broken stays false).
-	// Only a connection with no record takes one, so the first cause wins.
+	// Records a refusal about one family calendar that leaves the connection
+	// usable (broken stays false); failure_calendar_id is the calendar it is
+	// about. Only a connection with no record takes one, so the first cause wins,
+	// and only on refresh_token_enc, the credential the refused call was made
+	// with, so a reconnect that replaced it in the meantime is never marked. Zero
+	// rows means there was nothing to write.
 	RecordGoogleCalendarRefusal(ctx context.Context, arg RecordGoogleCalendarRefusalParams) (int64, error)
 	// Rejects one pending completion: no points. If it started the quest's
 	// running cooldown (the quest's completed_at is its done_at) and that

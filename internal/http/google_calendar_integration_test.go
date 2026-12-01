@@ -932,17 +932,17 @@ func TestGoogleCalendar_EncryptedAtRest(t *testing.T) {
 		expiryText, accessLevelText, brokenText           string
 		createdAtText, updatedAtText                      string
 		// The failure record is NULL on a healthy connection; scan NULL-safe.
-		failureCauseText, failureActorText *string
+		failureCauseText, failureActorText, failureCalendarText *string
 	)
 	if err := s.pool.QueryRow(dbCtx(t),
 		`SELECT id::text, user_id::text, access_token_enc::text, refresh_token_enc::text,
 		        token_expiry::text, access_level::text, broken::text, created_at::text, updated_at::text,
-		        failure_cause::text, failure_actor::text
+		        failure_cause::text, failure_actor::text, failure_calendar_id::text
 		 FROM google_calendar_connections WHERE user_id = $1`,
 		user.User.ID).Scan(
 		&idText, &userIDText, &accessEncText, &refreshEncText,
 		&expiryText, &accessLevelText, &brokenText, &createdAtText, &updatedAtText,
-		&failureCauseText, &failureActorText,
+		&failureCauseText, &failureActorText, &failureCalendarText,
 	); err != nil {
 		t.Fatalf("read raw row: %v", err)
 	}
@@ -962,6 +962,7 @@ func TestGoogleCalendar_EncryptedAtRest(t *testing.T) {
 		{"updated_at", updatedAtText},
 		{"failure_cause", deref(failureCauseText)},
 		{"failure_actor", deref(failureActorText)},
+		{"failure_calendar_id", deref(failureCalendarText)},
 	}
 
 	for _, col := range columns {

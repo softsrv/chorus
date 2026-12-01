@@ -79,17 +79,18 @@ type FamilyMember struct {
 }
 
 type GoogleCalendarConnection struct {
-	ID              uuid.UUID          `json:"id"`
-	UserID          uuid.UUID          `json:"user_id"`
-	AccessTokenEnc  []byte             `json:"access_token_enc"`
-	RefreshTokenEnc []byte             `json:"refresh_token_enc"`
-	TokenExpiry     pgtype.Timestamptz `json:"token_expiry"`
-	AccessLevel     string             `json:"access_level"`
-	Broken          bool               `json:"broken"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	FailureCause    pgtype.Text        `json:"failure_cause"`
-	FailureActor    pgtype.Text        `json:"failure_actor"`
+	ID                uuid.UUID          `json:"id"`
+	UserID            uuid.UUID          `json:"user_id"`
+	AccessTokenEnc    []byte             `json:"access_token_enc"`
+	RefreshTokenEnc   []byte             `json:"refresh_token_enc"`
+	TokenExpiry       pgtype.Timestamptz `json:"token_expiry"`
+	AccessLevel       string             `json:"access_level"`
+	Broken            bool               `json:"broken"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	FailureCause      pgtype.Text        `json:"failure_cause"`
+	FailureActor      pgtype.Text        `json:"failure_actor"`
+	FailureCalendarID pgtype.Text        `json:"failure_calendar_id"`
 }
 
 type Household struct {
