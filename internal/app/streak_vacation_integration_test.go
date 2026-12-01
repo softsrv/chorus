@@ -13,29 +13,44 @@ import (
 	"github.com/softsrv/chorus/internal/db"
 )
 
+// vacWorld is one scenario's own household, admin and member (a streakWorld),
+// so the only vacation present is the scenario's own. anchor is the household
+// local date the world was made on, read once: every dayAt is relative to it.
+type vacWorld struct {
+	*streakWorld
+	anchor time.Time
+}
+
+func newVacWorld(t *testing.T, prefix string) *vacWorld {
+	t.Helper()
+	w := newStreakWorld(t, prefix)
+	now := time.Now().In(w.loc)
+	return &vacWorld{streakWorld: w, anchor: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, w.loc)}
+}
+
 // dayAt is local day n of a scenario whose today is local day today, at 10:00
 // in the household's zone (time is the wall clock, so day 0 lies in the past).
-func (w *streakWorld) dayAt(today, n int) time.Time {
-	now := time.Now().In(w.loc)
-	return time.Date(now.Year(), now.Month(), now.Day()-today+n, 10, 0, 0, 0, w.loc)
+func (w *vacWorld) dayAt(today, n int) time.Time {
+	return time.Date(w.anchor.Year(), w.anchor.Month(), w.anchor.Day()-today+n, 10, 0, 0, 0, w.loc)
 }
 
 // backdate moves a completion, and the streak it set, to doneAt: the streak
-// then expires as the plain rule says it would have.
-func (w *streakWorld) backdate(questID, completionID uuid.UUID, doneAt time.Time) {
+// then expires as the plain rule says it would have for a quest repeating
+// every repeatDays days.
+func (w *vacWorld) backdate(questID, completionID uuid.UUID, doneAt time.Time, repeatDays int) {
 	w.t.Helper()
 	if _, err := w.pool.Exec(w.ctx, `UPDATE quest_completions SET done_at = $2 WHERE id = $1`, completionID, doneAt); err != nil {
 		w.t.Fatalf("back-date completion: %v", err)
 	}
 	if _, err := w.pool.Exec(w.ctx, `UPDATE member_quest_streaks SET last_done_at = $3, expires_at = $4
-		WHERE member_id = $1 AND quest_id = $2`, w.memberID, questID, doneAt, wantExpiry(doneAt, w.loc, 1)); err != nil {
+		WHERE member_id = $1 AND quest_id = $2`, w.memberID, questID, doneAt, wantExpiry(doneAt, w.loc, repeatDays)); err != nil {
 		w.t.Fatalf("back-date streak: %v", err)
 	}
 }
 
 // vacation inserts a vacation naming members from local day startDay through
 // endDay of a scenario whose today is day today, and returns its id.
-func (w *streakWorld) vacation(today, startDay, endDay int, members ...uuid.UUID) uuid.UUID {
+func (w *vacWorld) vacation(today, startDay, endDay int, members ...uuid.UUID) uuid.UUID {
 	w.t.Helper()
 	id := uuid.New()
 	if _, err := w.pool.Exec(w.ctx, `INSERT INTO household_vacations (id, household_id, start_date, end_date) VALUES ($1, $2, $3::date, $4::date)`,
@@ -54,15 +69,15 @@ func (w *streakWorld) vacation(today, startDay, endDay int, members ...uuid.UUID
 // startedDay0 creates a daily quest and has the world's member mark it done on
 // local day 0 of a scenario whose today is day today; it returns the quest and
 // that completion.
-func (w *streakWorld) startedDay0(name string, today int) (quest, completion uuid.UUID) {
+func (w *vacWorld) startedDay0(name string, today int) (quest, completion uuid.UUID) {
 	w.t.Helper()
 	quest = w.quest(name, 2, 1, 5)
 	completion = w.markDone(quest)
-	w.backdate(quest, completion, w.dayAt(today, 0))
+	w.backdate(quest, completion, w.dayAt(today, 0), 1)
 	return quest, completion
 }
 
-func (w *streakWorld) completionStreak(id uuid.UUID) int32 {
+func (w *vacWorld) completionStreak(id uuid.UUID) int32 {
 	w.t.Helper()
 	var n int32
 	if err := w.pool.QueryRow(w.ctx, `SELECT streak_count FROM quest_completions WHERE id = $1`, id).Scan(&n); err != nil {
@@ -72,42 +87,49 @@ func (w *streakWorld) completionStreak(id uuid.UUID) int32 {
 }
 
 // TestIntegration_QuestStreakVacation proves the vacation rule in MarkQuestDone
-// and RecomputeMemberQuestStreak against real Postgres. A daily quest is done
-// on local day 0 and the member is on a vacation on days 2-5 (day 0 is
-// back-dated: time is the wall clock):
+// and RecomputeMemberQuestStreak against real Postgres. Every scenario has its
+// own household and member, so the only vacation in play is its own. A daily
+// quest is done on local day 0 and the member is on a vacation on days 2-5
+// (day 0 is back-dated: time is the wall clock):
 //   - a mark-done on day 6 or 7 continues the streak (count 2), day 8 with
 //     nothing on 6 or 7 starts it again at 1 (the fresh window is finite), and
 //     a mark-done during the vacation (days 2-5) is a plain count+1; the
 //     stored expiry is always the plain rule's;
 //   - a vacation naming another member does not save the member;
 //   - deleting the vacation takes its protection away at once;
-//   - a reject recomputes by the same rule: the earlier counts stay and the
-//     streak ends at the last survivor's count, never a reset mark-done avoided.
+//   - a vacation that ended before the previous completion never extends the
+//     next window, even once the quest's repeat_days grew;
+//   - a reject recomputes by the same rule: the earlier counts stay as
+//     mark-done stored them, later ones are stepped again, and the streak
+//     ends at the last survivor's count.
 func TestIntegration_QuestStreakVacation(t *testing.T) {
-	w := newStreakWorld(t, "streakvacation")
-
 	for _, tc := range []struct {
 		today     int
 		wantCount int32
 	}{{2, 2}, {3, 2}, {5, 2}, {6, 2}, {7, 2}, {8, 1}} {
-		quest, _ := w.startedDay0(fmt.Sprintf("Daily day %d", tc.today), tc.today)
-		w.vacation(tc.today, 2, 5, w.memberID)
-		w.markDone(quest)
-		s, _ := w.streak(quest)
-		if s.Count != tc.wantCount {
-			t.Errorf("mark-done on day %d, vacation on days 2-5: count %d, want %d", tc.today, s.Count, tc.wantCount)
-		}
-		if want := wantExpiry(s.LastDoneAt.Time, w.loc, 1); !s.ExpiresAt.Time.Equal(want) {
-			t.Errorf("day %d: stored expires_at %v, want the plain rule's %v", tc.today, s.ExpiresAt.Time.In(w.loc), want)
-		}
+		t.Run(fmt.Sprintf("mark-done on day %d", tc.today), func(t *testing.T) {
+			w := newVacWorld(t, fmt.Sprintf("vacday%d", tc.today))
+			quest, _ := w.startedDay0("Daily", tc.today)
+			w.vacation(tc.today, 2, 5, w.memberID)
+			w.markDone(quest)
+			s, _ := w.streak(quest)
+			if s.Count != tc.wantCount {
+				t.Errorf("mark-done on day %d, vacation on days 2-5: count %d, want %d", tc.today, s.Count, tc.wantCount)
+			}
+			if want := wantExpiry(s.LastDoneAt.Time, w.loc, 1); !s.ExpiresAt.Time.Equal(want) {
+				t.Errorf("day %d: stored expires_at %v, want the plain rule's %v", tc.today, s.ExpiresAt.Time.In(w.loc), want)
+			}
+		})
 	}
 
 	t.Run("another member on the household is not protected", func(t *testing.T) {
+		w := newVacWorld(t, "vacother")
 		other, err := app.NewFamilyService(w.q, w.pool, 4).Create(w.ctx, w.admin, w.hID, app.FamilyMemberInput{Name: "Noah", PIN: "1234"}, "")
 		if err != nil {
 			t.Fatalf("create second member: %v", err)
 		}
-		ow := *w
+		ow := &vacWorld{streakWorld: &streakWorld{}, anchor: w.anchor}
+		*ow.streakWorld = *w.streakWorld
 		ow.memberID = other.ID
 		quest, _ := ow.startedDay0("Daily other member", 6)
 		ow.vacation(6, 2, 5, w.memberID) // the first member's vacation only
@@ -118,6 +140,7 @@ func TestIntegration_QuestStreakVacation(t *testing.T) {
 	})
 
 	t.Run("deleting the vacation takes its protection away", func(t *testing.T) {
+		w := newVacWorld(t, "vacdelete")
 		quest, _ := w.startedDay0("Daily deleted vacation", 6)
 		vacation := w.vacation(6, 2, 5, w.memberID)
 		rows, err := w.q.DeleteVacation(w.ctx, db.DeleteVacationParams{HouseholdID: w.hID, ID: vacation})
@@ -130,8 +153,38 @@ func TestIntegration_QuestStreakVacation(t *testing.T) {
 		}
 	})
 
+	t.Run("a vacation before the previous completion never extends the window", func(t *testing.T) {
+		// A daily quest done on day 0 (stored expiry: local midnight of day
+		// 3). A vacation on days -3..-1 ended before that completion. The
+		// quest then turns weekly, which would stretch the vacation's window
+		// to day 14: the mark-done on day 10 must still start the streak
+		// again, and so must a reject's replay.
+		w := newVacWorld(t, "vacbefore")
+		quest, _ := w.startedDay0("Daily then weekly", 10)
+		w.vacation(10, -3, -1, w.memberID)
+		if _, err := w.pool.Exec(w.ctx, `UPDATE household_quests SET repeat_days = 7 WHERE id = $1`, quest); err != nil {
+			t.Fatalf("make the quest weekly: %v", err)
+		}
+		c2 := w.markDone(quest)
+		if n := w.completionStreak(c2); n != 1 {
+			t.Errorf("mark-done on day 10 after a vacation that ended before day 0: count %d, want 1", n)
+		}
+		// The replay agrees: rejecting a later completion leaves c2's step alone.
+		c3 := w.markDone(quest)
+		if n := w.completionStreak(c3); n != 2 {
+			t.Fatalf("second mark-done on day 10: count %d, want 2", n)
+		}
+		if _, err := w.quests.Reject(w.ctx, w.admin, w.hID, c3, ""); err != nil {
+			t.Fatalf("reject: %v", err)
+		}
+		if n := w.count(quest); n != 1 {
+			t.Errorf("streak after the reject: count %d, want 1", n)
+		}
+	})
+
 	t.Run("a reject recomputes by the mark-done rule", func(t *testing.T) {
 		// Day 0, then two mark-dones on day 6 (counts 2 and 3).
+		w := newVacWorld(t, "vacrejectlast")
 		quest, c1 := w.startedDay0("Daily reject last", 6)
 		w.vacation(6, 2, 5, w.memberID)
 		c2, c3 := w.markDone(quest), w.markDone(quest)
@@ -150,9 +203,13 @@ func TestIntegration_QuestStreakVacation(t *testing.T) {
 		if n := w.completionStreak(c1); n != 1 {
 			t.Errorf("first completion's streak_count %d, want 1", n)
 		}
+	})
 
-		// Rejecting the middle one renumbers the last: day 0, day 6 is 2.
-		quest, _ = w.startedDay0("Daily reject middle", 6)
+	t.Run("a reject of the middle completion renumbers the last", func(t *testing.T) {
+		// Day 0, day 6 (2) and day 6 again (3); rejecting the middle one
+		// makes the last a continuation of day 0 by the vacation: 2.
+		w := newVacWorld(t, "vacrejectmid")
+		quest, _ := w.startedDay0("Daily reject middle", 6)
 		w.vacation(6, 2, 5, w.memberID)
 		mid, last := w.markDone(quest), w.markDone(quest)
 		if _, err := w.quests.Reject(w.ctx, w.admin, w.hID, mid, ""); err != nil {
@@ -163,6 +220,36 @@ func TestIntegration_QuestStreakVacation(t *testing.T) {
 		}
 		if n := w.count(quest); n != 2 {
 			t.Errorf("streak after rejecting the middle completion: count %d, want 2", n)
+		}
+	})
+
+	t.Run("a reject after the vacation was deleted keeps the earlier counts", func(t *testing.T) {
+		// Day 0 (1), back on day 6 with the vacation on days 2-5 (2). The
+		// vacation is deleted, a later completion is marked (3, the plain
+		// window of day 6 holds) and only that one is rejected: the day-6
+		// count and the streak stay at 2, as mark-done stored them.
+		w := newVacWorld(t, "vacrejectdeleted")
+		quest, c1 := w.startedDay0("Daily delete then reject", 6)
+		vacation := w.vacation(6, 2, 5, w.memberID)
+		c2 := w.markDone(quest)
+		if n := w.completionStreak(c2); n != 2 {
+			t.Fatalf("day-6 mark-done: count %d, want 2", n)
+		}
+		if rows, err := w.q.DeleteVacation(w.ctx, db.DeleteVacationParams{HouseholdID: w.hID, ID: vacation}); err != nil || rows != 1 {
+			t.Fatalf("delete vacation: %d rows, %v", rows, err)
+		}
+		c3 := w.markDone(quest)
+		if n := w.completionStreak(c3); n != 3 {
+			t.Fatalf("later mark-done: count %d, want 3", n)
+		}
+		if _, err := w.quests.Reject(w.ctx, w.admin, w.hID, c3, ""); err != nil {
+			t.Fatalf("reject later: %v", err)
+		}
+		if a, b := w.completionStreak(c1), w.completionStreak(c2); a != 1 || b != 2 {
+			t.Errorf("counts after the reject: day 0 %d, day 6 %d; want 1 and 2", a, b)
+		}
+		if n := w.count(quest); n != 2 {
+			t.Errorf("streak row after the reject: count %d, want 2", n)
 		}
 	})
 }

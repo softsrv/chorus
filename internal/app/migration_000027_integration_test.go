@@ -72,11 +72,12 @@ func (f *vacationFixture) vacation(hh uuid.UUID, start, end time.Time, members .
 	return id
 }
 
-// effective calls quest_streak_effective_expiry.
-func (f *vacationFixture) effective(hh, member, quest uuid.UUID, expires time.Time) time.Time {
+// effective calls quest_streak_effective_expiry for a streak last done at
+// lastDone whose stored expiry is expires.
+func (f *vacationFixture) effective(hh, member, quest uuid.UUID, lastDone, expires time.Time) time.Time {
 	f.t.Helper()
 	var got time.Time
-	if err := f.pool.QueryRow(f.ctx, `SELECT quest_streak_effective_expiry($1, $2, $3, $4)`, hh, member, quest, expires).Scan(&got); err != nil {
+	if err := f.pool.QueryRow(f.ctx, `SELECT quest_streak_effective_expiry($1, $2, $3, $4, $5)`, hh, member, quest, lastDone, expires).Scan(&got); err != nil {
 		f.t.Fatalf("effective expiry: %v", err)
 	}
 	return got
@@ -105,11 +106,11 @@ func TestIntegration_HouseholdVacationsMigration(t *testing.T) {
 	t.Run("no vacation returns the input unchanged", func(t *testing.T) {
 		hh, quest, m := f.household("America/Chicago", 1, 1)
 		in := day(3).Add(7 * time.Minute)
-		if got := f.effective(hh, m[0], quest, in); !got.Equal(in) {
+		if got := f.effective(hh, m[0], quest, day(0), in); !got.Equal(in) {
 			t.Errorf("effective %v, want input %v", got, in)
 		}
 		// An unknown quest also returns the input.
-		if got := f.effective(hh, m[0], uuid.New(), in); !got.Equal(in) {
+		if got := f.effective(hh, m[0], uuid.New(), day(0), in); !got.Equal(in) {
 			t.Errorf("unknown quest: effective %v, want input %v", got, in)
 		}
 	})
@@ -117,7 +118,7 @@ func TestIntegration_HouseholdVacationsMigration(t *testing.T) {
 	t.Run("worked example", func(t *testing.T) {
 		hh, quest, m := f.household("America/Chicago", 1, 1)
 		f.vacation(hh, day(2), day(5), m[0])
-		if got := f.effective(hh, m[0], quest, storedExpiry); !got.Equal(day(8)) {
+		if got := f.effective(hh, m[0], quest, day(0), storedExpiry); !got.Equal(day(8)) {
 			t.Errorf("effective %v, want local midnight of day 8 %v", got.In(loc), day(8))
 		}
 	})
@@ -126,7 +127,7 @@ func TestIntegration_HouseholdVacationsMigration(t *testing.T) {
 		hh, quest, m := f.household("America/Chicago", 7, 1)
 		f.vacation(hh, day(2), day(5), m[0])
 		stored := day(15) // done day 0: day 0 + 2*7 + 1
-		if got, want := f.effective(hh, m[0], quest, stored), day(5+15); !got.Equal(want) {
+		if got, want := f.effective(hh, m[0], quest, day(0), stored), day(5+15); !got.Equal(want) {
 			t.Errorf("effective %v, want %v", got.In(loc), want)
 		}
 	})
@@ -136,19 +137,19 @@ func TestIntegration_HouseholdVacationsMigration(t *testing.T) {
 		other, otherQuest, om := f.household("America/Chicago", 1, 1)
 		f.vacation(hh, day(2), day(5), m[0])
 		f.vacation(other, day(2), day(5), om[0])
-		if got := f.effective(hh, m[1], quest, storedExpiry); !got.Equal(storedExpiry) {
+		if got := f.effective(hh, m[1], quest, day(0), storedExpiry); !got.Equal(storedExpiry) {
 			t.Errorf("member not on the vacation: effective %v, want %v", got, storedExpiry)
 		}
 		// Same dates, but the vacation is only in the other household.
 		lone, loneQuest, lm := f.household("America/Chicago", 1, 1)
-		if got := f.effective(lone, lm[0], loneQuest, storedExpiry); !got.Equal(storedExpiry) {
+		if got := f.effective(lone, lm[0], loneQuest, day(0), storedExpiry); !got.Equal(storedExpiry) {
 			t.Errorf("household without vacation: effective %v, want %v", got, storedExpiry)
 		}
 		// Asking with a household id that does not own the member or the vacation.
-		if got := f.effective(other, m[0], otherQuest, storedExpiry); !got.Equal(storedExpiry) {
+		if got := f.effective(other, m[0], otherQuest, day(0), storedExpiry); !got.Equal(storedExpiry) {
 			t.Errorf("foreign member id: effective %v, want %v", got, storedExpiry)
 		}
-		if got := f.effective(other, om[0], otherQuest, storedExpiry); !got.Equal(day(8)) {
+		if got := f.effective(other, om[0], otherQuest, day(0), storedExpiry); !got.Equal(day(8)) {
 			t.Errorf("other household's own member: effective %v, want %v", got, day(8))
 		}
 	})
@@ -158,12 +159,12 @@ func TestIntegration_HouseholdVacationsMigration(t *testing.T) {
 		// mark-done would reset the streak.
 		hh, quest, m := f.household("America/Chicago", 1, 1)
 		f.vacation(hh, day(3), day(3), m[0])
-		if got, want := f.effective(hh, m[0], quest, storedExpiry), day(6); !got.Equal(want) {
+		if got, want := f.effective(hh, m[0], quest, day(0), storedExpiry), day(6); !got.Equal(want) {
 			t.Errorf("vacation starting on day X: effective %v, want %v", got.In(loc), want)
 		}
 		late, lateQuest, lm := f.household("America/Chicago", 1, 1)
 		f.vacation(late, day(4), day(9), lm[0])
-		if got := f.effective(late, lm[0], lateQuest, storedExpiry); !got.Equal(storedExpiry) {
+		if got := f.effective(late, lm[0], lateQuest, day(0), storedExpiry); !got.Equal(storedExpiry) {
 			t.Errorf("vacation starting on day X+1: effective %v, want unchanged %v", got.In(loc), storedExpiry)
 		}
 	})
@@ -173,7 +174,7 @@ func TestIntegration_HouseholdVacationsMigration(t *testing.T) {
 		f.vacation(hh, day(2), day(5), m[0])
 		f.vacation(hh, day(3), day(4), m[0])
 		f.vacation(hh, day(2), day(5), m[0])
-		if got := f.effective(hh, m[0], quest, storedExpiry); !got.Equal(day(8)) {
+		if got := f.effective(hh, m[0], quest, day(0), storedExpiry); !got.Equal(day(8)) {
 			t.Errorf("effective %v, want %v", got.In(loc), day(8))
 		}
 	})
@@ -192,9 +193,29 @@ func TestIntegration_HouseholdVacationsMigration(t *testing.T) {
 			for _, s := range spans {
 				f.vacation(hh, day(s.s), day(s.e), m[0])
 			}
-			if got := f.effective(hh, m[0], quest, storedExpiry); !got.Equal(day(13)) {
+			if got := f.effective(hh, m[0], quest, day(0), storedExpiry); !got.Equal(day(13)) {
 				t.Errorf("reversed=%v: effective %v, want %v", reversed, got.In(loc), day(13))
 			}
+		}
+	})
+
+	t.Run("a vacation that ended before the previous completion never applies", func(t *testing.T) {
+		// The streak was last done on day 0 (stored expiry day 3). A vacation
+		// on days -3..-1 ended before that completion, so it is not part of
+		// the window the expiry belongs to, even when the stored expiry is
+		// later than the vacation's own window (the quest turned weekly).
+		hh, quest, m := f.household("America/Chicago", 7, 1)
+		f.vacation(hh, day(-3), day(-1), m[0])
+		weeklyStored := day(3) // a daily window kept from before the quest turned weekly
+		if got := f.effective(hh, m[0], quest, day(0), weeklyStored); !got.Equal(weeklyStored) {
+			t.Errorf("effective %v, want unchanged %v", got.In(loc), weeklyStored)
+		}
+		// A vacation that covers the local date of the previous completion
+		// (day 0, here 10:00) still applies.
+		hh, quest, m = f.household("America/Chicago", 1, 1)
+		f.vacation(hh, day(-1), day(1), m[0])
+		if got, want := f.effective(hh, m[0], quest, day(0).Add(10*time.Hour), storedExpiry), day(4); !got.Equal(want) {
+			t.Errorf("vacation covering the completion's date: effective %v, want %v", got.In(loc), want)
 		}
 	})
 
@@ -202,7 +223,7 @@ func TestIntegration_HouseholdVacationsMigration(t *testing.T) {
 		hh, quest, m := f.household("America/Chicago", 1, 1)
 		f.vacation(hh, day(-10), day(-9), m[0]) // window ends day -6
 		f.vacation(hh, day(0), day(0), m[0])    // window ends day 3, the stored expiry itself
-		if got := f.effective(hh, m[0], quest, storedExpiry); !got.Equal(storedExpiry) {
+		if got := f.effective(hh, m[0], quest, day(0), storedExpiry); !got.Equal(storedExpiry) {
 			t.Errorf("effective %v, want unchanged %v", got.In(loc), storedExpiry)
 		}
 	})

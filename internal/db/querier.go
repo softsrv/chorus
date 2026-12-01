@@ -415,10 +415,11 @@ type Querier interface {
 	// 2 x repeat_days days from today. The effective expiry is the stored
 	// expires_at, or later when a vacation of the member extends it
 	// (quest_streak_effective_expiry: a vacation that starts on or before the
-	// local date of expires_at gives a fresh window counted from the day after
-	// its end date). It is read now and stored nowhere, so deleting a vacation
-	// takes its protection away at once. The stored expires_at written is
-	// always the plain one.
+	// local date of expires_at and ends on or after the local date of
+	// last_done_at, the previous completion, gives a fresh window counted from
+	// the day after its end date; it never shortens the window). It is read now
+	// and stored nowhere, so deleting a vacation takes its protection away at
+	// once. The stored expires_at written is always the plain one.
 	// (prev_* still records the step it replaces; a reject no longer reads it
 	// but recomputes the streak: RecomputeMemberQuestStreak.) The completion
 	// stores the resulting count (streak_count), so its approval,
@@ -439,23 +440,29 @@ type Querier interface {
 	// age limits. Filters family_members, households and household_quests by
 	// household_id.
 	QuestMemberAgeEligible(ctx context.Context, arg QuestMemberAgeEligibleParams) (bool, error)
-	// Rebuilds the member's streak for the quest from the completions that still
-	// count: theirs, pending or approved, marked done since streaks existed
-	// (streak_count set), in done_at order. It replaces undoing one stored step,
-	// so a reject undoes its completion's step even when a later mark-done came
-	// after it. The mark-done rule is replayed: a completion continues the
-	// streak (count+1) when marked done by the previous one's effective expiry,
-	// else starts it again at 1. Each stored expires_at is
-	// quest_streak_expires_at(done_at, household timezone, repeat_days); its
-	// effective expiry is that, or later when a vacation of the member extends
-	// it (quest_streak_effective_expiry, the same function mark-done uses, so a
-	// reject never resets a streak that a vacation kept alive).
-	// member_quest_streaks gets the last completion's count, done_at and plain
-	// expiry, or the row is deleted when no
-	// completion counts. Pending completions get their replayed streak_count;
-	// approved ones keep theirs, so bonuses already paid stay paid. Writes only
-	// member_quest_streaks and quest_completions.streak_count: never the quest
-	// or its cooldown. The caller holds the member row's lock.
+	// Brings the member's streak for the quest up to date after the completion
+	// id (completion_id, already rejected) left it. The member's completions
+	// that still count are theirs, pending or approved, marked done since
+	// streaks existed (streak_count set), in (done_at, id) order. Those before
+	// the rejected one keep the counts mark-done stored: nothing before it is
+	// re-decided, so a vacation deleted or created since never rewrites them.
+	// Those after it are stepped again from the last surviving earlier
+	// completion (base), by the rule mark-done uses now: a completion continues
+	// the streak (the base's stored count, +1 for each completion after it)
+	// when marked done by the previous one's effective expiry, else starts it
+	// again at 1; with no earlier completion the first later one starts at 1.
+	// Each plain expiry is quest_streak_expires_at(done_at, household timezone,
+	// repeat_days); its effective expiry is that, or later when a vacation of
+	// the member extends it (quest_streak_effective_expiry, the same function
+	// mark-done uses, read now from the vacations that exist now, so a reject
+	// never resets a streak that a vacation kept alive).
+	// member_quest_streaks gets the last surviving completion's count, done_at
+	// and plain expiry, or the row is deleted when no completion counts.
+	// Pending completions after the rejected one get their re-stepped
+	// streak_count; approved ones and everything before it keep theirs, so
+	// bonuses already paid stay paid. Writes only member_quest_streaks and
+	// quest_completions.streak_count: never the quest or its cooldown. The
+	// caller holds the member row's lock.
 	RecomputeMemberQuestStreak(ctx context.Context, arg RecomputeMemberQuestStreakParams) error
 	// Rejects one pending completion: no points. If it started the quest's
 	// running cooldown (the quest's completed_at is its done_at) and that

@@ -37,19 +37,25 @@ CREATE INDEX household_vacation_members_household_member_idx
     ON household_vacation_members (household_id, member_id);
 
 -- 3. The expiry a mark-done judges a streak by. p_expires_at is the stored
---    expiry (quest_streak_expires_at, unchanged). A vacation of the member
---    that starts on or before the household-local date of the expiry (the
---    first day a mark-done would reset the streak) gives the member a fresh
---    window: local midnight starting end_date + 2*R + 1 days, R being the
---    quest's repeat_days. The household's timezone and the quest's
---    repeat_days are the current values, not those at the mark-done that
---    stored the expiry. The extension is repeated, because a later vacation
---    that starts within the extended window extends it again; each pass
---    strictly increases the expiry, so the loop ends. Nothing applies: the
---    input is returned unchanged. Nothing is stored: deleting a vacation
---    takes its protection away at once.
+--    expiry (quest_streak_expires_at, unchanged) and p_last_done_at the
+--    done_at it was computed from. A vacation of the member that starts on or
+--    before the household-local date of the expiry (the first day a
+--    mark-done would reset the streak) and ends on or after the
+--    household-local date of p_last_done_at gives the member a fresh window:
+--    local midnight starting end_date + 2*R + 1 days, R being the quest's
+--    repeat_days. A vacation that ended before the previous completion never
+--    applies: it is older than the streak step the expiry belongs to. The
+--    effective expiry is the later of the stored one and the vacation-derived
+--    one, so a vacation never shortens a window. The household's timezone and
+--    the quest's repeat_days are the current values, not those at the
+--    mark-done that stored the expiry. The extension is repeated, because a
+--    later vacation that starts within the extended window extends it again;
+--    each pass strictly increases the expiry, so the loop ends. Nothing
+--    applies: the input is returned unchanged. Nothing is stored: deleting a
+--    vacation takes its protection away at once.
 CREATE FUNCTION quest_streak_effective_expiry(
-    p_household_id UUID, p_member_id UUID, p_quest_id UUID, p_expires_at TIMESTAMPTZ
+    p_household_id UUID, p_member_id UUID, p_quest_id UUID,
+    p_last_done_at TIMESTAMPTZ, p_expires_at TIMESTAMPTZ
 )
 RETURNS TIMESTAMPTZ
 LANGUAGE plpgsql STABLE
@@ -73,7 +79,8 @@ BEGIN
         JOIN household_vacation_members vm
           ON vm.household_id = v.household_id AND vm.vacation_id = v.id
         WHERE v.household_id = p_household_id AND vm.member_id = p_member_id
-          AND v.start_date <= (v_expiry AT TIME ZONE v_tz)::date;
+          AND v.start_date <= (v_expiry AT TIME ZONE v_tz)::date
+          AND v.end_date >= (p_last_done_at AT TIME ZONE v_tz)::date;
         EXIT WHEN v_next IS NULL OR v_next <= v_expiry;
         v_expiry := v_next;
     END LOOP;

@@ -4,11 +4,14 @@ package http_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -271,10 +274,228 @@ func TestAPI_Vacations(t *testing.T) {
 	}
 }
 
+// rawDo sends body verbatim, with contentType when it is not empty, and
+// returns the status and the decoded error body (zero when none).
+func (s *testServer) rawDo(method, path, token, contentType string, headers map[string]string, body string) (int, apiError) {
+	s.t.Helper()
+	req, err := http.NewRequest(method, s.srv.URL+path, strings.NewReader(body))
+	if err != nil {
+		s.t.Fatalf("new request: %v", err)
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		s.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	defer resp.Body.Close()
+	var e apiError
+	_ = json.NewDecoder(resp.Body).Decode(&e) // an empty or non-error body leaves e zero
+	return resp.StatusCode, e
+}
+
+// vacationHousehold is one login's household with n members, built through
+// the API.
+func vacationHousehold(t *testing.T, s *testServer, owner tokens, name string, members ...string) (hid uuid.UUID, ids []uuid.UUID) {
+	t.Helper()
+	var h struct{ ID uuid.UUID }
+	s.expect(http.StatusCreated, "POST", "/api/v1/households", owner.AccessToken,
+		map[string]string{"name": name, "timezone": "America/Chicago"}, &h)
+	s.deleteHouseholdAfter(h.ID)
+	for _, m := range members {
+		var created struct{ ID uuid.UUID }
+		s.expect(http.StatusCreated, "POST", "/api/v1/households/"+h.ID.String()+"/family-members", owner.AccessToken,
+			map[string]string{"name": m}, &created)
+		ids = append(ids, created.ID)
+	}
+	return h.ID, ids
+}
+
+func (s *testServer) vacationRows(hid uuid.UUID) (vacations, memberships int) {
+	s.t.Helper()
+	ctx := context.Background()
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM household_vacations WHERE household_id = $1`, hid).Scan(&vacations); err != nil {
+		s.t.Fatalf("count vacations: %v", err)
+	}
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM household_vacation_members WHERE household_id = $1`, hid).Scan(&memberships); err != nil {
+		s.t.Fatalf("count memberships: %v", err)
+	}
+	return vacations, memberships
+}
+
+// TestAPI_VacationLastMemberRemoved: removing a vacation's last member through
+// the family-member route leaves the vacation listed with member_ids [], never
+// null, on the wire.
+func TestAPI_VacationLastMemberRemoved(t *testing.T) {
+	s := newTestServer(t)
+	owner := s.signUp("vaclast")
+	hid, m := vacationHousehold(t, s, owner, "Last member removed", "Sam")
+	hp := "/api/v1/households/" + hid.String()
+	day := func(n int) string { return time.Now().UTC().AddDate(0, 0, n).Format(time.DateOnly) }
+
+	var created vacationWire
+	s.expect(http.StatusCreated, "POST", hp+"/vacations", owner.AccessToken,
+		map[string]any{"start_date": day(2), "end_date": day(3), "member_ids": m}, &created)
+	s.expect(http.StatusNoContent, "DELETE", hp+"/family-members/"+m[0].String(), owner.AccessToken, nil, nil)
+
+	var raw struct {
+		Items []map[string]any `json:"items"`
+	}
+	s.expect(http.StatusOK, "GET", hp+"/vacations", owner.AccessToken, nil, &raw)
+	if len(raw.Items) != 1 || raw.Items[0]["id"] != created.ID.String() {
+		t.Fatalf("list after the last member left: %+v, want the vacation still listed", raw.Items)
+	}
+	ids, present := raw.Items[0]["member_ids"]
+	if arr, ok := ids.([]any); !present || !ok || len(arr) != 0 {
+		t.Errorf("member_ids on the wire: %#v, want []", ids)
+	}
+}
+
+// TestAPI_VacationStranger: another admin's household is invisible. A vacation
+// is seeded under the owner's household with members; a login that is not a
+// member gets 404 on the list and on a delete of that vacation id, and the
+// owner then still sees the same vacation with the same members.
+func TestAPI_VacationStranger(t *testing.T) {
+	s := newTestServer(t)
+	owner, stranger := s.signUp("vacowner"), s.signUp("vacoutsider")
+	hid, m := vacationHousehold(t, s, owner, "Seeded vacations", "Ann", "Ben")
+	hp := "/api/v1/households/" + hid.String()
+	ctx := context.Background()
+
+	vid := uuid.New()
+	if _, err := s.pool.Exec(ctx, `INSERT INTO household_vacations (id, household_id, start_date, end_date) VALUES ($1, $2, CURRENT_DATE + 2, CURRENT_DATE + 4)`, vid, hid); err != nil {
+		t.Fatalf("seed vacation: %v", err)
+	}
+	for _, id := range m {
+		if _, err := s.pool.Exec(ctx, `INSERT INTO household_vacation_members (household_id, vacation_id, member_id) VALUES ($1, $2, $3)`, hid, vid, id); err != nil {
+			t.Fatalf("seed vacation member: %v", err)
+		}
+	}
+
+	var e apiError
+	if got := s.do("GET", hp+"/vacations", stranger.AccessToken, nil, &e); got != http.StatusNotFound || e.Error.Code != "not_found" {
+		t.Errorf("stranger list: %d %q, want 404 not_found", got, e.Error.Code)
+	}
+	e = apiError{}
+	if got := s.do("DELETE", hp+"/vacations/"+vid.String(), stranger.AccessToken, nil, &e); got != http.StatusNotFound || e.Error.Code != "not_found" {
+		t.Errorf("stranger delete: %d %q, want 404 not_found", got, e.Error.Code)
+	}
+
+	var list vacationList
+	s.expect(http.StatusOK, "GET", hp+"/vacations", owner.AccessToken, nil, &list)
+	if len(list.Items) != 1 || list.Items[0].ID != vid || !reflect.DeepEqual(sortedIDs(list.Items[0].MemberIDs), sortedIDs(m)) {
+		t.Fatalf("owner's list after the stranger's attempts: %+v, want the seeded vacation with %v", list.Items, m)
+	}
+}
+
+// TestAPI_VacationCreateBodyAfterGate: the caller is authorized before the
+// body is judged. An outsider (404), a non-admin (403) and a caller with no or
+// a wrong admin PIN (403) get that answer whatever the body is: malformed
+// JSON, wrong types, unknown fields, a wrong content type, a member id that is
+// not UUID syntax. No row changes. An authorized admin gets the body's own
+// error: a malformed member id is 422 naming member_ids, an empty list is 422
+// naming member_ids, and a well-formed unknown id is 404.
+func TestAPI_VacationCreateBodyAfterGate(t *testing.T) {
+	s := newTestServer(t)
+	owner, outsider := s.signUp("vacgate"), s.signUp("vacgateout")
+	hid, m := vacationHousehold(t, s, owner, "Gate before body", "Sam")
+	hp := "/api/v1/households/" + hid.String()
+	ctx := context.Background()
+	day := func(n int) string { return time.Now().UTC().AddDate(0, 0, n).Format(time.DateOnly) }
+	good := fmt.Sprintf(`{"start_date":%q,"end_date":%q,"member_ids":[%q]}`, day(2), day(3), m[0])
+	bodies := []struct{ label, contentType, body string }{
+		{"malformed JSON", "application/json", `{"start_date":`},
+		{"empty body", "application/json", ``},
+		{"trailing data", "application/json", good + ` {}`},
+		{"wrong types", "application/json", `{"start_date":5,"end_date":true,"member_ids":"sam"}`},
+		{"unknown field", "application/json", `{"start_date":"x","note":"beach"}`},
+		{"member id not a UUID", "application/json", `{"start_date":"` + day(2) + `","end_date":"` + day(3) + `","member_ids":["not-a-uuid"]}`},
+		{"wrong content type", "text/plain", good},
+		{"no content type", "", good},
+	}
+	check := func(label string, want int, wantCode, token string, headers map[string]string, contentType, body string) {
+		t.Helper()
+		v0, m0 := s.vacationRows(hid)
+		status, e := s.rawDo("POST", hp+"/vacations", token, contentType, headers, body)
+		if status != want || e.Error.Code != wantCode {
+			t.Errorf("%s: %d %q, want %d %q", label, status, e.Error.Code, want, wantCode)
+		}
+		if v1, m1 := s.vacationRows(hid); v1 != v0 || m1 != m0 {
+			t.Errorf("%s: rows changed %d/%d -> %d/%d", label, v0, m0, v1, m1)
+		}
+	}
+
+	for _, b := range bodies {
+		check("outsider, "+b.label, http.StatusNotFound, "not_found", outsider.AccessToken, nil, b.contentType, b.body)
+	}
+
+	// A non-admin member of the household is 403 whatever the body is.
+	setRole := func(role string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, `UPDATE household_members SET role = $3 WHERE household_id = $1 AND user_id = $2`, hid, owner.User.ID, role); err != nil {
+			t.Fatalf("set role %s: %v", role, err)
+		}
+	}
+	setRole("member")
+	t.Cleanup(func() { setRole("admin") })
+	for _, b := range bodies {
+		check("non-admin, "+b.label, http.StatusForbidden, "forbidden", owner.AccessToken, nil, b.contentType, b.body)
+	}
+	setRole("admin")
+
+	// With an admin PIN set, a missing or wrong PIN is 403 whatever the body is.
+	s.expect(http.StatusOK, "PUT", hp+"/admin-pin", owner.AccessToken, map[string]string{"pin": "4321"}, nil)
+	for _, b := range bodies {
+		check("no PIN, "+b.label, http.StatusForbidden, "admin_pin_required", owner.AccessToken, nil, b.contentType, b.body)
+		check("wrong PIN, "+b.label, http.StatusForbidden, "wrong_pin", owner.AccessToken, map[string]string{"X-Admin-PIN": "9999"}, b.contentType, b.body)
+	}
+
+	// The admin, with the PIN, gets the body's own error.
+	pin := map[string]string{"X-Admin-PIN": "4321"}
+	dates := `"start_date":"` + day(2) + `","end_date":"` + day(3) + `"`
+	for _, c := range []struct {
+		label, body string
+		status      int
+		code        string
+		field       string
+	}{
+		{"malformed member id", `{` + dates + `,"member_ids":["not-a-uuid"]}`, http.StatusUnprocessableEntity, "validation_failed", "member_ids"},
+		{"valid id next to a malformed one", fmt.Sprintf(`{`+dates+`,"member_ids":[%q,"123"]}`, m[0]), http.StatusUnprocessableEntity, "validation_failed", "member_ids"},
+		{"empty member list", `{` + dates + `,"member_ids":[]}`, http.StatusUnprocessableEntity, "validation_failed", "member_ids"},
+		{"well-formed unknown member id", fmt.Sprintf(`{`+dates+`,"member_ids":[%q]}`, uuid.New()), http.StatusNotFound, "not_found", ""},
+	} {
+		v0, m0 := s.vacationRows(hid)
+		status, e := s.rawDo("POST", hp+"/vacations", owner.AccessToken, "application/json", pin, c.body)
+		if status != c.status || e.Error.Code != c.code {
+			t.Errorf("%s: %d %q, want %d %q", c.label, status, e.Error.Code, c.status, c.code)
+		}
+		if c.field != "" && e.Error.Fields[c.field] == "" {
+			t.Errorf("%s: no message on fields.%s: %+v", c.label, c.field, e.Error.Fields)
+		}
+		if c.field == "" && len(e.Error.Fields) != 0 {
+			t.Errorf("%s: unexpected fields %+v", c.label, e.Error.Fields)
+		}
+		if v1, m1 := s.vacationRows(hid); v1 != v0 || m1 != m0 {
+			t.Errorf("%s: rows changed %d/%d -> %d/%d", c.label, v0, m0, v1, m1)
+		}
+	}
+	// The good body still creates one.
+	if status, _ := s.rawDo("POST", hp+"/vacations", owner.AccessToken, "application/json", pin, good); status != http.StatusCreated {
+		t.Errorf("good body: %d, want 201", status)
+	}
+}
+
 // TestAPI_VacationPINRateLimit proves all three vacation routes share the
-// PIN rate limiter, GET included: with a budget of 2 per login, the third
-// request on a route is 429 rate_limited and runs nothing. Each route gets a
-// fresh login, so a route's budget is its own.
+// PIN rate limiter, GET included. With a budget of 2 per login: each verb is
+// limited on its own (the third request on a route is 429 rate_limited and
+// runs nothing, each route on a fresh login), and the budget is shared, so
+// the list is 429 once other PIN-limited requests of the same login (a
+// vacation POST and DELETE, or quest-schedule reads) spent it.
 func TestAPI_VacationPINRateLimit(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -360,5 +581,21 @@ func TestAPI_VacationPINRateLimit(t *testing.T) {
 	spent("create 2", http.StatusTooManyRequests, "POST", hp+"/vacations", u.AccessToken, req)
 	if n := vacations(hid); n != 1 {
 		t.Fatalf("vacations after the refused create: %d, want 1", n)
+	}
+
+	// One login, one budget: other PIN-limited requests spend it and the
+	// list, which never ran before, is 429.
+	u, hp, hid = household("vacrlshared")
+	spent("shared delete", http.StatusNotFound, "DELETE", hp+"/vacations/"+uuid.NewString(), u.AccessToken, nil)
+	spent("shared create", http.StatusNotFound, "POST", hp+"/vacations", u.AccessToken,
+		map[string]any{"start_date": start, "end_date": end, "member_ids": []uuid.UUID{uuid.New()}})
+	spent("shared list", http.StatusTooManyRequests, "GET", hp+"/vacations", u.AccessToken, nil)
+
+	u, hp, _ = household("vacrlsched")
+	spent("schedule list", http.StatusOK, "GET", hp+"/quest-schedules", u.AccessToken, nil)
+	spent("schedule delete", http.StatusNotFound, "DELETE", hp+"/quest-schedules/"+uuid.NewString(), u.AccessToken, nil)
+	spent("list after schedule routes", http.StatusTooManyRequests, "GET", hp+"/vacations", u.AccessToken, nil)
+	if n := vacations(hid); n != 0 {
+		t.Fatalf("vacations after the refused requests: %d, want 0", n)
 	}
 }

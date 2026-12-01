@@ -35,6 +35,12 @@ func TestValidator_Vacation(t *testing.T) {
 		{"not a date", VacationInput{"next friday", day(5), one}, "start_date"},
 		{"impossible date", VacationInput{day(1), "2030-02-30", one}, "end_date"},
 		{"wrong layout", VacationInput{day(1), "03/20/2030", one}, "end_date"},
+		{"padded start is refused", VacationInput{" " + day(1), day(2), one}, "start_date"},
+		{"padded end is refused", VacationInput{day(1), day(2) + "\n", one}, "end_date"},
+		{"blank start is refused", VacationInput{"   ", day(2), one}, "start_date"},
+		{"timestamp is refused", VacationInput{day(1) + "T00:00:00Z", day(2), one}, "start_date"},
+		{"unpadded month and day are refused", VacationInput{day(1), "2030-3-20", one}, "end_date"},
+		{"two-digit year is refused", VacationInput{"30-03-20", day(2), one}, "start_date"},
 		{"empty member list", VacationInput{day(1), day(2), nil}, "member_ids"},
 		{"empty non-nil member list", VacationInput{day(1), day(2), []uuid.UUID{}}, "member_ids"},
 	}

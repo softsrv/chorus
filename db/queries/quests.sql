@@ -534,10 +534,11 @@ WHERE c.household_id = sqlc.arg(household_id) AND c.id = sqlc.arg(id)
 -- 2 x repeat_days days from today. The effective expiry is the stored
 -- expires_at, or later when a vacation of the member extends it
 -- (quest_streak_effective_expiry: a vacation that starts on or before the
--- local date of expires_at gives a fresh window counted from the day after
--- its end date). It is read now and stored nowhere, so deleting a vacation
--- takes its protection away at once. The stored expires_at written is
--- always the plain one.
+-- local date of expires_at and ends on or after the local date of
+-- last_done_at, the previous completion, gives a fresh window counted from
+-- the day after its end date; it never shortens the window). It is read now
+-- and stored nowhere, so deleting a vacation takes its protection away at
+-- once. The stored expires_at written is always the plain one.
 -- (prev_* still records the step it replaces; a reject no longer reads it
 -- but recomputes the streak: RecomputeMemberQuestStreak.) The completion
 -- stores the resulting count (streak_count), so its approval,
@@ -580,7 +581,8 @@ WITH done AS (
     SET count = CASE
             WHEN NOW() <= quest_streak_effective_expiry(
                 member_quest_streaks.household_id, member_quest_streaks.member_id,
-                member_quest_streaks.quest_id, member_quest_streaks.expires_at
+                member_quest_streaks.quest_id, member_quest_streaks.last_done_at,
+                member_quest_streaks.expires_at
             ) THEN member_quest_streaks.count + 1
             ELSE 1
         END,
@@ -729,47 +731,76 @@ SELECT r.id, r.quest_id, r.member_id, r.done_at, r.status
 FROM rejected r;
 
 -- name: RecomputeMemberQuestStreak :exec
--- Rebuilds the member's streak for the quest from the completions that still
--- count: theirs, pending or approved, marked done since streaks existed
--- (streak_count set), in done_at order. It replaces undoing one stored step,
--- so a reject undoes its completion's step even when a later mark-done came
--- after it. The mark-done rule is replayed: a completion continues the
--- streak (count+1) when marked done by the previous one's effective expiry,
--- else starts it again at 1. Each stored expires_at is
--- quest_streak_expires_at(done_at, household timezone, repeat_days); its
--- effective expiry is that, or later when a vacation of the member extends
--- it (quest_streak_effective_expiry, the same function mark-done uses, so a
--- reject never resets a streak that a vacation kept alive).
--- member_quest_streaks gets the last completion's count, done_at and plain
--- expiry, or the row is deleted when no
--- completion counts. Pending completions get their replayed streak_count;
--- approved ones keep theirs, so bonuses already paid stay paid. Writes only
--- member_quest_streaks and quest_completions.streak_count: never the quest
--- or its cooldown. The caller holds the member row's lock.
-WITH chain AS (
-    SELECT c.id, c.status, c.done_at,
-           quest_streak_expires_at(c.done_at, h.timezone, q.repeat_days) AS expires_at,
-           quest_streak_effective_expiry(
-               c.household_id, c.member_id, c.quest_id,
-               quest_streak_expires_at(c.done_at, h.timezone, q.repeat_days)
-           ) AS effective_expires_at
+-- Brings the member's streak for the quest up to date after the completion
+-- id (completion_id, already rejected) left it. The member's completions
+-- that still count are theirs, pending or approved, marked done since
+-- streaks existed (streak_count set), in (done_at, id) order. Those before
+-- the rejected one keep the counts mark-done stored: nothing before it is
+-- re-decided, so a vacation deleted or created since never rewrites them.
+-- Those after it are stepped again from the last surviving earlier
+-- completion (base), by the rule mark-done uses now: a completion continues
+-- the streak (the base's stored count, +1 for each completion after it)
+-- when marked done by the previous one's effective expiry, else starts it
+-- again at 1; with no earlier completion the first later one starts at 1.
+-- Each plain expiry is quest_streak_expires_at(done_at, household timezone,
+-- repeat_days); its effective expiry is that, or later when a vacation of
+-- the member extends it (quest_streak_effective_expiry, the same function
+-- mark-done uses, read now from the vacations that exist now, so a reject
+-- never resets a streak that a vacation kept alive).
+-- member_quest_streaks gets the last surviving completion's count, done_at
+-- and plain expiry, or the row is deleted when no completion counts.
+-- Pending completions after the rejected one get their re-stepped
+-- streak_count; approved ones and everything before it keep theirs, so
+-- bonuses already paid stay paid. Writes only member_quest_streaks and
+-- quest_completions.streak_count: never the quest or its cooldown. The
+-- caller holds the member row's lock.
+WITH rejected AS (
+    SELECT rc.id, rc.done_at
+    FROM quest_completions rc
+    WHERE rc.household_id = sqlc.arg(household_id)::uuid AND rc.id = sqlc.arg(completion_id)::uuid
+), survivors AS (
+    SELECT c.id, c.status, c.done_at, c.streak_count,
+           ((c.done_at, c.id) < (r.done_at, r.id)) AS before_rejected,
+           quest_streak_expires_at(c.done_at, h.timezone, q.repeat_days) AS expires_at
     FROM quest_completions c
     JOIN household_quests q ON q.household_id = c.household_id AND q.id = c.quest_id
     JOIN households h ON h.id = c.household_id
+    CROSS JOIN rejected r
     WHERE c.household_id = sqlc.arg(household_id)::uuid AND c.member_id = sqlc.arg(member_id)::uuid
       AND c.quest_id = sqlc.arg(quest_id)::uuid
       AND c.status IN ('pending', 'approved') AND c.streak_count IS NOT NULL
-), stepped AS (
-    SELECT ch.id, ch.status, ch.done_at, ch.expires_at,
-           CASE WHEN ch.done_at <= LAG(ch.effective_expires_at) OVER (ORDER BY ch.done_at, ch.id) THEN 0 ELSE 1 END AS starts
+), base AS (
+    SELECT s.id, s.status, s.done_at, s.streak_count, s.expires_at
+    FROM survivors s
+    WHERE s.before_rejected
+    ORDER BY s.done_at DESC, s.id DESC
+    LIMIT 1
+), chain AS (
+    SELECT b.id, b.status, b.done_at, b.expires_at, true AS is_base
+    FROM base b
+    UNION ALL
+    SELECT s.id, s.status, s.done_at, s.expires_at, false AS is_base
+    FROM survivors s
+    WHERE NOT s.before_rejected
+), effective AS (
+    SELECT ch.id, ch.status, ch.done_at, ch.expires_at, ch.is_base,
+           quest_streak_effective_expiry(
+               sqlc.arg(household_id)::uuid, sqlc.arg(member_id)::uuid, sqlc.arg(quest_id)::uuid,
+               ch.done_at, ch.expires_at
+           ) AS effective_expires_at
     FROM chain ch
+), stepped AS (
+    SELECT e.id, e.status, e.done_at, e.expires_at, e.is_base,
+           CASE WHEN e.done_at <= LAG(e.effective_expires_at) OVER (ORDER BY e.done_at, e.id) THEN 0 ELSE 1 END AS starts
+    FROM effective e
 ), runs AS (
-    SELECT st.id, st.status, st.done_at, st.expires_at,
+    SELECT st.id, st.status, st.done_at, st.expires_at, st.is_base,
            SUM(st.starts) OVER (ORDER BY st.done_at, st.id) AS run
     FROM stepped st
 ), counted AS (
-    SELECT r.id, r.status, r.done_at, r.expires_at,
-           (ROW_NUMBER() OVER (PARTITION BY r.run ORDER BY r.done_at, r.id))::int AS count
+    SELECT r.id, r.status, r.done_at, r.expires_at, r.is_base,
+           (ROW_NUMBER() OVER (PARTITION BY r.run ORDER BY r.done_at, r.id)
+            + CASE WHEN r.run = 1 THEN COALESCE((SELECT b.streak_count - 1 FROM base b), 0) ELSE 0 END)::int AS count
     FROM runs r
 ), latest AS (
     SELECT k.done_at, k.expires_at, k.count
@@ -781,7 +812,7 @@ WITH chain AS (
     SET streak_count = k.count
     FROM counted k
     WHERE c.household_id = sqlc.arg(household_id)::uuid AND c.id = k.id
-      AND k.status = 'pending' AND c.streak_count IS DISTINCT FROM k.count
+      AND NOT k.is_base AND k.status = 'pending' AND c.streak_count IS DISTINCT FROM k.count
     RETURNING c.id
 ), kept AS (
     INSERT INTO member_quest_streaks (

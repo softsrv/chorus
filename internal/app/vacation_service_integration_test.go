@@ -5,11 +5,11 @@ package app_test
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/softsrv/chorus/internal/app"
@@ -179,53 +179,78 @@ func TestIntegration_VacationCreateAllOrNothing(t *testing.T) {
 	}
 }
 
-// A member removed while creates name them: each create either succeeds (and
-// the removal then drops the member from it) or is ErrNotFound; a failed one
-// leaves nothing.
+// A create that names a member whose removal is in flight must wait for the
+// removal and then fail whole. The interleaving is forced with a real row
+// lock: a transaction holds the member row (the lock and the delete
+// FamilyService.Remove does) while the create runs; the create's membership
+// insert blocks on that row, which the test observes in pg_stat_activity;
+// then the removal commits. The create must be ErrNotFound and neither the
+// vacation nor the membership rows may remain.
 func TestIntegration_VacationCreateRacesMemberRemoval(t *testing.T) {
 	f := newVacationSvcFixture(t, "vacrace")
-	keep := f.member("Keep")
+	keep, doomed := f.member("Keep"), f.member("Doomed")
 
-	const rounds = 8
-	for i := 0; i < rounds; i++ {
-		doomed := f.member("Doomed")
-		before, _ := f.counts(f.h.ID)
-		var wg sync.WaitGroup
-		var createErr, removeErr error
-		start := make(chan struct{})
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			<-start
-			_, createErr = f.vacations.Create(f.ctx, f.admin, f.h.ID, f.input(1, 2, keep.ID, doomed.ID), "")
-		}()
-		go func() {
-			defer wg.Done()
-			<-start
-			removeErr = f.familySvc.Remove(f.ctx, f.admin, f.h.ID, doomed.ID, "")
-		}()
-		close(start)
-		wg.Wait()
-		if removeErr != nil {
-			t.Fatalf("round %d remove: %v", i, removeErr)
+	ctx, cancel := context.WithTimeout(f.ctx, 20*time.Second)
+	defer cancel()
+	poller, err := pgx.ConnectConfig(ctx, f.pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect lock poller: %v", err)
+	}
+	defer func() { _ = poller.Close(context.Background()) }()
+
+	removal, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin removal: %v", err)
+	}
+	defer func() { _ = removal.Rollback(context.Background()) }()
+	var removalPID int32
+	if err := removal.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&removalPID); err != nil {
+		t.Fatalf("read removal PID: %v", err)
+	}
+	q := db.New(f.pool).WithTx(removal)
+	if _, err := q.LockFamilyMember(ctx, db.LockFamilyMemberParams{HouseholdID: f.h.ID, ID: doomed.ID}); err != nil {
+		t.Fatalf("lock member in the removal: %v", err)
+	}
+	if _, err := removal.Exec(ctx, `DELETE FROM family_members WHERE household_id = $1 AND id = $2`, f.h.ID, doomed.ID); err != nil {
+		t.Fatalf("delete member in the removal: %v", err)
+	}
+
+	vacationsBefore, membershipsBefore := f.counts(f.h.ID)
+	createErr := make(chan error, 1)
+	go func() {
+		_, err := f.vacations.Create(ctx, f.admin, f.h.ID, f.input(1, 2, keep.ID, doomed.ID), "")
+		createErr <- err
+	}()
+
+	// Wait until the create's membership insert is blocked on the removal.
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var waiting int
+		if err := poller.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity a
+			WHERE a.wait_event_type = 'Lock' AND $1::int = ANY(pg_blocking_pids(a.pid))
+			  AND a.query LIKE '%household_vacation_members%'`, removalPID).Scan(&waiting); err != nil {
+			t.Fatalf("observe the create waiting on the removal: %v", err)
 		}
-		after, _ := f.counts(f.h.ID)
-		switch {
-		case createErr == nil:
-			if after != before+1 {
-				t.Errorf("round %d: create succeeded but vacations %d -> %d", i, before, after)
-			}
-		case errors.Is(createErr, app.ErrNotFound):
-			if after != before {
-				t.Errorf("round %d: create refused but vacations %d -> %d", i, before, after)
-			}
-		default:
-			t.Errorf("round %d: create: %v, want success or ErrNotFound", i, createErr)
+		if waiting == 1 {
+			break
 		}
-		var n int
-		if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM household_vacation_members WHERE member_id = $1`, doomed.ID).Scan(&n); err != nil || n != 0 {
-			t.Errorf("round %d: removed member still on %d vacations (%v)", i, n, err)
+		select {
+		case err := <-createErr:
+			t.Fatalf("create returned before the removal committed: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("create never blocked on the removal: %v", ctx.Err())
+		case <-ticker.C:
 		}
+	}
+	if err := removal.Commit(ctx); err != nil {
+		t.Fatalf("commit the removal: %v", err)
+	}
+	if err := <-createErr; !errors.Is(err, app.ErrNotFound) {
+		t.Fatalf("create naming the removed member: %v, want ErrNotFound", err)
+	}
+	if v, m := f.counts(f.h.ID); v != vacationsBefore || m != membershipsBefore {
+		t.Errorf("rows after the refused create: %d vacations, %d memberships; before %d and %d", v, m, vacationsBefore, membershipsBefore)
 	}
 }
 

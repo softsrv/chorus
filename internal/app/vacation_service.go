@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -53,6 +52,15 @@ type Vacation struct {
 	EndDate     string
 	MemberIDs   []uuid.UUID
 	CreatedAt   time.Time
+}
+
+// Authorize runs the gate every vacation route starts with, and nothing else:
+// the admin role and, once one is set, the admin PIN (ErrAdminPinRequired,
+// ErrWrongPIN); a non-member gets ErrNotFound. The create handler uses it to
+// answer an unreadable request body only to a caller who passes it.
+func (s *VacationService) Authorize(ctx context.Context, userID, householdID uuid.UUID, adminPin string) error {
+	_, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
+	return err
 }
 
 // Create stores a vacation and its members in one transaction. It needs the
@@ -213,10 +221,9 @@ func (v *validator) vacation(in VacationInput, today time.Time) (start, end time
 	return start, end, members
 }
 
-// vacationDate parses a required YYYY-MM-DD field, recording a failure on
-// field when it is missing or not a real date.
+// vacationDate parses a required field that is exactly YYYY-MM-DD, with no
+// padding, recording a failure on field when it is missing or not a real date.
 func vacationDate(v *validator, field, s string) (time.Time, bool) {
-	s = strings.TrimSpace(s)
 	if s == "" {
 		v.fail(field, "is required")
 		return time.Time{}, false

@@ -24,23 +24,36 @@ import (
 // writes the appropriate error response itself. It returns false if the
 // handler should stop.
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	if fail := parseJSON(r, dst); fail != nil {
+		fail(w)
+		return false
+	}
+	return true
+}
+
+// parseJSON is decodeJSON without the response: it returns nil when the body
+// was decoded into dst, else the function that writes the error response. A
+// handler that must authorize the caller before it reveals anything about the
+// body holds the function until the gate has passed.
+func parseJSON(r *http.Request, dst any) func(http.ResponseWriter) {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
-		respond.Error(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
-		return false
+		return func(w http.ResponseWriter) {
+			respond.Error(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
+		}
 	}
 
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		writeDecodeError(w, err)
-		return false
+		return func(w http.ResponseWriter) { writeDecodeError(w, err) }
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		respond.Error(w, http.StatusBadRequest, "invalid_json", "Request body must contain a single JSON object.")
-		return false
+		return func(w http.ResponseWriter) {
+			respond.Error(w, http.StatusBadRequest, "invalid_json", "Request body must contain a single JSON object.")
+		}
 	}
-	return true
+	return nil
 }
 
 func writeDecodeError(w http.ResponseWriter, err error) {
