@@ -863,3 +863,94 @@ test('vacations 2.4: any other failure of the vacations load shows an inline err
   assert.equal(buttons(env.$app, 'Add member').length, 1);
   assert.match(text(), /Admin PIN/);
 });
+
+// holdGet stalls the next GET of path until release() is called, then answers it
+// as the server would: the read is in flight while the test acts.
+const holdGet = (path) => {
+  const real = globalThis.fetch;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let held = false;
+  globalThis.fetch = async (url, init) => {
+    if (!held && init.method === 'GET' && url.replace(/^\/api\/v1/, '').split('?')[0] === path) {
+      held = true;
+      await gate;
+    }
+    return real(url, init);
+  };
+  return { release: async () => { release(); await settle(); }, isHeld: () => held };
+};
+const addVacation = async () => {
+  vacationInput('start_date').value = '2026-12-20';
+  vacationInput('end_date').value = '2026-12-27';
+  memberBox('Leo').checked = true;
+  await submit(vacationForm());
+};
+const stubCreateOK = () => {
+  srv.createVacation = (q) => {
+    const v = vacation('v-new', q.body.start_date, q.body.end_date, q.body.member_ids);
+    srv.vacations = [...srv.vacations, v];
+    return [201, v];
+  };
+};
+
+test('vacations 2.4: a refresh that answers after a refused PIN does not paint the card over the unlock form', async () => {
+  srv.members = TWO;
+  srv.vacations = [vacation('v1', '2026-12-01', '2026-12-02', ['m-maya'])];
+  stubCreateOK();
+  srv.deleteVacation = () => err(403, 'wrong_pin', 'Wrong PIN.');
+  await openUnlockedFamily();
+  const oldRemove = buttons(vacationRows()[0], 'Remove')[0];
+  const hold = holdGet(`${HP}/vacations`);
+  await addVacation(); // the post-Add refresh is now in flight, its vacations GET held
+  assert.equal(hold.isHeld(), true);
+  await click(oldRemove);
+  await click(oldRemove); // confirmed: the DELETE is refused with wrong_pin
+  locked();
+  await hold.release();
+  locked();
+  assert.equal(walk(env.$app).some((n) => n.tagName === 'H3' && n.textContent === 'Vacations'), false);
+  assert.equal(walk(env.$app).some((n) => n.tagName === 'FORM' && n.textContent.includes('Add vacation')), false);
+});
+
+test('vacations 2.4: a tab load that answers after a member view opened does not replace the view', async () => {
+  srv.members = TWO;
+  stubCreateOK();
+  await openUnlockedFamily();
+  const hold = holdGet(`${HP}/vacations`);
+  await addVacation();
+  await click(buttons(env.$app, 'History')[0]);
+  assert.match(text(), /Points history/);
+  await hold.release();
+  assert.match(text(), /Points history/);
+  assert.equal(walk(env.$app).some((n) => n.tagName === 'H3' && n.textContent === 'Vacations'), false);
+});
+
+test('vacations 2.2: after a successful Add the form stays unsubmittable until the refresh replaces it: one POST', async () => {
+  srv.members = TWO;
+  stubCreateOK();
+  await openUnlockedFamily();
+  const hold = holdGet(`${HP}/vacations`);
+  await addVacation();
+  assert.equal(hold.isHeld(), true);
+  assert.equal(buttons(vacationForm(), 'Add vacation')[0].disabled, true);
+  await submit(vacationForm()); // a second click (or Enter) while the refresh is pending
+  assert.equal(calls.filter((c) => c.method === 'POST' && c.path === `${HP}/vacations`).length, 1);
+  await hold.release();
+  assert.equal(calls.filter((c) => c.method === 'POST' && c.path === `${HP}/vacations`).length, 1);
+  assert.equal(vacationRows().length, 1, 'the refreshed list shows the new vacation');
+  assert.equal(buttons(vacationForm(), 'Add vacation')[0].disabled, false, 'the replacing form is usable');
+});
+
+test('vacations 2.2: a 404 on Add shows its message inline, keeps the dates and ticked members and re-enables Add', async () => {
+  srv.members = TWO;
+  srv.createVacation = () => err(404, 'not_found', 'Member not found.');
+  await openUnlockedFamily();
+  await addVacation();
+  const alert = walk(vacationForm()).find((n) => n.getAttribute('role') === 'alert');
+  assert.equal(alert.textContent, 'Member not found.');
+  assert.equal(vacationInput('start_date').value, '2026-12-20');
+  assert.equal(vacationInput('end_date').value, '2026-12-27');
+  assert.equal(memberBox('Leo').checked, true);
+  assert.equal(buttons(vacationForm(), 'Add vacation')[0].disabled, false);
+});

@@ -4,8 +4,31 @@ import { action, alertBox, card, el, fmtDay, form, showError } from './dom.js';
 import { adminRequest, checkPin, confirmClick, isAdminPinError, managementUnlocked, pinFailure, pinForm } from './household.js';
 import { pointsHistoryTable, rewardHistoryTable } from './quests.js';
 
+// renders numbers the paints of each tab root. Every familyTab call and every
+// member view takes the next number; a paint is allowed only while its run is
+// still the latest, so a read that answers late (after a refresh, a member view
+// or a PIN lock took the root) is dropped instead of painted over it.
+const renders = new WeakMap();
+function newRun($root) {
+  let mine = 0;
+  const claim = () => { mine = (renders.get($root) || 0) + 1; renders.set($root, mine); };
+  claim();
+  return { claim, current: () => renders.get($root) === mine };
+}
+
+// familyTab renders the Family tab into $root. Any later render (a rerender, a
+// member view, the unlock form) supersedes this one: its answers are dropped.
 export async function familyTab(h, $root) {
-  const rerender = () => familyTab(h, $root).catch((err) => showError($root, err));
+  const run = newRun($root);
+  try {
+    await renderFamily(h, $root, run);
+  } catch (err) {
+    if (run.current()) showError($root, err);
+  }
+}
+
+async function renderFamily(h, $root, run) {
+  const rerender = () => familyTab(h, $root);
 
   if (!managementUnlocked()) {
     $root.replaceChildren(card(null,
@@ -26,6 +49,7 @@ export async function familyTab(h, $root) {
   state.familyView = null; // any member view still loading is now stale
   const base = `/households/${h.id}/family-members`;
   const members = (await api('GET', base)).items;
+  if (!run.current()) return;
   // Birthdays come only from the admin-PIN-gated read, here on the Family
   // tab; no other view asks for them. The age shown is the server's. A
   // refused admin PIN locks management again (adminRequest forgot it), so
@@ -37,6 +61,7 @@ export async function familyTab(h, $root) {
     birthdays = Object.fromEntries(((await adminRequest('GET', `${base}/birthdays`)).items || [])
       .map((b) => [b.member_id, b]));
   } catch (err) {
+    if (!run.current()) return;
     if (isAdminPinError(err)) { state.adminPinState.set = true; rerender(); return; }
     console.error('birthdays', err);
     birthdaysError = 'Could not load birthdays. Reload to try again.';
@@ -50,10 +75,12 @@ export async function familyTab(h, $root) {
   try {
     vacations = (await adminRequest('GET', `/households/${h.id}/vacations`)).items || [];
   } catch (err) {
+    if (!run.current()) return;
     if (isAdminPinError(err)) { state.adminPinState.set = true; rerender(); return; }
     console.error('vacations', err);
     vacationsError = 'Could not load vacations. Reload to try again.';
   }
+  if (!run.current()) return;
 
   // birthdayRow is one member's birthday controls: the date input, the
   // server's age, Save birthday and (when one is set) Clear. A save or clear
@@ -102,6 +129,7 @@ export async function familyTab(h, $root) {
   // view the admin already left is dropped; a failed read shows an inline
   // error inside its own section; a refused admin PIN locks the tab again.
   const showMember = async (m) => {
+    run.claim(); // a tab load still in flight must not paint over this view
     const view = {};
     state.familyView = view;
     const heading = () => el('h4', { class: 'font-semibold text-sm opacity-80', text: 'Points history' });
@@ -456,6 +484,7 @@ function vacationsCard(h, members, vacations, loadError, rerender) {
       class: 'space-y-2',
       onsubmit: async (e) => {
         e.preventDefault();
+        if ($submit.disabled) return; // a send is in flight, or it succeeded and the refresh has not replaced this form yet
         $alert.replaceChildren();
         $submit.disabled = true;
         try {
@@ -464,12 +493,13 @@ function vacationsCard(h, members, vacations, loadError, rerender) {
             end_date: $end.value,
             member_ids: boxes.filter((b) => b.$box.checked).map((b) => b.m.id),
           });
+          // Added: the tab re-renders and replaces this form. Until it does the
+          // form stays disabled, so a second click cannot send a duplicate POST.
           rerender();
         } catch (err) {
-          if (pinRefused(err)) return;
+          if (pinRefused(err)) return; // the tab locks; this form goes away
           $alert.replaceChildren(el('p', { role: 'alert', class: 'text-error text-xs', text: failure(err) }));
-        } finally {
-          $submit.disabled = false;
+          $submit.disabled = false; // refused: the admin can fix the inputs and retry
         }
       },
     },
