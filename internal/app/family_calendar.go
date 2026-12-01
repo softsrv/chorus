@@ -126,11 +126,16 @@ func (s *FamilyCalendar) ListMyCalendars(ctx context.Context, userID uuid.UUID) 
 }
 
 func (s *FamilyCalendar) myCalendars(ctx context.Context, userID uuid.UUID) ([]GoogleCalendarInfo, error) {
-	token, err := s.gc.validAccessToken(ctx, userID)
+	var cals []GoogleCalendarInfo
+	err := s.gc.withToken(ctx, userID, func(token, _ string) error {
+		var err error
+		cals, err = s.gc.listCalendars(ctx, token)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	return s.gc.listCalendars(ctx, token)
+	return cals, nil
 }
 
 // Set makes calendarID, which must be on the caller's own Google calendar
@@ -292,16 +297,20 @@ func (s *FamilyCalendar) ListEntries(ctx context.Context, userID, householdID uu
 		}
 		return HouseholdEntries{}, fmt.Errorf("get household calendar: %w", err)
 	}
-	token, access, err := s.gc.validConnection(ctx, row.SetBy)
+	var entries []GoogleEntry
+	var access string
+	err = s.gc.withToken(ctx, row.SetBy, func(token, acc string) error {
+		var err error
+		access = acc
+		entries, err = s.gc.listEvents(ctx, token, row.CalendarID, from, to)
+		return err
+	})
 	switch {
 	case errors.Is(err, errCalendarBroken):
 		return none(FamilyCalendarBroken), nil
 	case errors.Is(err, errCalendarNotConnected):
 		return none(FamilyCalendarNotConfigured), nil
-	case err != nil:
-		return HouseholdEntries{}, err
 	}
-	entries, err := s.gc.listEvents(ctx, token, row.CalendarID, from, to)
 	if err != nil {
 		if transientByGoogle(err) {
 			// Rate limited or a Google outage: the connection is fine, so
@@ -373,29 +382,40 @@ func (s *FamilyCalendar) SetEntryTags(ctx context.Context, userID, householdID u
 		}
 		return TaggedEntry{}, fmt.Errorf("get household calendar: %w", err)
 	}
-	token, access, err := s.gc.validConnection(ctx, row.SetBy)
+	var current GoogleEntry
+	var stored string
+	patching := false
+	// One closure, so a retry after a stale-token 401 reruns the whole
+	// read-then-patch. It returns Google's raw error: the mapping below must
+	// run after withToken, or the 401 would never reach the retry.
+	err = s.gc.withToken(ctx, row.SetBy, func(token, access string) error {
+		patching = false
+		if access != CalendarReadWrite {
+			return ErrForbidden
+		}
+		var err error
+		current, err = s.gc.getEvent(ctx, token, row.CalendarID, eventID)
+		if err != nil {
+			return err
+		}
+		if !current.Editable {
+			return ErrForbidden
+		}
+		base, _, kept := parseTagTitle(current.Title, members)
+		patching = true
+		stored, err = s.gc.patchEventSummary(ctx, token, row.CalendarID, eventID, composeTagTitle(base, names, kept))
+		return err
+	})
 	switch {
+	case err == nil:
 	case errors.Is(err, errCalendarNotConnected):
 		return TaggedEntry{}, ErrNotFound
 	case errors.Is(err, errCalendarBroken):
 		return TaggedEntry{}, ErrForbidden
-	case err != nil:
-		return TaggedEntry{}, err
-	}
-	if access != CalendarReadWrite {
-		return TaggedEntry{}, ErrForbidden
-	}
-	current, err := s.gc.getEvent(ctx, token, row.CalendarID, eventID)
-	if err != nil {
-		return TaggedEntry{}, tagGoogleError(err, ErrForbidden)
-	}
-	if !current.Editable {
-		return TaggedEntry{}, ErrForbidden
-	}
-	base, _, kept := parseTagTitle(current.Title, members)
-	stored, err := s.gc.patchEventSummary(ctx, token, row.CalendarID, eventID, composeTagTitle(base, names, kept))
-	if err != nil {
+	case patching:
 		return TaggedEntry{}, tagGoogleError(err, ErrEntryNotEditable)
+	default:
+		return TaggedEntry{}, tagGoogleError(err, ErrForbidden)
 	}
 	_, storedTags, _ := parseTagTitle(stored, members)
 	return TaggedEntry{ID: eventID, Title: stored, Tags: storedTags, CanTag: true}, nil

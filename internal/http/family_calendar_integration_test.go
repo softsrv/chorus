@@ -56,11 +56,20 @@ type fakeFamilyGoogle struct {
 	patchBody    string            // ... with this body
 	listStatus   int               // non-zero: events.list answers this status
 	listBody     string            // ... with this body
+
+	// staleTokens are access tokens every Calendar endpoint answers 401 on.
+	staleTokens map[string]bool
+	// refreshOwner maps a refresh token to the access token of the member it
+	// belongs to: a token issued for it owns that member's calendars.
+	refreshOwner   map[string]string
+	staleRefreshed bool // tokens issued by /token are themselves stale
+	refreshStatus  int  // non-zero: /token answers this status (no error code)
 }
 
 func newFakeFamilyGoogle(t *testing.T) *fakeFamilyGoogle {
 	t.Helper()
-	f := &fakeFamilyGoogle{calendars: map[string][]fakeGoogleCal{}, events: map[string][]map[string]any{}, roles: map[string]string{}}
+	f := &fakeFamilyGoogle{calendars: map[string][]fakeGoogleCal{}, events: map[string][]map[string]any{}, roles: map[string]string{},
+		staleTokens: map[string]bool{}, refreshOwner: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -80,6 +89,10 @@ func (f *fakeFamilyGoogle) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	const eventsPrefix = "/calendar/v3/calendars/"
 
+	if strings.HasPrefix(r.URL.Path, "/calendar/v3/") && f.staleTokens[auth] {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/calendar/v3/users/me/calendarList/"):
 		calID := strings.TrimPrefix(r.URL.Path, "/calendar/v3/users/me/calendarList/")
@@ -124,12 +137,23 @@ func (f *fakeFamilyGoogle) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(item)
 	case r.Method == http.MethodPost && r.URL.Path == "/token":
+		if f.refreshStatus != 0 {
+			w.WriteHeader(f.refreshStatus)
+			return
+		}
 		if f.refreshError != "" {
 			w.WriteHeader(http.StatusBadRequest)
 			fmt.Fprintf(w, `{"error":%q}`, f.refreshError)
 			return
 		}
 		access := "refreshed-" + uuid.NewString()
+		// A refreshed token owns what its member's stored token did.
+		if owner, ok := f.refreshOwner[r.PostForm.Get("refresh_token")]; ok {
+			f.calendars[access] = f.calendars[owner]
+		}
+		if f.staleRefreshed {
+			f.staleTokens[access] = true
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600})
 	case r.Method == http.MethodPost && r.URL.Path == "/revoke":
 		w.WriteHeader(http.StatusOK)
@@ -301,7 +325,10 @@ func (s *calendarServer) member(fake *fakeFamilyGoogle, name string, cals ...fak
 	if len(cals) > 0 {
 		m.googleAccess = "access-" + name + "-" + uuid.NewString()
 		s.seedConnection(m.User.ID, m.googleAccess, "refresh-"+name, "read_write", time.Now().Add(time.Hour), false)
-		fake.set(func(f *fakeFamilyGoogle) { f.calendars[m.googleAccess] = cals })
+		fake.set(func(f *fakeFamilyGoogle) {
+			f.calendars[m.googleAccess] = cals
+			f.refreshOwner["refresh-"+name] = m.googleAccess
+		})
 	}
 	return m
 }
@@ -911,4 +938,177 @@ func TestFamilyCalendar_BrokenConnection(t *testing.T) {
 	if reqs := fake.since(before); len(reqs) != 0 {
 		t.Errorf("broken connection still contacted Google: %+v", reqs)
 	}
+}
+
+// staleMember is a member whose stored, unexpired access token Google now
+// refuses with 401 on every Calendar endpoint; a refresh issues a good one.
+func (s *calendarServer) staleMember(fake *fakeFamilyGoogle, name string, cals ...fakeGoogleCal) familyMember {
+	s.t.Helper()
+	m := s.member(fake, name, cals...)
+	fake.set(func(f *fakeFamilyGoogle) { f.staleTokens[m.googleAccess] = true })
+	return m
+}
+
+// tokenRequests counts the refreshes among reqs.
+func tokenRequests(reqs []googleRequest) int {
+	n := 0
+	for _, r := range reqs {
+		if r.Path == "/token" {
+			n++
+		}
+	}
+	return n
+}
+
+// calendarRequests are reqs that went to the Calendar API, not /token.
+func calendarRequests(reqs []googleRequest) []googleRequest {
+	var out []googleRequest
+	for _, r := range reqs {
+		if strings.HasPrefix(r.Path, "/calendar/v3/") {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// requireNoFailure asserts the connection is usable and records nothing.
+func requireNoFailure(t *testing.T, s *calendarServer, userID uuid.UUID) {
+	t.Helper()
+	if c := s.connection(userID); c.Broken || c.FailureCause.Valid || c.FailureActor.Valid {
+		t.Errorf("connection = broken %v cause %+v actor %+v, want usable with nothing recorded", c.Broken, c.FailureCause, c.FailureActor)
+	}
+}
+
+// A 401 on a stored, unexpired access token is answered by one forced
+// refresh and one retried call: the events listing, the member's calendar
+// list (list and set) succeed, and the connection stays usable with nothing
+// recorded.
+func TestFamilyCalendar_StaleTokenRefreshedAndRetried(t *testing.T) {
+	fake := newFakeFamilyGoogle(t)
+	s := newFamilyTestServer(t, fake)
+	event := map[string]any{"id": "e1", "summary": "Soccer",
+		"start": map[string]any{"dateTime": "2026-11-05T18:00:00Z"}, "end": map[string]any{"dateTime": "2026-11-05T19:00:00Z"}}
+
+	t.Run("events listing", func(t *testing.T) {
+		a := s.member(fake, "stalelista", calY)
+		hp := s.household(a)
+		fake.set(func(f *fakeFamilyGoogle) { f.events[calY.ID] = []map[string]any{event} })
+		if code, _ := s.setFamily(hp, a.AccessToken, calY.ID); code != http.StatusOK {
+			t.Fatalf("set Y: %d", code)
+		}
+		fake.set(func(f *fakeFamilyGoogle) { f.staleTokens[a.googleAccess] = true })
+
+		n := len(fake.recorded())
+		got := s.entries(hp, a.AccessToken, novFrom, novTo)
+		if got.Status != "ok" || len(got.Items) != 1 {
+			t.Fatalf("entries = %+v, want ok with the entry", got)
+		}
+		reqs := fake.since(n)
+		events := eventRequests(reqs)
+		if tokenRequests(reqs) != 1 || len(events) != 2 ||
+			events[0].Auth != a.googleAccess || !strings.HasPrefix(events[1].Auth, "refreshed-") {
+			t.Errorf("requests = %+v, want one /token and the listing retried once with the refreshed token", reqs)
+		}
+		requireNoFailure(t, s, a.User.ID)
+	})
+
+	t.Run("my calendars and set", func(t *testing.T) {
+		a := s.staleMember(fake, "stalesetb", calX, calY)
+		n := len(fake.recorded())
+		var mine struct {
+			Status string `json:"status"`
+			Items  []struct {
+				ID string `json:"id"`
+			} `json:"items"`
+		}
+		s.expect(http.StatusOK, "GET", "/api/v1/me/google-calendar/calendars", a.AccessToken, nil, &mine)
+		reqs := fake.since(n)
+		if mine.Status != "connected" || len(mine.Items) != 2 {
+			t.Fatalf("my calendars = %+v, want connected with two", mine)
+		}
+		cals := calendarRequests(reqs)
+		if tokenRequests(reqs) != 1 || len(cals) != 2 || cals[0].Auth != a.googleAccess || !strings.HasPrefix(cals[1].Auth, "refreshed-") {
+			t.Errorf("list requests = %+v, want one /token and one retried call", reqs)
+		}
+		requireNoFailure(t, s, a.User.ID)
+
+		// A second stale connection for Set (the retry above stored a
+		// refreshed token for the first).
+		b := s.staleMember(fake, "stalesetc", calX, calY)
+		bhp := s.household(b)
+		n = len(fake.recorded())
+		if code, st := s.setFamily(bhp, b.AccessToken, calY.ID); code != http.StatusOK || st.CalendarID != calY.ID {
+			t.Fatalf("set Y: %d %+v", code, st)
+		}
+		reqs = fake.since(n)
+		cals = calendarRequests(reqs)
+		if tokenRequests(reqs) != 1 || len(cals) != 2 || cals[0].Auth != b.googleAccess || !strings.HasPrefix(cals[1].Auth, "refreshed-") {
+			t.Errorf("set requests = %+v, want one /token and one retried call", reqs)
+		}
+		requireNoFailure(t, s, b.User.ID)
+	})
+
+	t.Run("fresh token 401 is not retried", func(t *testing.T) {
+		a := s.member(fake, "stalefresha", calY)
+		hp := s.household(a)
+		if code, _ := s.setFamily(hp, a.AccessToken, calY.ID); code != http.StatusOK {
+			t.Fatalf("set Y: %d", code)
+		}
+		// Expired, so the call refreshes first; the token it gets is refused.
+		if _, err := s.pool.Exec(context.Background(),
+			"UPDATE google_calendar_connections SET token_expiry = $1 WHERE user_id = $2", time.Now().Add(-time.Hour), a.User.ID); err != nil {
+			t.Fatal(err)
+		}
+		fake.set(func(f *fakeFamilyGoogle) { f.staleRefreshed = true })
+		defer fake.set(func(f *fakeFamilyGoogle) { f.staleRefreshed = false })
+		n := len(fake.recorded())
+		if got := s.entries(hp, a.AccessToken, novFrom, novTo); got.Status != "broken" {
+			t.Errorf("entries status %q, want broken", got.Status)
+		}
+		reqs := fake.since(n)
+		if tokenRequests(reqs) != 1 || len(calendarRequests(reqs)) != 1 {
+			t.Errorf("requests = %+v, want one /token and one Calendar request, no retry", reqs)
+		}
+	})
+
+	t.Run("stale then invalid_grant is broken", func(t *testing.T) {
+		a := s.member(fake, "staleinvalid", calY)
+		hp := s.household(a)
+		if code, _ := s.setFamily(hp, a.AccessToken, calY.ID); code != http.StatusOK {
+			t.Fatalf("set Y: %d", code)
+		}
+		fake.set(func(f *fakeFamilyGoogle) { f.staleTokens[a.googleAccess] = true; f.refreshError = "invalid_grant" })
+		defer fake.set(func(f *fakeFamilyGoogle) { f.refreshError = "" })
+		n := len(fake.recorded())
+		if got := s.entries(hp, a.AccessToken, novFrom, novTo); got.Status != "broken" {
+			t.Errorf("entries status %q, want broken", got.Status)
+		}
+		reqs := fake.since(n)
+		if tokenRequests(reqs) != 1 || len(calendarRequests(reqs)) != 1 {
+			t.Errorf("requests = %+v, want one stale call and one refused refresh", reqs)
+		}
+		if c := s.connection(a.User.ID); !c.Broken || c.FailureCause.String != "invalid_grant" || c.FailureActor.String != "connecting_member" {
+			t.Errorf("connection = broken %v %+v/%+v, want broken invalid_grant / connecting_member", c.Broken, c.FailureCause, c.FailureActor)
+		}
+	})
+
+	t.Run("stale then transient refresh is unavailable", func(t *testing.T) {
+		a := s.member(fake, "staletransient", calY)
+		hp := s.household(a)
+		if code, _ := s.setFamily(hp, a.AccessToken, calY.ID); code != http.StatusOK {
+			t.Fatalf("set Y: %d", code)
+		}
+		fake.set(func(f *fakeFamilyGoogle) {
+			f.staleTokens[a.googleAccess] = true
+			f.refreshStatus = http.StatusInternalServerError
+		})
+		defer fake.set(func(f *fakeFamilyGoogle) { f.refreshStatus = 0 })
+		resp := s.doResp("GET", hp+"/events?"+rangeQuery(novFrom, novTo), a.AccessToken, nil)
+		var e apiError
+		_ = json.Unmarshal([]byte(resp.body), &e)
+		if resp.status != http.StatusServiceUnavailable || e.Error.Code != "google_unavailable" {
+			t.Errorf("events: %d %s, want 503 google_unavailable", resp.status, resp.body)
+		}
+		requireNoFailure(t, s, a.User.ID)
+	})
 }

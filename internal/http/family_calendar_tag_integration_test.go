@@ -345,8 +345,18 @@ func TestFamilyCalendar_TagGoogleRefusal(t *testing.T) {
 				t.Errorf("Google %d: response %s leaks %q", tc.googleStatus, raw, leak)
 			}
 		}
-		if len(mutating(fake.since(n))) != 1 {
-			t.Errorf("Google %d: want the one refused PATCH", tc.googleStatus)
+		// A 401 meets the stale-token retry: the stored token is refreshed
+		// and the PATCH sent once more, with the refreshed token (which the
+		// fake refuses just the same).
+		patches := mutating(fake.since(n))
+		wantPatches := 1
+		if tc.googleStatus == http.StatusUnauthorized {
+			wantPatches = 2
+		}
+		if len(patches) != wantPatches {
+			t.Errorf("Google %d: %d PATCHes, want %d", tc.googleStatus, len(patches), wantPatches)
+		} else if wantPatches == 2 && !strings.HasPrefix(patches[1].Auth, "refreshed-") {
+			t.Errorf("Google %d: retried PATCH used %q, want the refreshed token", tc.googleStatus, patches[1].Auth)
 		}
 		if got := fake.entry(calY.ID, "E")["summary"]; got != "Dentist" {
 			t.Errorf("Google %d: summary at Google = %v, want Dentist", tc.googleStatus, got)
@@ -356,6 +366,33 @@ func TestFamilyCalendar_TagGoogleRefusal(t *testing.T) {
 			t.Errorf("Google %d: listed E = %+v, want Google's unchanged 'Dentist'", tc.googleStatus, e)
 		}
 	}
+}
+
+// A 401 on the setter's stored, unexpired token during a tag change is
+// answered by one forced refresh and the whole read-then-patch rerun with the
+// refreshed token: the tag lands, and the connection stays usable with
+// nothing recorded.
+func TestFamilyCalendar_TagStaleTokenRetried(t *testing.T) {
+	s, fake, mom, _, hp, momID, _ := tagFixture(t)
+	fake.set(func(f *fakeFamilyGoogle) { f.staleTokens[mom.googleAccess] = true })
+	n := len(fake.recorded())
+	code, raw := s.tag(hp, mom.AccessToken, "E", momID)
+	if code != http.StatusOK {
+		t.Fatalf("tag: %d %s", code, raw)
+	}
+	reqs := fake.since(n)
+	// The stale attempt dies on its first call (the access-role read); the
+	// retry reruns the read (role, entry) and the PATCH with the new token.
+	cals := calendarRequests(reqs)
+	if tokenRequests(reqs) != 1 || len(cals) != 4 || cals[0].Auth != mom.googleAccess ||
+		cals[3].Method != http.MethodPatch || !strings.HasPrefix(cals[1].Auth, "refreshed-") ||
+		cals[2].Auth != cals[1].Auth || cals[3].Auth != cals[1].Auth {
+		t.Errorf("requests = %+v, want one /token, the stale read, then the whole read and PATCH with the refreshed token", reqs)
+	}
+	if got := fake.entry(calY.ID, "E")["summary"]; got != "Dentist [Mom]" {
+		t.Errorf("summary at Google = %v, want 'Dentist [Mom]'", got)
+	}
+	requireNoFailure(t, s, mom.User.ID)
 }
 
 // CLM-6: can_tag needs a read_write connection AND an entry Google reports

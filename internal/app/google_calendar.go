@@ -557,41 +557,80 @@ func canEditEntry(accessRole string, locked bool) bool {
 // validAccessToken returns a usable, decrypted access token for userID,
 // refreshing an expired one. It returns errCalendarNotConnected,
 // errCalendarBroken (the row is, or has just been, marked broken) or
-// errGoogleUnavailable (a transient refresh failure).
+// errGoogleUnavailable (a transient refresh failure). It makes no Calendar
+// API call, so it never learns that Google refused a stored token; a caller
+// that does call the API uses withToken.
 func (g *GoogleCalendar) validAccessToken(ctx context.Context, userID uuid.UUID) (string, error) {
 	token, _, err := g.validConnection(ctx, userID)
 	return token, err
 }
 
 // validConnection is validAccessToken that also returns the connection's
-// access level (CalendarReadWrite or CalendarReadOnly).
+// access level (CalendarReadWrite or CalendarReadOnly). A stored token that
+// has not expired is returned as it is, so Google may still refuse it.
 func (g *GoogleCalendar) validConnection(ctx context.Context, userID uuid.UUID) (string, string, error) {
+	token, access, _, err := g.connection(ctx, userID, false)
+	return token, access, err
+}
+
+// connection returns userID's access token and access level, and whether the
+// token is fresh: it came from refresh() in this call. A stored token is
+// reused unless it has expired, cannot be read, or forceRefresh is set. The
+// errors are errCalendarNotConnected, errCalendarBroken and
+// errGoogleUnavailable (a transient refresh failure).
+func (g *GoogleCalendar) connection(ctx context.Context, userID uuid.UUID, forceRefresh bool) (string, string, bool, error) {
 	conn, err := g.q.GetGoogleCalendarConnectionByUser(ctx, userID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return "", "", errCalendarNotConnected
+			return "", "", false, errCalendarNotConnected
 		}
-		return "", "", fmt.Errorf("get connection: %w", err)
+		return "", "", false, fmt.Errorf("get connection: %w", err)
 	}
 	if conn.Broken {
-		return "", conn.AccessLevel, errCalendarBroken
+		return "", conn.AccessLevel, false, errCalendarBroken
 	}
-	if !accessTokenExpired(conn) {
+	if !forceRefresh && !accessTokenExpired(conn) {
 		if token, err := g.cipher.Decrypt(conn.AccessTokenEnc); err == nil && token != "" {
-			return token, conn.AccessLevel, nil
+			return token, conn.AccessLevel, false, nil
 		}
 		// An unreadable access token is replaced by refreshing.
 	}
 	token, broken, err := g.refresh(ctx, conn)
 	switch {
 	case errors.Is(err, errRefreshTransient):
-		return "", conn.AccessLevel, errGoogleUnavailable
+		return "", conn.AccessLevel, false, errGoogleUnavailable
 	case err != nil:
-		return "", conn.AccessLevel, err
+		return "", conn.AccessLevel, false, err
 	case broken:
-		return "", conn.AccessLevel, errCalendarBroken
+		return "", conn.AccessLevel, false, errCalendarBroken
 	}
-	return token, conn.AccessLevel, nil
+	return token, conn.AccessLevel, true, nil
+}
+
+// withToken runs fn with userID's access token and access level. When fn
+// fails with a 401 on a token that was not refreshed in this call (a stored,
+// unexpired one Google no longer accepts), the token is refreshed once and fn
+// runs once more with the new one; that result is returned. Never more than
+// one retry. fn must return Google's *googleAPIError unmapped, and may run
+// twice, so it must be safe to repeat. The connection's own errors
+// (errCalendarNotConnected, errCalendarBroken, errGoogleUnavailable) come
+// back as connection returns them, also from the forced refresh.
+func (g *GoogleCalendar) withToken(ctx context.Context, userID uuid.UUID, fn func(token, access string) error) error {
+	token, access, fresh, err := g.connection(ctx, userID, false)
+	if err != nil {
+		return err
+	}
+	err = fn(token, access)
+	var apiErr *googleAPIError
+	if fresh || !errors.As(err, &apiErr) || apiErr.status != http.StatusUnauthorized {
+		return err
+	}
+	slog.InfoContext(ctx, "google calendar: stored access token refused, refreshing once")
+	token, access, _, err = g.connection(ctx, userID, true)
+	if err != nil {
+		return err
+	}
+	return fn(token, access)
 }
 
 // googleAPIError is a non-2xx answer from the Calendar API. rateLimited is
