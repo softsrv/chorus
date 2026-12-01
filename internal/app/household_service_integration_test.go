@@ -31,6 +31,7 @@ func TestIntegration_HouseholdIsolation(t *testing.T) {
 	familySvc := app.NewFamilyService(q, pool, 4)
 	rewards := app.NewRewardService(q, pool)
 	combos := app.NewComboService(q, pool)
+	vacations := app.NewVacationService(q, pool)
 	ctx := context.Background()
 
 	alice := registerVerified(t, pool, authSvc, mailer, "alice").User.ID
@@ -102,8 +103,23 @@ func TestIntegration_HouseholdIsolation(t *testing.T) {
 		t.Fatalf("Create mallory household: %v", err)
 	}
 
+	// Alice's vacation; an outsider reaches none of it.
+	aliceVacation, err := vacations.Create(ctx, alice, h.ID, app.VacationInput{
+		StartDate: time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly),
+		EndDate:   time.Now().UTC().AddDate(0, 0, 2).Format(time.DateOnly),
+		MemberIDs: []uuid.UUID{aliceMember.ID},
+	}, "")
+	if err != nil {
+		t.Fatalf("Create alice vacation: %v", err)
+	}
+
 	checks := map[string]error{}
 	_, checks["get household"] = households.Get(ctx, mallory, h.ID)
+	_, checks["create vacation"] = vacations.Create(ctx, mallory, h.ID, app.VacationInput{
+		StartDate: aliceVacation.StartDate, EndDate: aliceVacation.EndDate, MemberIDs: []uuid.UUID{aliceMember.ID},
+	}, "")
+	_, checks["list vacations"] = vacations.List(ctx, mallory, h.ID, "")
+	checks["delete vacation"] = vacations.Delete(ctx, mallory, h.ID, aliceVacation.ID, "")
 	_, checks["update household"] = households.Update(ctx, mallory, h.ID, app.HouseholdInput{Name: "pwned"})
 	checks["delete household"] = households.Delete(ctx, mallory, h.ID)
 	_, _, checks["list quests"] = quests.List(ctx, mallory, h.ID, app.QuestPage{Limit: 10})
@@ -1129,6 +1145,7 @@ func TestIntegration_HouseholdIsolation(t *testing.T) {
 		familySvc:  familySvc,
 		rewards:    rewards,
 		combos:     combos,
+		vacations:  vacations,
 		alice:      alice,
 		mallory:    mallory,
 		bob:        bob,
@@ -1147,5 +1164,6 @@ func TestIntegration_HouseholdIsolation(t *testing.T) {
 	}
 	householdIsolationCombos(t, f)
 	householdIsolationExpirySweep(t, f)
+	householdIsolationVacations(t, f)
 	householdIsolationDelete(t, f)
 }
