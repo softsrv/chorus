@@ -934,3 +934,409 @@ func TestClientJS_NoSwallowedErrors(t *testing.T) {
 		}
 	})
 }
+
+// The promise guard checks a small source convention, not JS data flow.
+// Index balanced groups so an argument or nested expression is not mistaken
+// for a statement just because it spans several lines.
+type browserAsyncModule struct {
+	source       string
+	tokens       []catchToken
+	peer, parent []int
+}
+
+func browserAsyncParse(source string) browserAsyncModule {
+	tokens := browserCatchTokens(source)
+	m := browserAsyncModule{source, tokens, make([]int, len(tokens)), make([]int, len(tokens))}
+	top := -1
+	for i, tok := range tokens {
+		m.peer[i], m.parent[i] = -1, top
+		switch tok.kind {
+		case "(", "[", "{":
+			top = i
+		case ")", "]", "}":
+			if top >= 0 {
+				m.peer[i], m.peer[top] = top, i
+				top = m.parent[top]
+			}
+		}
+	}
+	return m
+}
+
+func (m browserAsyncModule) at(i int) string {
+	if i < 0 || i >= len(m.tokens) {
+		return ""
+	}
+	return m.tokens[i].kind
+}
+
+// splitArgs returns the non-trailing-comma argument slices at one group level.
+func (m browserAsyncModule) splitArgs(open int) [][]catchToken {
+	var args [][]catchToken
+	start, end := open+1, m.peer[open]
+	for i := start; i < end; i++ {
+		switch {
+		case m.at(i) == ",":
+			args = append(args, m.tokens[start:i])
+			start = i + 1
+		case m.peer[i] > i:
+			i = m.peer[i]
+		}
+	}
+	if start < end {
+		args = append(args, m.tokens[start:end])
+	}
+	return args
+}
+
+func browserAsyncNames(file string, m browserAsyncModule, exports map[string]map[string]bool) map[string]bool {
+	names := make(map[string]bool)
+	for i := range m.tokens {
+		switch {
+		case m.at(i) == "async" && m.at(i+1) == "function" && m.at(i+3) == "(":
+			names[m.at(i+2)] = true
+		case m.at(i) == "import" && m.at(i+1) == "{":
+			end := m.peer[i+1]
+			if end < 0 || m.at(end+1) != "from" || m.at(end+2) != "literal" {
+				continue
+			}
+			tok := m.tokens[end+2]
+			spec := m.source[tok.start:tok.end]
+			if len(spec) < 5 || (spec[0] != '\'' && spec[0] != '"') || !strings.HasPrefix(spec[1:], "./") {
+				continue
+			}
+			from := exports[path.Join(path.Dir(file), spec[1:len(spec)-1])]
+			for _, item := range m.splitArgs(i + 1) {
+				if len(item) == 1 && from[item[0].kind] {
+					names[item[0].kind] = true
+				} else if len(item) == 3 && item[1].kind == "as" && from[item[0].kind] {
+					names[item[2].kind] = true
+				}
+			}
+		}
+	}
+	return names
+}
+
+// A rejection observer has to be the last link: a later continuation may
+// reject independently. Callback bodies are reviewed, not interpreted here.
+func browserAsyncHandler(arg []catchToken) bool {
+	arg = unwrapCatchParens(arg)
+	if len(arg) == 1 {
+		switch arg[0].kind {
+		case "undefined", "null", "true", "false", "literal", "this":
+			return false
+		}
+		ch, _ := utf8.DecodeRuneInString(arg[0].kind)
+		return unicode.IsLetter(ch) || ch == '_' || ch == '$'
+	}
+	// Only dotted handler references and inline functions/arrows are recognized.
+	if len(arg) > 1 && (arg[0].kind == "function" || arg[0].kind == "async" && arg[1].kind == "function") {
+		return true
+	}
+	for i := 0; i < len(arg); i++ {
+		if arg[i].kind == "=>" {
+			return true
+		}
+		if arg[i].kind == "(" || arg[i].kind == "[" || arg[i].kind == "{" {
+			if end := catchGroupEnd(arg, i); end >= 0 {
+				i = end
+			}
+		}
+	}
+	for i, tok := range arg {
+		if i%2 == 0 && !browserAsyncHandler([]catchToken{tok}) || i%2 == 1 && tok.kind != "." {
+			return false
+		}
+	}
+	return len(arg)%2 == 1
+}
+
+// Follow only direct promise chains and grouping around the entire expression.
+func (m browserAsyncModule) callExpression(start, end int) (int, int, bool) {
+	observed := false
+	for {
+		switch {
+		case m.at(start-1) == "(" && m.peer[start-1] == end+1:
+			// Parentheses belonging to a call/condition are not grouping.
+			before := m.at(start - 2)
+			switch before {
+			case "", "{", ";", "=", "=>", ",", ":", "return", "await", "void", "(", "[", "}":
+				start--
+				end++
+				continue
+			}
+		case m.at(end+1) == "." && m.at(end+3) == "(" && m.peer[end+3] > end+3:
+			method := m.at(end + 2)
+			if method != "catch" && method != "then" && method != "finally" {
+				return start, end, observed
+			}
+			args := m.splitArgs(end + 3)
+			observed = method == "catch" && len(args) > 0 && browserAsyncHandler(args[0]) ||
+				method == "then" && len(args) > 1 && browserAsyncHandler(args[1])
+			end = m.peer[end+3]
+			continue
+		}
+		return start, end, observed
+	}
+}
+
+func (m browserAsyncModule) lineBreak(left, right int) bool {
+	return left >= 0 && right < len(m.tokens) && strings.ContainsFunc(m.source[m.tokens[left].end:m.tokens[right].start], browserCatchLineBreak)
+}
+
+// isDOMArrow recognizes an inline arrow passed as an onclick property value,
+// assigned to .onclick, or passed as the second argument of .addEventListener.
+func (m browserAsyncModule) isDOMArrow(arrow int) bool {
+	if m.at(arrow) != "=>" {
+		return false
+	}
+	start := arrow - 1
+	if m.at(start) == ")" {
+		start = m.peer[start]
+	}
+	if m.at(start-1) == "async" {
+		start--
+	}
+	for m.at(start-1) == "(" && m.at(start-2) != "addEventListener" {
+		start--
+	}
+	switch m.at(start - 1) {
+	case ":":
+		return m.at(start-2) == "onclick"
+	case "=":
+		return m.at(start-2) == "onclick" && m.at(start-3) == "."
+	case ",":
+		open := m.parent[start]
+		if m.at(open-1) != "addEventListener" || m.at(open-2) != "." {
+			return false
+		}
+		args := m.splitArgs(open)
+		return len(args) > 1 && len(args[1]) > 0 && args[1][0].start == m.tokens[start].start
+	}
+	return false
+}
+
+func (m browserAsyncModule) discarded(start, end int) bool {
+	before, after := m.at(start-1), m.at(end+1)
+	if before == "await" {
+		return false
+	}
+	if before == "=>" {
+		if !m.isDOMArrow(start - 1) {
+			return false
+		}
+		switch after {
+		case "", ";", ",", ")", "}", "]":
+			return true
+		}
+		return m.endsStatement(end)
+	}
+	if before == "return" && !m.lineBreak(start-1, start) {
+		return false // ordinary forwarding return
+	}
+	if parent := m.parent[start]; parent >= 0 && m.at(parent) != "{" {
+		return false // arguments, array elements and other value uses
+	}
+	if !m.endsStatement(end) {
+		return false
+	}
+	switch before {
+	case "", ";", "{", "}", "else", "do":
+		return true
+	case ")":
+		switch m.at(m.peer[start-1] - 1) {
+		case "if", "for", "while", "with":
+			return true
+		}
+	}
+	// In the client's semicolonless forms, a line break after a completed
+	// value (or return) starts a new statement, not after an operator.
+	if !m.lineBreak(start-1, start) {
+		return false
+	}
+	switch before {
+	case ")", "]", "return", "literal":
+		return true
+	case "yield", "throw", "new", "delete", "typeof", "in", "instanceof", "of":
+		return false
+	}
+	ch, _ := utf8.DecodeRuneInString(before)
+	return unicode.IsLetter(ch) || unicode.IsDigit(ch) || ch == '_' || ch == '$'
+}
+
+func (m browserAsyncModule) endsStatement(end int) bool {
+	switch m.at(end + 1) {
+	case "", ";", "}":
+		return true
+	case ".", "(", "[", "?", ":", ",", "+", "-", "/", "*", "%", "&", "|", "^", "<", ">", "=", "!", "in", "instanceof":
+		return false // expression continuation, even across a line break
+	}
+	return m.lineBreak(end, end+1)
+}
+
+// Like the catch guard, key exceptions to one exact live occurrence, never a
+// filename or callee alone. No browser call currently needs an exception.
+type browserAsyncSite struct {
+	file         string
+	line, column int
+	text         string
+}
+
+type browserAsyncOwner struct {
+	site   browserAsyncSite
+	reason string
+}
+
+func browserAsyncProblems(files map[string]string, owners []browserAsyncOwner) []string {
+	modules := make(map[string]browserAsyncModule)
+	exports := make(map[string]map[string]bool)
+	for file, source := range files {
+		m := browserAsyncParse(source)
+		modules[file] = m
+		exports[file] = make(map[string]bool)
+		for i := range m.tokens {
+			if m.at(i) == "export" && m.at(i+1) == "async" && m.at(i+2) == "function" && m.at(i+4) == "(" {
+				exports[file][m.at(i+3)] = true
+			}
+		}
+	}
+	var problems []string
+	report := func(s browserAsyncSite, msg string) {
+		problems = append(problems, fmt.Sprintf("%s:%d:%d: %s", s.file, s.line, s.column, msg))
+	}
+	entries, valid, used := map[browserAsyncSite]int{}, map[browserAsyncSite]bool{}, map[browserAsyncSite]bool{}
+	for _, owner := range owners {
+		entries[owner.site]++
+		if entries[owner.site] == 2 {
+			report(owner.site, "duplicate async owner")
+		}
+		valid[owner.site] = strings.TrimSpace(owner.reason) != ""
+		if !valid[owner.site] {
+			report(owner.site, "async owner needs a reason")
+		}
+	}
+	for file, m := range modules {
+		names := browserAsyncNames(file, m, exports)
+		for i, tok := range m.tokens {
+			if !names[tok.kind] || m.at(i+1) != "(" || m.peer[i+1] < 0 || m.at(i-1) == "." || m.at(i-1) == "function" {
+				continue
+			}
+			start, end, observed := m.callExpression(i, m.peer[i+1])
+			if observed {
+				continue
+			}
+			explicitDiscard := m.at(start-1) == "void"
+			if explicitDiscard {
+				start--
+			} else if !m.discarded(start, end) {
+				continue
+			}
+			line, column := browserCatchLocation(m.source[:tok.start])
+			site := browserAsyncSite{file, line, column, m.source[m.tokens[start].start:m.tokens[end].end]}
+			used[site] = true
+			if entries[site] != 1 || !valid[site] {
+				report(site, "floating promise from "+tok.kind+" needs a rejection owner")
+			}
+		}
+	}
+	for site := range entries {
+		if !used[site] {
+			report(site, "stale async owner")
+		}
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+func TestClientJS_NoFloatingPromises(t *testing.T) {
+	const file = "js/sample.js"
+	const imports = `import { load as reload, sync } from './loader.js';` + "\n"
+	const local = "async function work() {}\n"
+	modules := func(source string) map[string]string {
+		return map[string]string{
+			file:           imports + local + source,
+			"js/loader.js": `export async function load() {} export function sync() {}`,
+		}
+	}
+	t.Run("discarded calls report the callee location", func(t *testing.T) {
+		for _, tc := range []struct {
+			source, callee string
+			line, column   int
+		}{
+			{`work();`, "work", 3, 1},
+			{`reload();`, "reload", 3, 1},
+			{"const click = () => {\n  work /* next */ (\n    1\n  );\n};", "work", 4, 3},
+			{`action(async () => { work(); });`, "work", 3, 22},
+			{`void work();`, "work", 3, 6},
+			{`function f() { return void (work()); }`, "work", 3, 29},
+			{"work()\n  .then(ok);", "work", 3, 1},
+			{`work().then(ok, undefined);`, "work", 3, 1},
+			{`work().catch(report).then(ok);`, "work", 3, 1},
+			{`work().catch(null);`, "work", 3, 1},
+			{`el('button', { onclick: () => work() });`, "work", 3, 31},
+			{`button.onclick = () => (reload());`, "reload", 3, 25},
+			{"button.onclick = () => reload()\nsync()", "reload", 3, 24},
+			{"button.addEventListener('click',\n  async () => reload(), { once: true });", "reload", 4, 15},
+			{"const x = 1\nwork()\nsync()", "work", 4, 1},
+			{`if (ready) work();`, "work", 3, 12},
+		} {
+			want := fmt.Sprintf("%s:%d:%d: floating promise from %s needs a rejection owner", file, tc.line, tc.column, tc.callee)
+			if got := browserAsyncProblems(modules(tc.source), nil); !slices.Equal(got, []string{want}) {
+				t.Errorf("%q: got %v, want %q", tc.source, got, want)
+			}
+		}
+	})
+	t.Run("owners, forwarding, and out-of-scope uses pass", func(t *testing.T) {
+		source := `
+			action(async () => { await work(); });
+			form({ onSubmit: async () => { await reload(); } });
+			function forward() { return work(); }
+			const promise = () => reload();
+			const result = work();
+			work().then(ok).catch(report);
+			work().then(ok, err => report(err));
+			void work().catch(err => showError(target, err));
+			el('button', { onclick: () => work().catch(report) });
+			button.addEventListener('click', () => reload().catch(report));
+			button.addEventListener('click', action(() => reload()));
+			views.work(); sync();
+			// async function bogus() {} work();
+			/* reload(); */
+			const text = "async function bogus() {}; work();";
+			const re = /work[(][)]/; bogus();
+		`
+		if got := browserAsyncProblems(modules(source), nil); len(got) > 0 {
+			t.Fatalf("reported owned or out-of-scope calls: %v", got)
+		}
+	})
+	t.Run("exceptions require a reason and exactly one live occurrence", func(t *testing.T) {
+		owner := browserAsyncOwner{browserAsyncSite{file, 3, 1, "work()"}, "work reports failures to its status panel"}
+		blank := browserAsyncOwner{owner.site, " \t"}
+		const prefix = file + ":3:1: "
+		const floating = "floating promise from work needs a rejection owner"
+		for _, tc := range []struct {
+			name, source string
+			owners       []browserAsyncOwner
+			want         []string
+		}{
+			{"current", "work();", []browserAsyncOwner{owner}, nil},
+			{"blank", "work();", []browserAsyncOwner{blank}, []string{prefix + "async owner needs a reason", prefix + floating}},
+			{"stale", "work().catch(report);", []browserAsyncOwner{owner}, []string{prefix + "stale async owner"}},
+			{"changed", "work(1);", []browserAsyncOwner{owner}, []string{prefix + floating, prefix + "stale async owner"}},
+			{"duplicate", "work();", []browserAsyncOwner{owner, owner}, []string{prefix + "duplicate async owner", prefix + floating}},
+			{"second site", "work(); work();", []browserAsyncOwner{owner}, []string{file + ":3:9: " + floating}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := browserAsyncProblems(modules(tc.source), tc.owners); !slices.Equal(got, tc.want) {
+					t.Fatalf("got %v, want %v", got, tc.want)
+				}
+			})
+		}
+	})
+	t.Run("shipped files", func(t *testing.T) {
+		for _, problem := range browserAsyncProblems(clientJS(t), nil) {
+			t.Error(problem)
+		}
+	})
+}

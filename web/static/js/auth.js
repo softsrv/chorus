@@ -1,6 +1,6 @@
 import { authConfig, clearTokens, DEVICE_NAME, googleSignIn, publicApi, setTokens } from './api.js';
 import { state, views } from './state.js';
-import { alertBox, appRoot, card, el, form, toast } from './dom.js';
+import { alertBox, appRoot, card, el, form, showError, toast } from './dom.js';
 
 export function getAuthConfig() {
   if (!state.authConfigPromise) {
@@ -117,7 +117,7 @@ export async function authView(tab, alertMsg = null) {
   const tabBar = el('div', { role: 'tablist', class: 'tabs tabs-box' },
     tabs.map(([id, label]) => el('a', {
       role: 'tab', class: `tab ${id === tab ? 'tab-active' : ''}`, text: label, href: '#',
-      onclick: (e) => { e.preventDefault(); authView(id); },
+      onclick: (e) => { e.preventDefault(); authView(id).catch((err) => showError(appRoot(), err)); },
     })));
 
   if (tab === 'login') {

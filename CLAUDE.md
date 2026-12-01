@@ -47,11 +47,23 @@ Tests are hermetic: in the internal/http and internal/app test binaries, interna
 
 Local stack (`docker-compose.yml`): the app runs in the `app` container (dev image `deploy/dev.Dockerfile`, Go + air, repo bind-mounted at `/src`) on http://localhost:8080 (`PORT` in `.env` sets both the listen and published port; keep `APP_BASE_URL` in step). It reaches `postgres` and `smtp4dev` by service name over the internal `backend` network; compose overrides `DATABASE_URL`/`SMTP_HOST`/`SMTP_PORT` for it, so `.env` keeps host-side values. Published to the host (127.0.0.1 only): Postgres on `:5433` (databases `chorus` and `chorus_test`, used by host-side migrate and integration tests) and the smtp4dev web UI at http://localhost:5080, where verification and reset emails land. smtp4dev's SMTP port is not published.
 
-## Go goroutine failure owners
+## Async failure owners
 
-The existing `ci` Go unit step runs `TestGoStatementsHaveOwners` over production Go in `cmd/`, `internal/`, and `web/`, including files for other build tags and platforms. It skips `_test.go`, generated `internal/db`, and non-package directories (hidden or underscore-prefixed directories, `testdata`, `vendor`, and `node_modules`).
+The existing `ci` Go unit step (`go test -race ./...`) runs both source guards. Waiting for work does not itself report a failure; the caller, a rejection handler, or a named observer must do that.
+
+### Go goroutines
+
+`TestGoStatementsHaveOwners` checks production Go in `cmd/`, `internal/`, and `web/`, including files for other build tags and platforms. It skips `_test.go`, generated `internal/db`, and non-package directories (hidden or underscore-prefixed directories, `testdata`, `vendor`, and `node_modules`).
 
 For each new or changed `go` statement, update the registry in `internal/archtest/async_test.go`. A record must match exactly one launch by file, enclosing declaration and normalized statement. Name who logs or receives failures, or explain why the work cannot fail. The test rejects missing, blank, duplicate, ambiguous, and stale records; review verifies that the named observer is real. Cancellation and a `WaitGroup` manage lifetime, not failure reporting. A launcher wrapper such as `goSend` delegates failure ownership to its callbacks; the guard does not follow those callers.
+
+### Browser promises
+
+`TestClientJS_NoFloatingPromises` checks the embedded `js/*.js` modules. It recognizes direct identifier calls to named `async function` declarations in the same module and named imports (including `as` renames) from embedded sibling modules. It checks standalone call statements, including inside callback blocks, and concise arrows used as `onclick` values, `.onclick` assignments, or inline `.addEventListener` callbacks, whose returns the browser ignores.
+
+Await inside an owning caller (for example, an `action` or `form` callback) or return the promise through an ordinary caller that forwards it. When deliberately detaching, end the chain with a rejection observer, such as `.catch((err) => showError(target, err))`. `void` and a success-only `.then` do not observe a rejection. The no-swallowed-errors guard separately checks covered no-op catch handlers. If a call must stay detached and already reports its own failures, an exception in `TestClientJS_NoFloatingPromises` must identify one exact live occurrence and explain who observes the rejection. There are no browser exceptions today.
+
+This is a token check, not a JS parser or a browser-flow test. It does not resolve shadowed bindings, arbitrary aliases, named callback handoffs, higher-order or dynamic calls (including the shared `views` object), or general promise-producing expressions. It does not prove that a forwarding caller or handler ultimately reports the failure.
 
 ## Architecture
 

@@ -49,7 +49,7 @@ window.addEventListener('chorus:signed-out', () => {
 
 function goHome() {
   history.replaceState(null, '', '/');
-  route();
+  route().catch((err) => showError(appRoot(), err));
 }
 
 function renderNav() {
@@ -57,7 +57,7 @@ function renderNav() {
   if (!session.user) return;
   $nav.append(
     el('span', { class: 'text-sm hidden sm:inline', text: session.user.display_name }),
-    el('button', { class: 'btn btn-ghost btn-sm', text: 'Account', onclick: () => accountView() }),
+    el('button', { class: 'btn btn-ghost btn-sm', text: 'Account', onclick: () => accountView().catch((err) => showError(appRoot(), err)) }),
     el('button', {
       class: 'btn btn-ghost btn-sm', text: 'Sign out',
       onclick: action(async () => {
@@ -105,7 +105,7 @@ function unverifiedView() {
       }),
       el('button', {
         class: 'btn', text: "I've verified — reload",
-        onclick: action(async () => { session.user = await api('GET', '/me'); homeView(); }, $msg),
+        onclick: action(async () => { session.user = await api('GET', '/me'); await homeView(); }, $msg),
       })))));
 }
 
