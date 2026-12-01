@@ -9,6 +9,7 @@
 package respond
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -27,12 +28,12 @@ type ErrorDetail struct {
 }
 
 // JSON writes v as a JSON response with the given status code.
-func JSON(w http.ResponseWriter, status int, v any) {
+func JSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {
 		// Header is already written; nothing more we can tell the client.
-		slog.Error("encode json response", "error", err)
+		slog.LogAttrs(ctx, slog.LevelError, "encode json response", slog.Any("error", err))
 	}
 }
 
@@ -42,13 +43,13 @@ func NoContent(w http.ResponseWriter) {
 }
 
 // Error writes a JSON error envelope.
-func Error(w http.ResponseWriter, status int, code, message string) {
-	JSON(w, status, ErrorBody{Error: ErrorDetail{Code: code, Message: message}})
+func Error(ctx context.Context, w http.ResponseWriter, status int, code, message string) {
+	JSON(ctx, w, status, ErrorBody{Error: ErrorDetail{Code: code, Message: message}})
 }
 
 // ValidationError writes a 422 with per-field messages.
-func ValidationError(w http.ResponseWriter, fields map[string]string) {
-	JSON(w, http.StatusUnprocessableEntity, ErrorBody{Error: ErrorDetail{
+func ValidationError(ctx context.Context, w http.ResponseWriter, fields map[string]string) {
+	JSON(ctx, w, http.StatusUnprocessableEntity, ErrorBody{Error: ErrorDetail{
 		Code:    "validation_failed",
 		Message: "One or more fields are invalid.",
 		Fields:  fields,

@@ -81,6 +81,14 @@ In `db/queries`, each `UPDATE`, explicit-column `INSERT … VALUES` row, or `ON 
 
 This is a source check, not a PostgreSQL execution test. It does not validate values bound at runtime, the meaning of a cause or owner, historical migration writes, ad hoc Go SQL, free-form status enums, or logging.
 
+## Structured Go logs
+
+Use `slog.LogAttrs(ctx, level, "stable event name", slog.String("some_key", value))` with the operation context and typed, snake_case attributes. Use an explicit non-request context for startup and independent workers; detached work tied to a request can preserve its values with `context.WithoutCancel`. Keep error causes useful without putting credentials or payloads in logs. Pass the request context to `respond.JSON`, `respond.Error`, and `respond.ValidationError` so a failed response write can be correlated too.
+
+The default logger emits JSON at Info and above in production, and text at Debug and above elsewhere. The HTTP request-ID middleware owns `X-Request-ID` and its context value. The configured log handler copies that value into the reserved root key `request_id`, even for grouped loggers. Do not set the root key yourself; unrelated work has no synthetic request ID.
+
+`make lint` rejects covered raw prints and nonconforming `slog` calls in default-build production Go. `make lint-fixtures` exercises the same gate with positive and negative examples. This is a source check: it does not trace arbitrary wrappers or prove that the context is the right one or that a log is safe to disclose. See [ADR 0005](docs/adr/0005-structured-go-logs.md).
+
 ## Architecture
 
 Architecture documentation is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); architecture decisions are in [docs/adr/](docs/adr/).

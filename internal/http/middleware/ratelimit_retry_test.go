@@ -15,7 +15,7 @@ func TestRateLimiterRetryBudget(t *testing.T) {
 	// This test owns the process-wide logger until all its serial subtests finish.
 	var logs bytes.Buffer
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	slog.SetDefault(slog.New(RequestIDLogHandler(slog.NewJSONHandler(&logs, nil))))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	assertRefusal := func(t *testing.T, rr *httptest.ResponseRecorder, status int, code, retryAfter string) {

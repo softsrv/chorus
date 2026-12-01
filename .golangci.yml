@@ -8,6 +8,7 @@ linters:
     - govet
     - ineffassign
     - nolintlint
+    - sloglint
     - staticcheck
     - unused
   settings:
@@ -26,6 +27,17 @@ linters:
           pkg: '^github\.com/google/uuid$'
         - pattern: '^log\.(Logger\.)?(Fatal|Panic).*$'
           pkg: '^log$'
+        - pattern: '^print(ln)?$'
+          pkg: '^$'
+        - pattern: '^fmt\.Print.*$'
+          pkg: '^fmt$'
+        - pattern: '^log\.(Logger\.)?Print.*$'
+          pkg: '^log$'
+    sloglint:
+      attr-only: true
+      static-msg: true
+      key-naming-case: snake
+      context: all
     nolintlint:
       require-specific: true
       require-explanation: true
@@ -34,3 +46,5 @@ linters:
     rules:
       - path: '_test\.go$'
         linters: [forbidigo]
+      - path: '_test\.go$'
+        linters: [sloglint]

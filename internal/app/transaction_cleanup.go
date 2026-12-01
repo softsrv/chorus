@@ -13,6 +13,6 @@ import (
 // but cleanup must not replace the service operation's outcome.
 func rollbackTransaction(ctx context.Context, tx interface{ Rollback(context.Context) error }) {
 	if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
-		slog.ErrorContext(ctx, "transaction rollback failed", "error", err)
+		slog.LogAttrs(ctx, slog.LevelError, "transaction rollback failed", slog.Any("error", err))
 	}
 }

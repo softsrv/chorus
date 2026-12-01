@@ -52,7 +52,7 @@ type calendarStatusResponse struct {
 // Status reports the signed-in user's connection.
 func (h *GoogleCalendarHandler) Status(w http.ResponseWriter, r *http.Request) {
 	if !h.Enabled() {
-		respond.JSON(w, http.StatusOK, calendarStatusResponse{Status: calendarStatusUnavailable})
+		respond.JSON(r.Context(), w, http.StatusOK, calendarStatusResponse{Status: calendarStatusUnavailable})
 		return
 	}
 	st, err := h.svc.Status(r.Context(), currentUser(r))
@@ -64,14 +64,14 @@ func (h *GoogleCalendarHandler) Status(w http.ResponseWriter, r *http.Request) {
 	if st.Status == app.CalendarConnected || st.Status == app.CalendarBroken {
 		resp.Access = st.Access
 	}
-	respond.JSON(w, http.StatusOK, resp)
+	respond.JSON(r.Context(), w, http.StatusOK, resp)
 }
 
 // Connect exchanges a one-time authorization code with Google and stores the
 // connection.
 func (h *GoogleCalendarHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	if !h.Enabled() {
-		notFound(w)
+		notFound(w, r)
 		return
 	}
 	var req struct {
@@ -95,19 +95,19 @@ func (h *GoogleCalendarHandler) Connect(w http.ResponseWriter, r *http.Request) 
 	if st.Status == app.CalendarConnected || st.Status == app.CalendarBroken {
 		resp.Access = st.Access
 	}
-	respond.JSON(w, http.StatusOK, resp)
+	respond.JSON(r.Context(), w, http.StatusOK, resp)
 }
 
 // Disconnect removes the signed-in user's connection. Google revoking the
 // token is best-effort, so this succeeds whether or not Google answered.
 func (h *GoogleCalendarHandler) Disconnect(w http.ResponseWriter, r *http.Request) {
 	if !h.Enabled() {
-		notFound(w)
+		notFound(w, r)
 		return
 	}
 	if err := h.svc.Disconnect(r.Context(), currentUser(r)); err != nil {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, calendarStatusResponse{Status: app.CalendarNotConnected})
+	respond.JSON(r.Context(), w, http.StatusOK, calendarStatusResponse{Status: app.CalendarNotConnected})
 }

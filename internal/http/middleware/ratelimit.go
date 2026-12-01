@@ -95,8 +95,8 @@ func (rl *RateLimiter) take(w http.ResponseWriter, r *http.Request) (*entry, boo
 
 		e, ok := val.(*entry)
 		if !ok || e == nil {
-			slog.ErrorContext(r.Context(), "rate limiter: invalid store entry", "request_id", GetRequestID(r.Context()))
-			respond.Error(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
+			slog.LogAttrs(r.Context(), slog.LevelError, "rate limiter: invalid store entry")
+			respond.Error(r.Context(), w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
 			return nil, false
 		}
 		if now.After(e.expiresAt) {
@@ -113,28 +113,26 @@ func (rl *RateLimiter) take(w http.ResponseWriter, r *http.Request) (*entry, boo
 		count := e.count.Add(1)
 		if count > rl.limit {
 			retryAfter := int(time.Until(e.expiresAt).Seconds()) + 1
-			slog.WarnContext(r.Context(), "rate limit exceeded",
-				"key", key,
-				"path", r.URL.Path,
-				"request_id", GetRequestID(r.Context()),
+			slog.LogAttrs(r.Context(), slog.LevelWarn, "rate limit exceeded",
+				slog.String("key", key),
+				slog.String("path", r.URL.Path),
 			)
-			refuseRateLimited(w, retryAfter)
+			refuseRateLimited(r.Context(), w, retryAfter)
 			return nil, false
 		}
 		return e, true
 	}
 
-	slog.WarnContext(r.Context(), "rate limiter: slot replacement budget exhausted",
-		"attempts", rateLimitSlotAttempts,
-		"request_id", GetRequestID(r.Context()),
+	slog.LogAttrs(r.Context(), slog.LevelWarn, "rate limiter: slot replacement budget exhausted",
+		slog.Int("attempts", rateLimitSlotAttempts),
 	)
-	refuseRateLimited(w, 1)
+	refuseRateLimited(r.Context(), w, 1)
 	return nil, false
 }
 
-func refuseRateLimited(w http.ResponseWriter, retryAfter int) {
+func refuseRateLimited(ctx context.Context, w http.ResponseWriter, retryAfter int) {
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-	respond.Error(w, http.StatusTooManyRequests, "rate_limited", "Too many requests. Try again later.")
+	respond.Error(ctx, w, http.StatusTooManyRequests, "rate_limited", "Too many requests. Try again later.")
 }
 
 // sweep periodically removes expired entries to prevent unbounded memory growth.

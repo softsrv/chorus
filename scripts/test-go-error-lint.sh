@@ -151,3 +151,58 @@ if ! grep -Eq 'fixture\.go:4:[0-9]+: use a comma-ok type assertion' <<<"$output"
     exit 1
 fi
 printf 'Go assertion lint fixture: 1 expected architecture diagnostic\n'
+
+# A logging control runs independently so it must actually pass the same gate.
+cat >fixture.go <<'EOF'
+package fixture
+
+import (
+    "context"
+    "fmt"
+    "io"
+    "log/slog"
+)
+
+func Structured(ctx context.Context, w io.Writer) (int, error) {
+    slog.LogAttrs(ctx, slog.LevelInfo, "fixture event", slog.Int("item_count", 2))
+    return fmt.Fprintf(w, "%s", fmt.Sprintf("%d", 2))
+}
+EOF
+make lint
+
+cat >fixture.go <<'EOF'
+package fixture
+
+import (
+    "context"
+    console "fmt"
+    logger "log"
+    "log/slog"
+)
+
+func Raw(l *logger.Logger) (int, error) {
+    print("raw")
+    println("raw")
+    logger.Println("raw")
+    l.Printf("raw %d", 2)
+    return console.Println("raw")
+}
+
+func Unstructured(ctx context.Context, msg string) {
+    slog.Info("context missing")
+    slog.LogAttrs(ctx, slog.LevelInfo, msg)
+    slog.InfoContext(ctx, "positional", "item_count", 2)
+    slog.LogAttrs(ctx, slog.LevelInfo, "bad key", slog.Int("itemCount", 2))
+}
+EOF
+if output=$(make lint 2>&1); then
+    printf 'expected nonconforming Go logging to fail lint\n%s\n' "$output" >&2
+    exit 1
+fi
+for line in {11..15}; do
+    expect "$line" forbidigo
+done
+for line in {19..22}; do
+    expect "$line" sloglint
+done
+printf 'Go logging lint fixtures: 1 accepted control, 9 expected diagnostics\n'

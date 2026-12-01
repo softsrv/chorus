@@ -34,7 +34,7 @@ func TestLoopsHaveABudget(t *testing.T) {
 		site: loopSite{
 			file:        "internal/app/quest_rollover.go",
 			function:    "RolloverDueHouseholds",
-			fingerprint: "9c026a92458c6d8b757ff5910d4b02d888077445e02668e538f555ba64db2cbb",
+			fingerprint: "ced05c6937fed88e0ad936a86371c3bf344daa16bf24a71ec60bc27db8c6078c",
 		},
 		reason: "Keyset pagination returns on a short page, listing error or cancellation and advances the cursor after each full page.",
 	}}

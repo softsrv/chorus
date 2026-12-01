@@ -36,9 +36,9 @@ var asyncLaunchOwners = []asyncLaunchOwner{
 	{asyncLaunchKey{"cmd/app/main.go", "main", "go app.RunQuestRollover(cleanupCtx, queries, pool)"},
 		"The rollover worker reports sweep and individual household failures; main cancels cleanupCtx at shutdown."},
 	{asyncLaunchKey{"cmd/app/main.go", "main", `go func() {
-	slog.Info("listening", "addr", srv.Addr)
+	slog.LogAttrs(cleanupCtx, slog.LevelInfo, "listening", slog.String("addr", srv.Addr))
 	if listenErr := srv.ListenAndServe(); listenErr != nil && !errors.Is(listenErr, http.ErrServerClosed) {
-		slog.Error("listen", "error", listenErr)
+		slog.LogAttrs(cleanupCtx, slog.LevelError, "listen", slog.Any("error", listenErr))
 		os.Exit(1)
 	}
 }()`}, "The server goroutine logs unexpected ListenAndServe failures and exits nonzero; graceful shutdown is not a failure."},

@@ -185,7 +185,7 @@ func (v *idTokenVerifier) refresh(ctx context.Context, f *keyFetch) {
 	defer cancel()
 	keys, err := v.fetch(ctx)
 	if err != nil {
-		slog.ErrorContext(ctx, "google sign-in: fetch signing keys", "error", err)
+		slog.LogAttrs(ctx, slog.LevelError, "google sign-in: fetch signing keys", slog.Any("error", err))
 	}
 	v.mu.Lock()
 	if err != nil {
@@ -251,7 +251,7 @@ func (v *idTokenVerifier) fetch(ctx context.Context) (map[string]*rsa.PublicKey,
 func (g *GoogleSignIn) SignIn(ctx context.Context, idToken string, meta DeviceMeta) (TokenResult, error) {
 	user, err := g.signInUser(ctx, strings.TrimSpace(idToken))
 	if err != nil {
-		slog.WarnContext(ctx, "google sign-in refused", "error", err)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google sign-in refused", slog.Any("error", err))
 		return TokenResult{}, ErrGoogleSignInFailed
 	}
 	return g.authSvc.issueTokenPair(ctx, user, meta)

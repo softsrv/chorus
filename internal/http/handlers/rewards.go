@@ -75,7 +75,7 @@ func (h *RewardHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[rewardJSON]{Items: mapSlice(rewards, toReward)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[rewardJSON]{Items: mapSlice(rewards, toReward)})
 }
 
 // Get returns one reward.
@@ -89,7 +89,7 @@ func (h *RewardHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toReward(reward))
+	respond.JSON(r.Context(), w, http.StatusOK, toReward(reward))
 }
 
 // Create adds a reward: {"description": "...", "cost": 100}.
@@ -107,7 +107,7 @@ func (h *RewardHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusCreated, toReward(reward))
+	respond.JSON(r.Context(), w, http.StatusCreated, toReward(reward))
 }
 
 // Update replaces a reward's description and cost.
@@ -125,7 +125,7 @@ func (h *RewardHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toReward(reward))
+	respond.JSON(r.Context(), w, http.StatusOK, toReward(reward))
 }
 
 // Delete removes a reward.
@@ -160,7 +160,7 @@ func (h *RewardHandler) CopyFromLibrary(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusCreated, toReward(reward))
+	respond.JSON(r.Context(), w, http.StatusCreated, toReward(reward))
 }
 
 // Library lists the global reward library.
@@ -170,7 +170,7 @@ func (h *RewardHandler) Library(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[libraryRewardJSON]{Items: mapSlice(items, toLibraryReward)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[libraryRewardJSON]{Items: mapSlice(items, toLibraryReward)})
 }
 
 // Redeem records the acting member's request to redeem a reward:
@@ -195,7 +195,7 @@ func (h *RewardHandler) Redeem(w http.ResponseWriter, r *http.Request) {
 	if created {
 		status = http.StatusCreated
 	}
-	respond.JSON(w, status, toRewardRedemption(red))
+	respond.JSON(r.Context(), w, status, toRewardRedemption(red))
 }
 
 // MemberPendingRedemptions lists one member's requests waiting for approval.
@@ -211,7 +211,7 @@ func (h *RewardHandler) MemberPendingRedemptions(w http.ResponseWriter, r *http.
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[rewardRedemptionJSON]{Items: mapSlice(rows, toRewardRedemption)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[rewardRedemptionJSON]{Items: mapSlice(rows, toRewardRedemption)})
 }
 
 // RewardHistory lists one member's approved redemptions, newest approval
@@ -234,7 +234,7 @@ func (h *RewardHandler) RewardHistory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[rewardRedemptionJSON]{Items: mapSlice(rows, toRewardRedemption)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[rewardRedemptionJSON]{Items: mapSlice(rows, toRewardRedemption)})
 }
 
 // PendingRedemptions lists the household's requests waiting for approval,
@@ -250,7 +250,7 @@ func (h *RewardHandler) PendingRedemptions(w http.ResponseWriter, r *http.Reques
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[pendingRedemptionJSON]{Items: mapSlice(rows, toPendingRedemption)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[pendingRedemptionJSON]{Items: mapSlice(rows, toPendingRedemption)})
 }
 
 func parseRedemptionIDs(w http.ResponseWriter, r *http.Request) (hid, rid uuid.UUID, ok bool) {
@@ -287,7 +287,7 @@ func (h *RewardHandler) ApproveRedemption(w http.ResponseWriter, r *http.Request
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, approveRedemptionResponse{Redemption: toRewardRedemption(red), Member: toFamilyMember(member)})
+	respond.JSON(r.Context(), w, http.StatusOK, approveRedemptionResponse{Redemption: toRewardRedemption(red), Member: toFamilyMember(member)})
 }
 
 // RejectRedemption rejects a pending request; no points move. The admin PIN
@@ -302,5 +302,5 @@ func (h *RewardHandler) RejectRedemption(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, redemptionResponse{Redemption: toRewardRedemption(red)})
+	respond.JSON(r.Context(), w, http.StatusOK, redemptionResponse{Redemption: toRewardRedemption(red)})
 }

@@ -32,7 +32,7 @@ func TestTagGoogleError(t *testing.T) {
 		{"transport", errGoogleUnavailable, ErrGoogleUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tagGoogleError(tc.err, notEditable); !errors.Is(got, tc.want) {
+			if got := tagGoogleError(t.Context(), tc.err, notEditable); !errors.Is(got, tc.want) {
 				t.Errorf("tagGoogleError(%v) = %v, want %v", tc.err, got, tc.want)
 			}
 		})

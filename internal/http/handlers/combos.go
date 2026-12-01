@@ -64,7 +64,7 @@ func (h *ComboHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[comboJSON]{Items: mapSlice(combos, toCombo)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[comboJSON]{Items: mapSlice(combos, toCombo)})
 }
 
 // Get returns one combo.
@@ -78,7 +78,7 @@ func (h *ComboHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toCombo(combo))
+	respond.JSON(r.Context(), w, http.StatusOK, toCombo(combo))
 }
 
 // Create adds a combo: {"name": "...", "bonus_points": 20, "quest_ids": [...]}.
@@ -96,7 +96,7 @@ func (h *ComboHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusCreated, toCombo(combo))
+	respond.JSON(r.Context(), w, http.StatusCreated, toCombo(combo))
 }
 
 // Update replaces a combo's name, bonus_points, and quest_ids (PUT).
@@ -114,7 +114,7 @@ func (h *ComboHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toCombo(combo))
+	respond.JSON(r.Context(), w, http.StatusOK, toCombo(combo))
 }
 
 // Delete removes a combo.

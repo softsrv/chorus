@@ -25,7 +25,7 @@ func HandleReadiness(pool DBPinger) http.HandlerFunc {
 		defer cancel()
 
 		if err := pool.Ping(ctx); err != nil {
-			slog.ErrorContext(r.Context(), "readiness: database ping failed", "error", err)
+			slog.LogAttrs(r.Context(), slog.LevelError, "readiness: database ping failed", slog.Any("error", err))
 			writeHealth(r.Context(), w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "database unreachable"})
 			return
 		}
@@ -38,6 +38,6 @@ func writeHealth(ctx context.Context, w http.ResponseWriter, status int, body ma
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
 		// The status is already committed; do not attempt a second response.
-		slog.ErrorContext(ctx, "write health response failed", "status", status, "error", err)
+		slog.LogAttrs(ctx, slog.LevelError, "write health response failed", slog.Int("status", status), slog.Any("error", err))
 	}
 }

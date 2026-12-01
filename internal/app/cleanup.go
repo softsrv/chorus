@@ -34,24 +34,24 @@ func RunTokenCleanup(ctx context.Context, q *db.Queries) {
 // and logs the number of rows removed from each.
 // Exported so tests and debug endpoints can trigger a run directly.
 func CleanupTokens(ctx context.Context, q *db.Queries) {
-	slog.Info("running token cleanup")
+	slog.LogAttrs(ctx, slog.LevelInfo, "running token cleanup")
 
 	n1, err := q.DeleteExpiredRefreshTokens(ctx)
 	if err != nil {
-		slog.Error("token cleanup: delete expired refresh tokens", "error", err)
+		slog.LogAttrs(ctx, slog.LevelError, "token cleanup: delete expired refresh tokens", slog.Any("error", err))
 	}
 	n2, err := q.DeleteStalePasswordResetTokens(ctx)
 	if err != nil {
-		slog.Error("token cleanup: delete stale password reset tokens", "error", err)
+		slog.LogAttrs(ctx, slog.LevelError, "token cleanup: delete stale password reset tokens", slog.Any("error", err))
 	}
 	n3, err := q.DeleteStaleVerificationCodes(ctx)
 	if err != nil {
-		slog.Error("token cleanup: delete stale verification codes", "error", err)
+		slog.LogAttrs(ctx, slog.LevelError, "token cleanup: delete stale verification codes", slog.Any("error", err))
 	}
 
-	slog.Info("token cleanup complete",
-		"refresh_tokens_deleted", n1,
-		"reset_tokens_deleted", n2,
-		"verification_codes_deleted", n3,
+	slog.LogAttrs(ctx, slog.LevelInfo, "token cleanup complete",
+		slog.Int64("refresh_tokens_deleted", n1),
+		slog.Int64("reset_tokens_deleted", n2),
+		slog.Int64("verification_codes_deleted", n3),
 	)
 }

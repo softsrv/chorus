@@ -306,7 +306,7 @@ func (s *FamilyCalendar) ListEntries(ctx context.Context, userID, householdID uu
 		if transientByGoogle(err) {
 			// Rate limited or a Google outage: the connection is fine, so
 			// report it as temporary (503 + Retry-After), never as broken.
-			slog.WarnContext(ctx, "google calendar: listing temporarily refused", "error", err)
+			slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: listing temporarily refused", slog.Any("error", err))
 			return HouseholdEntries{}, ErrGoogleUnavailable
 		}
 		if refusedByGoogle(err) {
@@ -387,7 +387,7 @@ func (s *FamilyCalendar) SetEntryTags(ctx context.Context, userID, householdID u
 	}
 	current, err := s.gc.getEvent(ctx, token, row.CalendarID, eventID)
 	if err != nil {
-		return TaggedEntry{}, tagGoogleError(err, ErrForbidden)
+		return TaggedEntry{}, tagGoogleError(ctx, err, ErrForbidden)
 	}
 	if !current.Editable {
 		return TaggedEntry{}, ErrForbidden
@@ -395,7 +395,7 @@ func (s *FamilyCalendar) SetEntryTags(ctx context.Context, userID, householdID u
 	base, _, kept := parseTagTitle(current.Title, members)
 	stored, err := s.gc.patchEventSummary(ctx, token, row.CalendarID, eventID, composeTagTitle(base, names, kept))
 	if err != nil {
-		return TaggedEntry{}, tagGoogleError(err, ErrEntryNotEditable)
+		return TaggedEntry{}, tagGoogleError(ctx, err, ErrEntryNotEditable)
 	}
 	_, storedTags, _ := parseTagTitle(stored, members)
 	return TaggedEntry{ID: eventID, Title: stored, Tags: storedTags, CanTag: true}, nil
@@ -407,24 +407,24 @@ func (s *FamilyCalendar) SetEntryTags(ctx context.Context, userID, householdID u
 // the listing reports broken) ErrForbidden; another 403 forbidden (as given);
 // anything else rejected. The status is logged; Google's answer never reaches
 // the caller.
-func tagGoogleError(err error, forbidden error) error {
+func tagGoogleError(ctx context.Context, err error, forbidden error) error {
 	var apiErr *googleAPIError
 	if !errors.As(err, &apiErr) {
 		return err
 	}
 	switch {
 	case transientByGoogle(err):
-		slog.Warn("google calendar: tag change temporarily refused", "status", apiErr.status)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: tag change temporarily refused", slog.Int("status", apiErr.status))
 		return ErrGoogleUnavailable
 	case apiErr.status == http.StatusNotFound, apiErr.status == http.StatusGone:
 		return ErrEntryGone
 	case apiErr.status == http.StatusUnauthorized:
-		slog.Warn("google calendar: tag change refused the token", "status", apiErr.status)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: tag change refused the token", slog.Int("status", apiErr.status))
 		return ErrForbidden
 	case apiErr.status == http.StatusForbidden:
 		return forbidden
 	default:
-		slog.Warn("google calendar: tag change refused", "status", apiErr.status)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: tag change refused", slog.Int("status", apiErr.status))
 		return ErrGoogleRejected
 	}
 }

@@ -21,12 +21,11 @@ func Recover(next http.Handler) http.Handler {
 			if rec == http.ErrAbortHandler { // net/http recognizes this sentinel by identity.
 				panic(rec) //nolint:forbidigo // net/http must receive the exact abort sentinel.
 			}
-			slog.ErrorContext(r.Context(), "panic in handler",
-				"request_id", GetRequestID(r.Context()),
-				"panic", rec,
-				"stack", string(debug.Stack()),
+			slog.LogAttrs(r.Context(), slog.LevelError, "panic in handler",
+				slog.Any("panic", rec),
+				slog.String("stack", string(debug.Stack())),
 			)
-			respond.Error(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
+			respond.Error(r.Context(), w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
 		}()
 		next.ServeHTTP(w, r)
 	})
