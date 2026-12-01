@@ -4,6 +4,7 @@ package app_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -216,5 +217,137 @@ func TestIntegration_GoogleCalendarFirstCauseWins(t *testing.T) {
 	c := calendarFailure(t, pool, user.ID)
 	if !c.Broken || c.FailureCause.String != "invalid_grant" || c.FailureActor.String != "connecting_member" {
 		t.Errorf("row broken=%v %+v/%+v, want the first record invalid_grant / connecting_member", c.Broken, c.FailureCause, c.FailureActor)
+	}
+}
+
+// Overlapping writers on one healthy row: the first guarded update is held
+// open in a transaction while a second markBroken with another cause waits on
+// the row lock. Once the first commits, the second re-checks broken = false,
+// writes nothing and the first committed cause and actor are what stay.
+func TestIntegration_GoogleCalendarFirstCauseWinsConcurrently(t *testing.T) {
+	pool := testDB(t)
+	ctx := context.Background()
+	user := createPasswordlessUser(t, pool, "calconcurrent")
+	seedCalendarData(t, pool, user.ID)
+	cipher, _ := app.NewTokenCipher([]byte("0123456789abcdef0123456789abcdef"))
+	gc := app.NewGoogleCalendar(db.New(pool), cipher, app.GoogleCalendarConfig{ClientID: "id", ClientSecret: "secret"})
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	n, err := db.New(tx).MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
+		UserID:       user.ID,
+		FailureCause: pgtype.Text{String: string(app.CauseInvalidGrant), Valid: true},
+		FailureActor: pgtype.Text{String: string(app.ActorConnectingMember), Valid: true},
+	})
+	if err != nil || n != 1 {
+		t.Fatalf("first guarded update = %d, %v, want 1 row", n, err)
+	}
+
+	type result struct {
+		broken bool
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		broken, err := gc.MarkBroken(ctx, user.ID, app.CauseRefreshTokenUnreadable, app.ActorFamilyCalendarSetter)
+		done <- result{broken, err}
+	}()
+
+	// Wait, bounded, until the second writer is blocked on the first's row lock.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'
+			AND query LIKE '%failure_actor%'`).Scan(&waiting); err != nil {
+			t.Fatalf("poll lock waiters: %v", err)
+		}
+		if waiting > 0 {
+			break
+		}
+		select {
+		case r := <-done:
+			t.Fatalf("second MarkBroken finished (%v, %v) before the first committed, so the writers did not overlap", r.broken, r.err)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("second MarkBroken never blocked on the first writer's row lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit first writer: %v", err)
+	}
+	select {
+	case r := <-done:
+		if r.err != nil || !r.broken {
+			t.Errorf("second MarkBroken = %v, %v, want true, nil", r.broken, r.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("second MarkBroken did not finish after the first committed")
+	}
+	c := calendarFailure(t, pool, user.ID)
+	if !c.Broken || c.FailureCause.String != "invalid_grant" || c.FailureActor.String != "connecting_member" {
+		t.Errorf("row broken=%v %+v/%+v, want the committed first record invalid_grant / connecting_member", c.Broken, c.FailureCause, c.FailureActor)
+	}
+}
+
+// Several writers with different causes released together on one healthy
+// row: exactly one update takes effect, and the stored cause and actor are
+// that writer's pair, never a later writer's or a mix of two.
+func TestIntegration_GoogleCalendarFirstCauseWinsAmongManyWriters(t *testing.T) {
+	pool := testDB(t)
+	ctx := context.Background()
+	user := createPasswordlessUser(t, pool, "calmanywriters")
+	seedCalendarData(t, pool, user.ID)
+	q := db.New(pool)
+
+	type pair struct{ cause, actor string }
+	pairs := []pair{
+		{"refresh_token_unreadable", "connecting_member"},
+		{"invalid_grant", "connecting_member"},
+		{"token_refused", "connecting_member"},
+		{"calendar_not_found", "family_calendar_setter"},
+		{"calendar_access_denied", "family_calendar_setter"},
+	}
+	rows := make([]int64, len(pairs))
+	errs := make([]error, len(pairs))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i, p := range pairs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			rows[i], errs[i] = q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
+				UserID:       user.ID,
+				FailureCause: pgtype.Text{String: p.cause, Valid: true},
+				FailureActor: pgtype.Text{String: p.actor, Valid: true},
+			})
+		}()
+	}
+	close(start)
+	wg.Wait()
+
+	winner, total := -1, int64(0)
+	for i := range pairs {
+		if errs[i] != nil {
+			t.Fatalf("writer %d: %v", i, errs[i])
+		}
+		total += rows[i]
+		if rows[i] == 1 {
+			winner = i
+		}
+	}
+	if total != 1 {
+		t.Fatalf("rows changed per writer = %v, want exactly one writer to take effect", rows)
+	}
+	c := calendarFailure(t, pool, user.ID)
+	if !c.Broken || c.FailureCause.String != pairs[winner].cause || c.FailureActor.String != pairs[winner].actor {
+		t.Errorf("row broken=%v %+v/%+v, want the winner's %+v", c.Broken, c.FailureCause, c.FailureActor, pairs[winner])
 	}
 }

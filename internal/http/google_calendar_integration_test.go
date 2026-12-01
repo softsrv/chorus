@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -479,6 +480,40 @@ func TestGoogleCalendar_RefreshOnStatus(t *testing.T) {
 			t.Errorf("transient failure recorded %+v/%+v, want null", c.FailureCause, c.FailureActor)
 		}
 	})
+	// Only a refresh answered below 500 with the OAuth error invalid_grant
+	// records a failure. Any other structured error code, and invalid_grant
+	// carried by a 5xx, are transient: the client still reads connected and
+	// the row records nothing.
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"structured 4xx other than invalid_grant", http.StatusBadRequest, "invalid_client"},
+		{"unauthorized 4xx other than invalid_grant", http.StatusUnauthorized, "invalid_client"},
+		{"5xx carrying invalid_grant", http.StatusServiceUnavailable, "invalid_grant"},
+	} {
+		t.Run("transient "+tc.name, func(t *testing.T) {
+			u := s.signUp("caltransient" + strings.ReplaceAll(tc.code, "_", "") + strconv.Itoa(tc.status))
+			s.seedConnection(u.User.ID, "old-access", "refresh-R", "read_write", expired, false)
+			fake.set(func(f *fakeCalendarGoogle) { f.refreshStatus, f.refreshError = tc.status, tc.code })
+			defer fake.set(func(f *fakeCalendarGoogle) { f.refreshStatus, f.refreshError = 0, "" })
+			hits := fake.refreshHits.Load()
+			if st := s.status(u.AccessToken); st.Status != "connected" {
+				t.Errorf("status = %+v, want connected", st)
+			}
+			if fake.refreshHits.Load() != hits+1 {
+				t.Error("status did not try a refresh")
+			}
+			c := s.connection(u.User.ID)
+			if c.Broken || s.decrypt(c.AccessTokenEnc) != "old-access" {
+				t.Errorf("row broken=%v, access token changed=%v, want the row untouched", c.Broken, s.decrypt(c.AccessTokenEnc) != "old-access")
+			}
+			if c.FailureCause.Valid || c.FailureActor.Valid {
+				t.Errorf("transient failure recorded %+v/%+v, want null", c.FailureCause, c.FailureActor)
+			}
+		})
+	}
 	t.Run("network failure", func(t *testing.T) {
 		u := s.signUp("calnetwork")
 		s.seedConnection(u.User.ID, "old-access", "refresh-R", "read_write", expired, false)
