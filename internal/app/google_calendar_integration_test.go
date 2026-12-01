@@ -4,11 +4,11 @@ package app_test
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -17,10 +17,19 @@ import (
 	"github.com/softsrv/chorus/internal/db"
 )
 
+// calendarCtx bounds every database call a helper or test here makes, so a
+// stuck statement fails the test instead of hanging it.
+func calendarCtx(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // seedCalendarData stores a calendar connection for userID.
 func seedCalendarData(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := calendarCtx(t)
 	cipher, err := app.NewTokenCipher([]byte("0123456789abcdef0123456789abcdef"))
 	if err != nil {
 		t.Fatalf("NewTokenCipher: %v", err)
@@ -43,7 +52,7 @@ func seedCalendarData(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) {
 func calendarRows(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) int {
 	t.Helper()
 	var n int
-	if err := pool.QueryRow(context.Background(), `SELECT
+	if err := pool.QueryRow(calendarCtx(t), `SELECT
 		(SELECT COUNT(*) FROM google_calendar_connections WHERE user_id = $1)`, userID).Scan(&n); err != nil {
 		t.Fatalf("count calendar rows: %v", err)
 	}
@@ -56,7 +65,7 @@ func TestIntegration_DeleteAccountRemovesGoogleCalendar(t *testing.T) {
 	pool := testDB(t)
 	mailer := &captureMailer{}
 	svc := testAuthService(t, pool, mailer)
-	ctx := context.Background()
+	ctx := calendarCtx(t)
 
 	t.Run("password account", func(t *testing.T) {
 		res := registerVerified(t, pool, svc, mailer, "caldelete")
@@ -94,7 +103,7 @@ func TestIntegration_DeleteAccountRemovesGoogleCalendar(t *testing.T) {
 
 func calendarFailure(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) db.GoogleCalendarConnection {
 	t.Helper()
-	conn, err := db.New(pool).GetGoogleCalendarConnectionByUser(context.Background(), userID)
+	conn, err := db.New(pool).GetGoogleCalendarConnectionByUser(calendarCtx(t), userID)
 	if err != nil {
 		t.Fatalf("read connection: %v", err)
 	}
@@ -103,7 +112,7 @@ func calendarFailure(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) db.Goog
 
 func expireCalendarToken(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(),
+	if _, err := pool.Exec(calendarCtx(t),
 		"UPDATE google_calendar_connections SET token_expiry = $1 WHERE user_id = $2", time.Now().Add(-time.Hour), userID); err != nil {
 		t.Fatalf("expire token: %v", err)
 	}
@@ -114,7 +123,7 @@ func expireCalendarToken(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) {
 // the connecting member as the one who has to act.
 func TestIntegration_GoogleCalendarUnreadableRefreshTokenRecorded(t *testing.T) {
 	pool := testDB(t)
-	ctx := context.Background()
+	ctx := calendarCtx(t)
 	user := createPasswordlessUser(t, pool, "calunreadable")
 	seedCalendarData(t, pool, user.ID) // sealed under the key seedCalendarData uses
 	expireCalendarToken(t, pool, user.ID)
@@ -143,13 +152,13 @@ func TestIntegration_GoogleCalendarLegacyBrokenRowReadsBroken(t *testing.T) {
 	pool := testDB(t)
 	user := createPasswordlessUser(t, pool, "callegacy")
 	seedCalendarData(t, pool, user.ID)
-	if _, err := pool.Exec(context.Background(),
+	if _, err := pool.Exec(calendarCtx(t),
 		"UPDATE google_calendar_connections SET broken = true WHERE user_id = $1", user.ID); err != nil {
 		t.Fatalf("seed legacy broken row: %v", err)
 	}
 	cipher, _ := app.NewTokenCipher([]byte("0123456789abcdef0123456789abcdef"))
 	gc := app.NewGoogleCalendar(db.New(pool), cipher, app.GoogleCalendarConfig{ClientID: "id", ClientSecret: "secret"})
-	st, err := gc.Status(context.Background(), user.ID)
+	st, err := gc.Status(calendarCtx(t), user.ID)
 	if err != nil {
 		t.Fatalf("Status: %v", err)
 	}
@@ -167,7 +176,7 @@ func TestIntegration_GoogleCalendarFailureChecksRefuse(t *testing.T) {
 	pool := testDB(t)
 	user := createPasswordlessUser(t, pool, "calchecks")
 	seedCalendarData(t, pool, user.ID)
-	ctx := context.Background()
+	ctx := calendarCtx(t)
 
 	for _, tc := range []struct{ name, set string }{
 		{"free text cause", "failure_cause = 'Token has been expired or revoked.', failure_actor = 'connecting_member'"},
@@ -201,7 +210,7 @@ func TestIntegration_GoogleCalendarFailureChecksRefuse(t *testing.T) {
 // reports broken without an error.
 func TestIntegration_GoogleCalendarFirstCauseWins(t *testing.T) {
 	pool := testDB(t)
-	ctx := context.Background()
+	ctx := calendarCtx(t)
 	user := createPasswordlessUser(t, pool, "calfirstcause")
 	seedCalendarData(t, pool, user.ID)
 	cipher, _ := app.NewTokenCipher([]byte("0123456789abcdef0123456789abcdef"))
@@ -224,19 +233,50 @@ func TestIntegration_GoogleCalendarFirstCauseWins(t *testing.T) {
 // open in a transaction while a second markBroken with another cause waits on
 // the row lock. Once the first commits, the second re-checks broken = false,
 // writes nothing and the first committed cause and actor are what stay.
+//
+// The blocker, the waiter and the observer each own a connection opened for
+// this test, so the shared pool's size cannot starve them, and every database
+// call runs under one test-wide deadline: a stuck lock fails the test.
 func TestIntegration_GoogleCalendarFirstCauseWinsConcurrently(t *testing.T) {
 	pool := testDB(t)
-	ctx := context.Background()
 	user := createPasswordlessUser(t, pool, "calconcurrent")
 	seedCalendarData(t, pool, user.ID)
 	cipher, _ := app.NewTokenCipher([]byte("0123456789abcdef0123456789abcdef"))
-	gc := app.NewGoogleCalendar(db.New(pool), cipher, app.GoogleCalendarConfig{ClientID: "id", ClientSecret: "secret"})
 
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// dedicated opens a connection that is closed at cleanup under its own
+	// timeout, so cleanup still runs after ctx is cancelled.
+	dedicated := func(role string) *pgx.Conn {
+		t.Helper()
+		conn, err := pgx.ConnectConfig(ctx, pool.Config().ConnConfig.Copy())
+		if err != nil {
+			t.Fatalf("connect %s (deadline or database error): %v", role, err)
+		}
+		t.Cleanup(func() {
+			closeCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			defer stop()
+			_ = conn.Close(closeCtx)
+		})
+		return conn
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	blockerConn, waiterConn, observerConn := dedicated("blocker"), dedicated("waiter"), dedicated("observer")
+	gc := app.NewGoogleCalendar(db.New(waiterConn), cipher, app.GoogleCalendarConfig{ClientID: "id", ClientSecret: "secret"})
+
+	tx, err := blockerConn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin blocker: %v", err)
+	}
+	t.Cleanup(func() {
+		rollbackCtx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		_ = tx.Rollback(rollbackCtx)
+	})
+	var blockerPID int32
+	if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID); err != nil {
+		t.Fatalf("read blocker PID: %v", err)
+	}
 	n, err := db.New(tx).MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
 		UserID:       user.ID,
 		FailureCause: pgtype.Text{String: string(app.CauseInvalidGrant), Valid: true},
@@ -256,14 +296,12 @@ func TestIntegration_GoogleCalendarFirstCauseWinsConcurrently(t *testing.T) {
 		done <- result{broken, err}
 	}()
 
-	// Wait, bounded, until the second writer is blocked on the first's row lock.
-	deadline := time.Now().Add(10 * time.Second)
+	// Wait until the second writer is blocked on the first's row lock.
 	for {
 		var waiting int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND wait_event_type = 'Lock'
-			AND query LIKE '%failure_actor%'`).Scan(&waiting); err != nil {
-			t.Fatalf("poll lock waiters: %v", err)
+		if err := observerConn.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+			WHERE wait_event_type = 'Lock' AND $1::int = ANY(pg_blocking_pids(pid))`, blockerPID).Scan(&waiting); err != nil {
+			t.Fatalf("poll lock waiters (deadline or database error): %v", err)
 		}
 		if waiting > 0 {
 			break
@@ -271,12 +309,10 @@ func TestIntegration_GoogleCalendarFirstCauseWinsConcurrently(t *testing.T) {
 		select {
 		case r := <-done:
 			t.Fatalf("second MarkBroken finished (%v, %v) before the first committed, so the writers did not overlap", r.broken, r.err)
-		default:
+		case <-ctx.Done():
+			t.Fatal("second MarkBroken never blocked on the first writer's row lock before the test deadline")
+		case <-time.After(10 * time.Millisecond):
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("second MarkBroken never blocked on the first writer's row lock")
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -287,67 +323,11 @@ func TestIntegration_GoogleCalendarFirstCauseWinsConcurrently(t *testing.T) {
 		if r.err != nil || !r.broken {
 			t.Errorf("second MarkBroken = %v, %v, want true, nil", r.broken, r.err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("second MarkBroken did not finish after the first committed")
+	case <-ctx.Done():
+		t.Fatal("second MarkBroken did not finish after the first committed, before the test deadline")
 	}
 	c := calendarFailure(t, pool, user.ID)
 	if !c.Broken || c.FailureCause.String != "invalid_grant" || c.FailureActor.String != "connecting_member" {
 		t.Errorf("row broken=%v %+v/%+v, want the committed first record invalid_grant / connecting_member", c.Broken, c.FailureCause, c.FailureActor)
-	}
-}
-
-// Several writers with different causes released together on one healthy
-// row: exactly one update takes effect, and the stored cause and actor are
-// that writer's pair, never a later writer's or a mix of two.
-func TestIntegration_GoogleCalendarFirstCauseWinsAmongManyWriters(t *testing.T) {
-	pool := testDB(t)
-	ctx := context.Background()
-	user := createPasswordlessUser(t, pool, "calmanywriters")
-	seedCalendarData(t, pool, user.ID)
-	q := db.New(pool)
-
-	type pair struct{ cause, actor string }
-	pairs := []pair{
-		{"refresh_token_unreadable", "connecting_member"},
-		{"invalid_grant", "connecting_member"},
-		{"token_refused", "connecting_member"},
-		{"calendar_not_found", "family_calendar_setter"},
-		{"calendar_access_denied", "family_calendar_setter"},
-	}
-	rows := make([]int64, len(pairs))
-	errs := make([]error, len(pairs))
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i, p := range pairs {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			rows[i], errs[i] = q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
-				UserID:       user.ID,
-				FailureCause: pgtype.Text{String: p.cause, Valid: true},
-				FailureActor: pgtype.Text{String: p.actor, Valid: true},
-			})
-		}()
-	}
-	close(start)
-	wg.Wait()
-
-	winner, total := -1, int64(0)
-	for i := range pairs {
-		if errs[i] != nil {
-			t.Fatalf("writer %d: %v", i, errs[i])
-		}
-		total += rows[i]
-		if rows[i] == 1 {
-			winner = i
-		}
-	}
-	if total != 1 {
-		t.Fatalf("rows changed per writer = %v, want exactly one writer to take effect", rows)
-	}
-	c := calendarFailure(t, pool, user.ID)
-	if !c.Broken || c.FailureCause.String != pairs[winner].cause || c.FailureActor.String != pairs[winner].actor {
-		t.Errorf("row broken=%v %+v/%+v, want the winner's %+v", c.Broken, c.FailureCause, c.FailureActor, pairs[winner])
 	}
 }

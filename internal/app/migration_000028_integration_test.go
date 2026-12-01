@@ -18,7 +18,8 @@ import (
 // broken flags and tokens unchanged and NULL failure_cause and failure_actor.
 func TestIntegration_GoogleCalendarFailureCauseMigrationKeepsRows(t *testing.T) {
 	admin := testDB(t)
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
 	pairs := loadMigrationPairs(t)
 
 	idx := -1

@@ -40,7 +40,7 @@ func TestGoogleCalendar_Status(t *testing.T) {
 		t.Errorf("anonymous status: %d, want 401", status)
 	}
 	unverified := s.signUp("calunverified")
-	if _, err := s.pool.Exec(context.Background(), "UPDATE users SET email_verified = false WHERE id = $1", unverified.User.ID); err != nil {
+	if _, err := s.pool.Exec(dbCtx(t), "UPDATE users SET email_verified = false WHERE id = $1", unverified.User.ID); err != nil {
 		t.Fatalf("unverify: %v", err)
 	}
 	e = apiError{}
@@ -846,7 +846,7 @@ func TestGoogleCalendar_EncryptedAtRest(t *testing.T) {
 		// The failure record is NULL on a healthy connection; scan NULL-safe.
 		failureCauseText, failureActorText *string
 	)
-	if err := s.pool.QueryRow(context.Background(),
+	if err := s.pool.QueryRow(dbCtx(t),
 		`SELECT id::text, user_id::text, access_token_enc::text, refresh_token_enc::text,
 		        token_expiry::text, access_level::text, broken::text, created_at::text, updated_at::text,
 		        failure_cause::text, failure_actor::text
@@ -895,7 +895,7 @@ func TestGoogleCalendar_EncryptedAtRest(t *testing.T) {
 	}
 
 	// Expire the access token (UPDATE token_expiry into the past)
-	if _, err := s.pool.Exec(context.Background(),
+	if _, err := s.pool.Exec(dbCtx(t),
 		"UPDATE google_calendar_connections SET token_expiry = $1 WHERE user_id = $2",
 		time.Now().Add(-time.Hour), user.User.ID); err != nil {
 		t.Fatalf("expire token: %v", err)
@@ -911,4 +911,13 @@ func TestGoogleCalendar_EncryptedAtRest(t *testing.T) {
 	if got := fake.lastRefreshToken(); got != knownRefresh {
 		t.Errorf("fake refresh endpoint received %q, want original %q", got, knownRefresh)
 	}
+}
+
+// dbCtx bounds a direct database call in these tests, so a stuck statement
+// fails the test instead of hanging it.
+func dbCtx(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
 }
