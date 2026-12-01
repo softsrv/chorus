@@ -71,16 +71,21 @@ const (
 // quest's streak bonus: the 3rd completion in a row and every one after.
 const streakBonusFrom = 3
 
-// creditPoints is the single path that changes a family member's points: it
-// adds the signed delta points to the member's total (negative only for an
-// admin adjustment or an approved reward redemption, whose callers check the
-// total stays at or above 0) and
-// writes the points_awards history row that explains it, both on q, which
-// must be bound to the caller's
-// transaction so that the credit, its history and the caller's own writes
-// commit or roll back together. earnedAt is the moment the award was earned.
-func creditPoints(ctx context.Context, q *db.Queries, householdID, memberID uuid.UUID, kind, reason string, points int32, earnedAt pgtype.Timestamptz) (db.FamilyMember, error) {
-	member, err := q.AddMemberPoints(ctx, db.AddMemberPointsParams{HouseholdID: householdID, ID: memberID, Delta: points})
+func pointsRangeError() *ValidationError {
+	return &ValidationError{Fields: map[string]string{"points": "would make the total too large"}}
+}
+
+// creditPoints checks and adds the signed delta, then records the award in
+// the same transaction. q must be bound to the caller's transaction, which
+// must already hold the member row lock. member must be current in that
+// transaction: either read under the lock or returned by the preceding credit.
+// Callers of negative deltas check that the total stays at or above zero.
+// earnedAt is the moment the award was earned.
+func creditPoints(ctx context.Context, q *db.Queries, householdID uuid.UUID, member db.FamilyMember, kind, reason string, points int32, earnedAt pgtype.Timestamptz) (db.FamilyMember, error) {
+	if int64(member.Points)+int64(points) > math.MaxInt32 {
+		return db.FamilyMember{}, pointsRangeError()
+	}
+	updated, err := q.AddMemberPoints(ctx, db.AddMemberPointsParams{HouseholdID: householdID, ID: member.ID, Delta: points})
 	if err != nil {
 		return db.FamilyMember{}, fmt.Errorf("credit points: %w", err)
 	}
@@ -91,7 +96,7 @@ func creditPoints(ctx context.Context, q *db.Queries, householdID, memberID uuid
 	if _, err := q.InsertPointsAward(ctx, db.InsertPointsAwardParams{
 		ID:          id,
 		HouseholdID: householdID,
-		MemberID:    memberID,
+		MemberID:    member.ID,
 		Kind:        kind,
 		Reason:      reason,
 		Points:      points,
@@ -99,7 +104,7 @@ func creditPoints(ctx context.Context, q *db.Queries, householdID, memberID uuid
 	}); err != nil {
 		return db.FamilyMember{}, fmt.Errorf("record points award: %w", err)
 	}
-	return member, nil
+	return updated, nil
 }
 
 // ComboBonus is one combo bonus paid by an approval.
@@ -227,25 +232,29 @@ func (s *QuestService) Approve(ctx context.Context, userID, householdID, complet
 	// around the service) is refused rather than credited a wrapped amount.
 	total64 := int64(split) + int64(bonus)
 	if total64 > math.MaxInt32 {
-		return fail(fmt.Errorf("approve completion %s: award %d exceeds the points range", completionID, total64))
+		return fail(pointsRangeError())
 	}
 	total := int32(total64)
 	credited := make([]ApprovedMember, 0, len(members))
 	bonuses := []ComboBonus{}
 	var marker db.FamilyMember
 	for _, id := range members {
+		member, err := qtx.GetFamilyMember(ctx, db.GetFamilyMemberParams{HouseholdID: householdID, ID: id})
+		if err != nil {
+			return fail(fmt.Errorf("read credited member: %w", err))
+		}
 		if err := qtx.SetCompletionMemberAward(ctx, db.SetCompletionMemberAwardParams{
 			PointsAwarded: pgtype.Int4{Int32: total, Valid: true}, HouseholdID: householdID, CompletionID: completionID, MemberID: id,
 		}); err != nil {
 			return fail(fmt.Errorf("record award: %w", err))
 		}
-		member, err := creditPoints(ctx, qtx, householdID, id, awardKindQuest, row.QuestName, split, row.ApprovedAt)
+		member, err = creditPoints(ctx, qtx, householdID, member, awardKindQuest, row.QuestName, split, row.ApprovedAt)
 		if err != nil {
 			return fail(err)
 		}
 		if bonus > 0 {
 			// The teamwork bonus is its own history entry beside the split.
-			if member, err = creditPoints(ctx, qtx, householdID, id, awardKindQuest, row.QuestName, bonus, row.ApprovedAt); err != nil {
+			if member, err = creditPoints(ctx, qtx, householdID, member, awardKindQuest, row.QuestName, bonus, row.ApprovedAt); err != nil {
 				return fail(err)
 			}
 		}
@@ -308,7 +317,7 @@ func payStreak(ctx context.Context, qtx *db.Queries, householdID uuid.UUID, memb
 		return member, streak, nil
 	}
 	reason := fmt.Sprintf("streak: %s %d", row.QuestName, streak.Count)
-	member, err := creditPoints(ctx, qtx, householdID, member.ID, awardKindStreak, reason, row.StreakBonus, row.ApprovedAt)
+	member, err := creditPoints(ctx, qtx, householdID, member, awardKindStreak, reason, row.StreakBonus, row.ApprovedAt)
 	if err != nil {
 		return db.FamilyMember{}, StreakBonus{}, fmt.Errorf("credit streak bonus: %w", err)
 	}
@@ -359,7 +368,7 @@ func payCombos(ctx context.Context, qtx *db.Queries, householdID, questID uuid.U
 			// Under the combo lock the set just checked must still be there.
 			return db.FamilyMember{}, nil, fmt.Errorf("claim combo %s: claimed %d completions, want %d", c.ID, claimed, c.ChoreCount)
 		}
-		member, err = creditPoints(ctx, qtx, householdID, member.ID, awardKindCombo, c.Name, c.BonusPoints, earnedAt)
+		member, err = creditPoints(ctx, qtx, householdID, member, awardKindCombo, c.Name, c.BonusPoints, earnedAt)
 		if err != nil {
 			return db.FamilyMember{}, nil, fmt.Errorf("credit combo bonus: %w", err)
 		}

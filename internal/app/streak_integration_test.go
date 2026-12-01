@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -530,6 +532,30 @@ func TestIntegration_QuestStreakRollback(t *testing.T) {
 	// With the fault gone the same completion approves once, in full.
 	drop()
 	w.approve("faulty 3 retried", c3, 9, app.StreakBonus{Points: 5, Count: 3})
+}
+
+func TestIntegration_QuestStreakPointsOverflowRollsBack(t *testing.T) {
+	w := newStreakWorld(t, "streakoverflow")
+	quest := w.quest("Streak overflow", 4, 1, 5)
+	w.approve("first", w.markDone(quest), 4, app.StreakBonus{Count: 1})
+	w.approve("second", w.markDone(quest), 4, app.StreakBonus{Count: 2})
+	id := w.markDone(quest)
+	seedMemberPoints(t, w.ctx, w.pool, w.hID, w.memberID, math.MaxInt32-4)
+	pointsBefore, awardsBefore := w.points(), w.awards()
+	streakBefore, ok := w.streak(quest)
+	if !ok || streakBefore.Count != 3 {
+		t.Fatalf("mark-done did not earn a streak bonus: %+v", streakBefore)
+	}
+
+	_, _, _, _, err := w.quests.Approve(w.ctx, w.admin, w.hID, id, "")
+	requirePointsRangeError(t, err)
+	checkCompletionAwardState(t, w.ctx, w.pool, w.hID, id, w.memberID, nil)
+	if points, awards := w.points(), w.awards(); points != pointsBefore || !reflect.DeepEqual(awards, awardsBefore) {
+		t.Errorf("refusal changed points/history: %d -> %d, %v -> %v", pointsBefore, points, awardsBefore, awards)
+	}
+	if streak, ok := w.streak(quest); !ok || !reflect.DeepEqual(streak, streakBefore) {
+		t.Errorf("refusal changed the mark-done streak: %+v -> %+v", streakBefore, streak)
+	}
 }
 
 // TestIntegration_QuestStreakConcurrentApprove: CLM-4, concurrent approvals

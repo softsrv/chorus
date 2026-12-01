@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/google/uuid"
@@ -243,11 +242,7 @@ func (s *FamilyService) AdjustPoints(ctx context.Context, userID, householdID, m
 			"points": fmt.Sprintf("%s only has %d points — you can't remove %d.", cur.Name, cur.Points, -int64(delta)),
 		}}
 	}
-	if total > math.MaxInt32 {
-		return Member{}, &ValidationError{Fields: map[string]string{"points": "would make the total too large"}}
-	}
-
-	m, err := creditPoints(ctx, qtx, householdID, memberID, awardKindAdmin, reason, delta,
+	m, err := creditPoints(ctx, qtx, householdID, cur, awardKindAdmin, reason, delta,
 		pgtype.Timestamptz{Time: time.Now(), Valid: true})
 	if err != nil {
 		return Member{}, err

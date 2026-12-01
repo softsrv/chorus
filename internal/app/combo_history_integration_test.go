@@ -3,9 +3,12 @@
 package app_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -155,21 +158,67 @@ func TestIntegration_ComboPointsHistory(t *testing.T) {
 		w := newComboWorld(t, base, "Combo History Two")
 		ann := w.member("Ann")
 		x, y, z := w.chore("X", 10), w.chore("Y", 1), w.chore("Z", 2)
-		w.combo("XY", 20, x, y)
-		w.combo("XZ", 30, x, z)
+		xy := w.combo("XY", 20, x, y)
+		xz := w.combo("XZ", 30, x, z)
 		w.markDone(y, ann, utc(10, 14, 0))
 		w.approve(y)
 		w.markDone(z, ann, utc(10, 15, 0))
 		w.approve(z)
-		before, pointsBefore := w.history(ann), w.points(ann)
-
 		w.markDone(x, ann, utc(10, 16, 0))
-		m, bonuses := w.approve(x)
-		if len(bonuses) != 2 {
-			t.Fatalf("bonuses %+v, want two", bonuses)
+		id := w.last[x]
+
+		// Combos are paid in ID order. The quest and first bonus together
+		// reach the cap; only the next bonus overflows.
+		first, second := xy, xz
+		firstBonus, secondBonus := int32(20), int32(30)
+		if bytes.Compare(xy[:], xz[:]) > 0 {
+			first, second = second, first
+			firstBonus, secondBonus = secondBonus, firstBonus
+		}
+		overflowBalance := int32(math.MaxInt32) - 10 - firstBonus
+		seedMemberPoints(t, w.ctx, w.pool, w.h.ID, ann, overflowBalance)
+		before := w.history(ann)
+		_, _, _, _, err := w.quests.Approve(w.ctx, w.admin, w.h.ID, id, "")
+		requirePointsRangeError(t, err)
+		checkCompletionAwardState(t, w.ctx, w.pool, w.h.ID, id, ann, nil)
+		if points, history := w.points(ann), w.history(ann); points != overflowBalance || !reflect.DeepEqual(history, before) {
+			t.Errorf("refusal changed points/history: %d -> %d, %v -> %v", overflowBalance, points, before, history)
+		}
+		checkComboRecords := func(awards, claims int) {
+			t.Helper()
+			for _, comboID := range []uuid.UUID{xy, xz} {
+				if n := w.count(`SELECT count(*) FROM combo_awards WHERE household_id = $1 AND member_id = $2 AND combo_id = $3`, w.h.ID, ann, comboID); n != awards {
+					t.Errorf("combo %s award count = %d, want %d", comboID, n, awards)
+				}
+				// Scope claims through their recorded completions, not through
+				// the award rows whose absence is also under test.
+				if n := w.count(`SELECT count(*) FROM combo_award_completions ac
+					JOIN quest_completions c ON c.id = ac.quest_completion_id
+					WHERE c.household_id = $1 AND ac.member_id = $2 AND ac.combo_id = $3`, w.h.ID, ann, comboID); n != claims {
+					t.Errorf("combo %s completion claim count = %d, want %d", comboID, n, claims)
+				}
+			}
+		}
+		checkComboRecords(0, 0)
+
+		pointsBefore := overflowBalance - secondBonus
+		seedMemberPoints(t, w.ctx, w.pool, w.h.ID, ann, pointsBefore)
+		approved, m, bonuses, _, err := w.quests.Approve(w.ctx, w.admin, w.h.ID, id, "")
+		if err != nil || approved.ID != id || approved.Status != "approved" {
+			t.Fatalf("retry the same completion: %+v, %v", approved, err)
+		}
+		baseAward := int32(10)
+		checkCompletionAwardState(t, w.ctx, w.pool, w.h.ID, id, ann, &baseAward)
+		checkComboRecords(1, 2)
+		if len(bonuses) != 2 || bonuses[0].ComboID != first || bonuses[0].BonusPoints != firstBonus ||
+			bonuses[1].ComboID != second || bonuses[1].BonusPoints != secondBonus {
+			t.Fatalf("bonuses %+v, want both in ID order", bonuses)
 		}
 		after := w.history(ann)
-		added := after[:len(after)-len(before)]
+		if len(after) != len(before)+3 || !reflect.DeepEqual(after[3:], before) {
+			t.Fatalf("retry history = %+v, want three new entries followed by %+v", after, before)
+		}
+		added := after[:3]
 		combos := map[string]int32{}
 		sum := int32(0)
 		quests := 0
