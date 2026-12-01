@@ -227,6 +227,30 @@ func toQuestSchedule(s app.QuestSchedule) questScheduleJSON {
 	}
 }
 
+// vacationJSON is one vacation; start_date and end_date are the household-local
+// dates it covers, YYYY-MM-DD, both included. member_ids is never null.
+type vacationJSON struct {
+	ID        uuid.UUID   `json:"id"`
+	StartDate string      `json:"start_date"`
+	EndDate   string      `json:"end_date"`
+	MemberIDs []uuid.UUID `json:"member_ids"`
+	CreatedAt time.Time   `json:"created_at"`
+}
+
+func toVacation(v app.Vacation) vacationJSON {
+	ids := v.MemberIDs
+	if ids == nil {
+		ids = []uuid.UUID{}
+	}
+	return vacationJSON{
+		ID:        v.ID,
+		StartDate: v.StartDate,
+		EndDate:   v.EndDate,
+		MemberIDs: ids,
+		CreatedAt: v.CreatedAt.UTC(),
+	}
+}
+
 // upcomingQuestJSON is one of a member's upcoming scheduled quests;
 // start_date and next_date are household-local dates, YYYY-MM-DD.
 type upcomingQuestJSON struct {

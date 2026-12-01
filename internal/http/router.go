@@ -35,6 +35,7 @@ type RouterConfig struct {
 	RewardSvc         *app.RewardService        // nil = built from Queries
 	ComboSvc          *app.ComboService         // nil = built from Queries + Pool
 	QuestScheduleSvc  *app.QuestScheduleService // nil = built from Queries + Pool
+	VacationSvc       *app.VacationService      // nil = built from Queries + Pool
 	GoogleSignIn      *app.GoogleSignIn         // nil = Google sign-in disabled
 	GoogleCalendar    *app.GoogleCalendar       // nil = Google Calendar unavailable
 	JWTSecret         string
@@ -84,6 +85,11 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 		questScheduleSvc = app.NewQuestScheduleService(cfg.Queries, cfg.Pool)
 	}
 	questScheduleH := handlers.NewQuestScheduleHandler(questScheduleSvc)
+	vacationSvc := cfg.VacationSvc
+	if vacationSvc == nil {
+		vacationSvc = app.NewVacationService(cfg.Queries, cfg.Pool)
+	}
+	vacationH := handlers.NewVacationHandler(vacationSvc)
 	googleH := handlers.NewGoogleHandler(cfg.GoogleSignIn, cfg.GoogleCalendar != nil, cfg.TrustedProxyCount)
 	calendarH := handlers.NewGoogleCalendarHandler(cfg.GoogleCalendar)
 
@@ -216,6 +222,11 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 	api.Handle("POST /api/v1/households/{householdID}/quest-schedules", authMW(middleware.RequireEmailVerified(limit(pinRL, questScheduleH.Create))))
 	api.Handle("GET /api/v1/households/{householdID}/quest-schedules", authMW(middleware.RequireEmailVerified(limit(pinRL, questScheduleH.List))))
 	api.Handle("DELETE /api/v1/households/{householdID}/quest-schedules/{scheduleID}", authMW(middleware.RequireEmailVerified(limit(pinRL, questScheduleH.Delete))))
+	// Vacations: admin-only, X-Admin-PIN once one is set, on the PIN rate
+	// limiter, reads included (the list checks the PIN too).
+	api.Handle("POST /api/v1/households/{householdID}/vacations", authMW(middleware.RequireEmailVerified(limit(pinRL, vacationH.Create))))
+	api.Handle("GET /api/v1/households/{householdID}/vacations", authMW(middleware.RequireEmailVerified(limit(pinRL, vacationH.List))))
+	api.Handle("DELETE /api/v1/households/{householdID}/vacations/{vacationID}", authMW(middleware.RequireEmailVerified(limit(pinRL, vacationH.Delete))))
 	// A member's upcoming quests: a plain household read like the quest list,
 	// no PIN, so it is off the PIN limiter and never spends the action budget.
 	api.Handle("GET /api/v1/households/{householdID}/family-members/{memberID}/upcoming-quests", verified(questScheduleH.Upcoming))

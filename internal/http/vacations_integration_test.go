@@ -1,0 +1,364 @@
+//go:build integration
+
+package http_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"sort"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/softsrv/chorus/internal/app"
+	"github.com/softsrv/chorus/internal/db"
+	internalhttp "github.com/softsrv/chorus/internal/http"
+)
+
+type vacationWire struct {
+	ID        uuid.UUID   `json:"id"`
+	StartDate string      `json:"start_date"`
+	EndDate   string      `json:"end_date"`
+	MemberIDs []uuid.UUID `json:"member_ids"`
+	CreatedAt time.Time   `json:"created_at"`
+}
+
+type vacationList struct {
+	Items []vacationWire `json:"items"`
+}
+
+func sortedIDs(ids []uuid.UUID) []string {
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, id.String())
+	}
+	sort.Strings(out)
+	return out
+}
+
+// TestAPI_Vacations drives the vacation routes through the router against
+// Postgres: 201 with {id, start_date, end_date, member_ids, created_at}, the
+// list ({items: []} when empty, soonest start first, member_ids never null),
+// 204 on delete and the vacation gone; an unknown JSON field is 400; a
+// member id of another household is 404 with nothing written; a bad date or
+// an empty member list is 422. Only the admin manages vacations: a login
+// that is not the admin gets 403 on all three routes, and once an admin PIN
+// is set a missing PIN is 403 admin_pin_required and a wrong one 403
+// wrong_pin on all three, the list included. A non-member gets 404.
+func TestAPI_Vacations(t *testing.T) {
+	s := newTestServer(t)
+	parent := s.signUp("vacparent")
+	stranger := s.signUp("vacstranger")
+	ctx := context.Background()
+
+	newHousehold := func(name string) uuid.UUID {
+		t.Helper()
+		var h struct{ ID uuid.UUID }
+		s.expect(http.StatusCreated, "POST", "/api/v1/households", parent.AccessToken,
+			map[string]string{"name": name, "timezone": "America/Chicago"}, &h)
+		s.deleteHouseholdAfter(h.ID)
+		return h.ID
+	}
+	// Both households belong to the same login, so the second one is an
+	// "other household" of the same admin: an id from it must still be 404.
+	hid := newHousehold("Vacations over HTTP")
+	otherID := newHousehold("Other vacations over HTTP")
+	hp := "/api/v1/households/" + hid.String()
+	op := "/api/v1/households/" + otherID.String()
+
+	newMember := func(p, name string) uuid.UUID {
+		t.Helper()
+		var m struct{ ID uuid.UUID }
+		s.expect(http.StatusCreated, "POST", p+"/family-members", parent.AccessToken, map[string]string{"name": name}, &m)
+		return m.ID
+	}
+	sam := newMember(hp, "Sam")
+	kim := newMember(hp, "Kim")
+	otherMember := newMember(op, "Other kid")
+
+	count := func(table string, h uuid.UUID) int {
+		t.Helper()
+		var n int
+		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM `+table+` WHERE household_id = $1`, h).Scan(&n); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		return n
+	}
+	loc, err := time.LoadLocation("America/Chicago")
+	if err != nil {
+		t.Fatalf("load tz: %v", err)
+	}
+	day := func(offset int) string { return time.Now().In(loc).AddDate(0, 0, offset).Format(time.DateOnly) }
+	body := func(start, end string, members ...uuid.UUID) map[string]any {
+		return map[string]any{"start_date": start, "end_date": end, "member_ids": members}
+	}
+	// refused sends one request that must fail with status/code and checks no
+	// vacation or membership row changed in either household.
+	refused := func(label string, status int, code, method, path, token string, headers map[string]string, b any) apiError {
+		t.Helper()
+		snap := func() [4]int {
+			return [4]int{count("household_vacations", hid), count("household_vacations", otherID),
+				count("household_vacation_members", hid), count("household_vacation_members", otherID)}
+		}
+		before := snap()
+		var e apiError
+		if got := s.doWithHeaders(method, path, token, headers, b, &e); got != status {
+			t.Fatalf("%s: status %d, want %d (%+v)", label, got, status, e)
+		}
+		if code != "" && e.Error.Code != code {
+			t.Errorf("%s: code %q, want %q", label, e.Error.Code, code)
+		}
+		if after := snap(); after != before {
+			t.Errorf("%s: vacation rows changed %v→%v", label, before, after)
+		}
+		return e
+	}
+
+	// An empty household lists {"items": []}, never null.
+	var list vacationList
+	s.expect(http.StatusOK, "GET", hp+"/vacations", parent.AccessToken, nil, &list)
+	if list.Items == nil || len(list.Items) != 0 {
+		t.Fatalf("empty list: %+v", list.Items)
+	}
+
+	// 422 on a bad date or an empty or missing member list, with the field named.
+	for _, c := range []struct {
+		label, field string
+		b            any
+	}{
+		{"past start", "start_date", body(day(-2), day(1), sam)},
+		{"malformed start", "start_date", body("21/11/2026", day(1), sam)},
+		{"end before start", "end_date", body(day(5), day(4), sam)},
+		{"too long", "end_date", body(day(1), day(100), sam)},
+		{"too far ahead", "start_date", body(day(400), day(401), sam)},
+		{"no members", "member_ids", body(day(1), day(2))},
+		{"missing members", "member_ids", map[string]any{"start_date": day(1), "end_date": day(2)}},
+	} {
+		e := refused(c.label, http.StatusUnprocessableEntity, "", "POST", hp+"/vacations", parent.AccessToken, nil, c.b)
+		if e.Error.Fields[c.field] == "" {
+			t.Errorf("%s: no message on fields.%s: %+v", c.label, c.field, e.Error.Fields)
+		}
+	}
+	// An unknown JSON field is refused, and so is a wrongly typed one.
+	refused("unknown field", http.StatusBadRequest, "invalid_json", "POST", hp+"/vacations", parent.AccessToken, nil,
+		map[string]any{"start_date": day(1), "end_date": day(2), "member_ids": []uuid.UUID{sam}, "note": "beach"})
+	refused("string member_ids", http.StatusUnprocessableEntity, "", "POST", hp+"/vacations", parent.AccessToken, nil,
+		map[string]any{"start_date": day(1), "end_date": day(2), "member_ids": "sam"})
+
+	// A member of another household, or an unknown one, is 404 and the whole
+	// vacation is rolled back, even next to a valid member of this household.
+	refused("other household's member", http.StatusNotFound, "not_found", "POST", hp+"/vacations", parent.AccessToken, nil, body(day(1), day(2), sam, otherMember))
+	refused("unknown member", http.StatusNotFound, "not_found", "POST", hp+"/vacations", parent.AccessToken, nil, body(day(1), day(2), uuid.New()))
+	// A non-member is 404 on all three routes.
+	refused("non-member create", http.StatusNotFound, "not_found", "POST", hp+"/vacations", stranger.AccessToken, nil, body(day(1), day(2), sam))
+	refused("non-member list", http.StatusNotFound, "not_found", "GET", hp+"/vacations", stranger.AccessToken, nil, nil)
+	refused("non-member delete", http.StatusNotFound, "not_found", "DELETE", hp+"/vacations/"+uuid.NewString(), stranger.AccessToken, nil, nil)
+
+	// 201: the later vacation first, so the list order is the soonest start.
+	var later, sooner vacationWire
+	s.expect(http.StatusCreated, "POST", hp+"/vacations", parent.AccessToken, body(day(20), day(24), sam, kim), &later)
+	s.expect(http.StatusCreated, "POST", hp+"/vacations", parent.AccessToken, body(day(3), day(3), kim), &sooner)
+	if later.ID == uuid.Nil || later.StartDate != day(20) || later.EndDate != day(24) || later.CreatedAt.IsZero() ||
+		!reflect.DeepEqual(sortedIDs(later.MemberIDs), sortedIDs([]uuid.UUID{sam, kim})) {
+		t.Fatalf("created: %+v", later)
+	}
+	if sooner.StartDate != day(3) || sooner.EndDate != day(3) || !reflect.DeepEqual(sooner.MemberIDs, []uuid.UUID{kim}) {
+		t.Fatalf("one-day vacation: %+v", sooner)
+	}
+	// The create response has exactly the contract's keys.
+	var raw map[string]any
+	s.expect(http.StatusCreated, "POST", hp+"/vacations", parent.AccessToken, body(day(30), day(31), sam), &raw)
+	var third vacationWire
+	third.ID = uuid.MustParse(raw["id"].(string))
+	for _, k := range []string{"id", "start_date", "end_date", "member_ids", "created_at"} {
+		if _, ok := raw[k]; !ok {
+			t.Errorf("create response has no %q: %+v", k, raw)
+		}
+	}
+	if len(raw) != 5 {
+		t.Errorf("create response keys: %+v, want exactly id, start_date, end_date, member_ids, created_at", raw)
+	}
+	if n := count("household_vacations", hid); n != 3 {
+		t.Fatalf("after creates: %d vacations, want 3", n)
+	}
+
+	s.expect(http.StatusOK, "GET", hp+"/vacations", parent.AccessToken, nil, &list)
+	if len(list.Items) != 3 || list.Items[0].ID != sooner.ID || list.Items[1].ID != later.ID || list.Items[2].ID != third.ID {
+		t.Fatalf("list order: %+v", list.Items)
+	}
+	if !reflect.DeepEqual(sortedIDs(list.Items[1].MemberIDs), sortedIDs([]uuid.UUID{sam, kim})) || list.Items[1].StartDate != day(20) {
+		t.Fatalf("listed vacation: %+v", list.Items[1])
+	}
+	// The other household's list never shows them.
+	s.expect(http.StatusOK, "GET", op+"/vacations", parent.AccessToken, nil, &list)
+	if list.Items == nil || len(list.Items) != 0 {
+		t.Fatalf("other household list: %+v", list.Items)
+	}
+
+	// Deleting an unknown vacation, or another household's, is 404.
+	var otherVac vacationWire
+	s.expect(http.StatusCreated, "POST", op+"/vacations", parent.AccessToken, body(day(2), day(4), otherMember), &otherVac)
+	refused("delete unknown", http.StatusNotFound, "not_found", "DELETE", hp+"/vacations/"+uuid.NewString(), parent.AccessToken, nil, nil)
+	refused("delete other household's", http.StatusNotFound, "not_found", "DELETE", hp+"/vacations/"+otherVac.ID.String(), parent.AccessToken, nil, nil)
+
+	// A login that is not the admin gets 403 on all three routes, with or
+	// without a PIN. The service never makes a second login, so the role is
+	// flipped in the database and restored.
+	setRole := func(role string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, `UPDATE household_members SET role = $3 WHERE household_id = $1 AND user_id = $2`, hid, parent.User.ID, role); err != nil {
+			t.Fatalf("set role %s: %v", role, err)
+		}
+	}
+	setRole("member")
+	t.Cleanup(func() { setRole("admin") })
+	checkNonAdmin := func(suffix string, headers map[string]string) {
+		t.Helper()
+		refused("non-admin create"+suffix, http.StatusForbidden, "forbidden", "POST", hp+"/vacations", parent.AccessToken, headers, body(day(40), day(41), sam))
+		refused("non-admin list"+suffix, http.StatusForbidden, "forbidden", "GET", hp+"/vacations", parent.AccessToken, headers, nil)
+		refused("non-admin delete"+suffix, http.StatusForbidden, "forbidden", "DELETE", hp+"/vacations/"+sooner.ID.String(), parent.AccessToken, headers, nil)
+	}
+	checkNonAdmin("", nil)
+	setRole("admin")
+
+	// Once an admin PIN is set, every route needs it, the list included.
+	s.expect(http.StatusOK, "PUT", hp+"/admin-pin", parent.AccessToken, map[string]string{"pin": "4321"}, nil)
+	wrong := map[string]string{"X-Admin-PIN": "9999"}
+	right := map[string]string{"X-Admin-PIN": "4321"}
+	for _, c := range []struct {
+		label, method, path string
+		b                   any
+	}{
+		{"create", "POST", hp + "/vacations", body(day(40), day(41), sam)},
+		{"list", "GET", hp + "/vacations", nil},
+		{"delete", "DELETE", hp + "/vacations/" + sooner.ID.String(), nil},
+	} {
+		refused(c.label+" without PIN", http.StatusForbidden, "admin_pin_required", c.method, c.path, parent.AccessToken, nil, c.b)
+		refused(c.label+" with wrong PIN", http.StatusForbidden, "wrong_pin", c.method, c.path, parent.AccessToken, wrong, c.b)
+	}
+	// A non-admin is 403 forbidden even with the right PIN.
+	setRole("member")
+	checkNonAdmin(" with PIN", right)
+	setRole("admin")
+
+	s.expectWithHeaders(http.StatusOK, "GET", hp+"/vacations", parent.AccessToken, right, nil, &list)
+	if len(list.Items) != 3 {
+		t.Fatalf("list with PIN: %+v", list.Items)
+	}
+
+	// 204: the vacation and its memberships are gone, the list drops it, and
+	// a second delete is 404.
+	s.expectWithHeaders(http.StatusNoContent, "DELETE", hp+"/vacations/"+later.ID.String(), parent.AccessToken, right, nil, nil)
+	if n := count("household_vacations", hid); n != 2 {
+		t.Fatalf("after delete: %d vacations, want 2", n)
+	}
+	var members int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM household_vacation_members WHERE vacation_id = $1`, later.ID).Scan(&members); err != nil || members != 0 {
+		t.Fatalf("memberships of the deleted vacation: %d, %v; want 0", members, err)
+	}
+	s.expectWithHeaders(http.StatusOK, "GET", hp+"/vacations", parent.AccessToken, right, nil, &list)
+	if len(list.Items) != 2 || list.Items[0].ID != sooner.ID || list.Items[1].ID != third.ID {
+		t.Fatalf("list after delete: %+v", list.Items)
+	}
+	refused("delete twice", http.StatusNotFound, "not_found", "DELETE", hp+"/vacations/"+later.ID.String(), parent.AccessToken, right, nil)
+	if n := count("household_vacations", otherID); n != 1 {
+		t.Fatalf("other household vacations: %d, want 1", n)
+	}
+}
+
+// TestAPI_VacationPINRateLimit proves all three vacation routes share the
+// PIN rate limiter, GET included: with a budget of 2 per login, the third
+// request on a route is 429 rate_limited and runs nothing. Each route gets a
+// fresh login, so a route's budget is its own.
+func TestAPI_VacationPINRateLimit(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
+	}
+	pool, err := pgxpool.New(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	q := db.New(pool)
+	mail := &mailbox{text: map[string]string{}}
+	authSvc := app.NewAuthService(q, pool, mail, app.AuthServiceConfig{
+		JWTSecret: secret, AccessExpiry: 15 * time.Minute, RefreshExpiry: 24 * time.Hour,
+		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "Chorus",
+	})
+	t.Cleanup(authSvc.Shutdown)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	const budget = 2
+	handler := internalhttp.NewRouter(ctx, internalhttp.RouterConfig{
+		Queries: q, Pool: pool, AuthSvc: authSvc,
+		UserSvc:      app.NewUserService(q),
+		HouseholdSvc: app.NewHouseholdService(q, pool),
+		FamilySvc:    app.NewFamilyService(q, pool, 4),
+		JWTSecret:    secret,
+		PINRateLimit: budget,
+	})
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	ts := &testServer{t: t, srv: srv, mail: mail, pool: pool}
+
+	household := func(who string) (tokens, string, uuid.UUID) {
+		t.Helper()
+		u := ts.signUp(who)
+		var h struct{ ID uuid.UUID }
+		ts.expect(http.StatusCreated, "POST", "/api/v1/households", u.AccessToken,
+			map[string]string{"name": who + " home", "timezone": "UTC"}, &h)
+		ts.deleteHouseholdAfter(h.ID)
+		return u, "/api/v1/households/" + h.ID.String(), h.ID
+	}
+	vacations := func(h uuid.UUID) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM household_vacations WHERE household_id = $1`, h).Scan(&n); err != nil {
+			t.Fatalf("count vacations: %v", err)
+		}
+		return n
+	}
+	spent := func(label string, status int, method, path, token string, b any) {
+		t.Helper()
+		var e apiError
+		if got := ts.do(method, path, token, b, &e); got != status {
+			t.Fatalf("%s: status %d, want %d (%+v)", label, got, status, e)
+		}
+		if status == http.StatusTooManyRequests && e.Error.Code != "rate_limited" {
+			t.Errorf("%s: code %q, want rate_limited", label, e.Error.Code)
+		}
+	}
+	start, end := time.Now().UTC().AddDate(0, 0, 2).Format(time.DateOnly), time.Now().UTC().AddDate(0, 0, 3).Format(time.DateOnly)
+
+	// List: two reads spend the budget, the third is 429.
+	u, hp, _ := household("vacrllist")
+	spent("list 1", http.StatusOK, "GET", hp+"/vacations", u.AccessToken, nil)
+	spent("list 2", http.StatusOK, "GET", hp+"/vacations", u.AccessToken, nil)
+	spent("list 3", http.StatusTooManyRequests, "GET", hp+"/vacations", u.AccessToken, nil)
+
+	// Delete: two deletes of an unknown id, the third is 429.
+	u, hp, _ = household("vacrldelete")
+	spent("delete 1", http.StatusNotFound, "DELETE", hp+"/vacations/"+uuid.NewString(), u.AccessToken, nil)
+	spent("delete 2", http.StatusNotFound, "DELETE", hp+"/vacations/"+uuid.NewString(), u.AccessToken, nil)
+	spent("delete 3", http.StatusTooManyRequests, "DELETE", hp+"/vacations/"+uuid.NewString(), u.AccessToken, nil)
+
+	// Create: the member create and one vacation spend the budget, and a
+	// second, valid vacation is 429 and writes nothing.
+	u, hp, hid := household("vacrlcreate")
+	var m struct{ ID uuid.UUID }
+	ts.expect(http.StatusCreated, "POST", hp+"/family-members", u.AccessToken, map[string]string{"name": "Sam"}, &m)
+	req := map[string]any{"start_date": start, "end_date": end, "member_ids": []uuid.UUID{m.ID}}
+	spent("create 1", http.StatusCreated, "POST", hp+"/vacations", u.AccessToken, req)
+	spent("create 2", http.StatusTooManyRequests, "POST", hp+"/vacations", u.AccessToken, req)
+	if n := vacations(hid); n != 1 {
+		t.Fatalf("vacations after the refused create: %d, want 1", n)
+	}
+}
