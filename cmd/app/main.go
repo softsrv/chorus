@@ -32,13 +32,13 @@ func main() {
 	if cfg.DBMinConns > cfg.DBMaxConns {
 		slog.Error("DB_MIN_CONNS must not exceed DB_MAX_CONNS",
 			"min", cfg.DBMinConns, "max", cfg.DBMaxConns)
-		os.Exit(1)
+		os.Exit(1) //nolint:forbidigo // Invalid connection limits prevent startup.
 	}
 
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {
 		slog.Error("parse database url", "error", err)
-		os.Exit(1)
+		os.Exit(1) //nolint:forbidigo // Invalid database configuration prevents startup.
 	}
 	poolCfg.MaxConns = int32(cfg.DBMaxConns)
 	poolCfg.MinConns = int32(cfg.DBMinConns)
@@ -49,7 +49,7 @@ func main() {
 	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
 	if err != nil {
 		slog.Error("connect to database", "error", err)
-		os.Exit(1)
+		os.Exit(1) //nolint:forbidigo // Database pool initialization failed before serving requests.
 	}
 
 	queries := db.New(pool)
@@ -95,7 +95,7 @@ func main() {
 		cipher, err := app.NewTokenCipher(cfg.Google.TokenKeyBytes)
 		if err != nil {
 			slog.Error("failed to initialize token cipher", "error", err)
-			os.Exit(1)
+			os.Exit(1) //nolint:forbidigo // Calendar encryption configuration is unusable at startup.
 		}
 		googleCalendar = app.NewGoogleCalendar(queries, cipher, app.GoogleCalendarConfig{
 			ClientID:     cfg.Google.ClientID,
@@ -161,7 +161,7 @@ func main() {
 		slog.Info("listening", "addr", srv.Addr)
 		if listenErr := srv.ListenAndServe(); listenErr != nil && !errors.Is(listenErr, http.ErrServerClosed) {
 			slog.Error("listen", "error", listenErr)
-			os.Exit(1)
+			os.Exit(1) //nolint:forbidigo // An unexpected listener failure leaves the process unable to serve.
 		}
 	}()
 
@@ -225,7 +225,7 @@ func mustLoadConfig() config {
 	cfg, err := loadConfig(os.Getenv, slog.Default())
 	if err != nil {
 		slog.Error("configuration error", "error", err)
-		os.Exit(1)
+		os.Exit(1) //nolint:forbidigo // The process cannot start with invalid application configuration.
 	}
 	return cfg
 }

@@ -221,31 +221,55 @@ func TestRateLimiterInvalidSlot(t *testing.T) {
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 			t.Cleanup(func() { slog.SetDefault(previous) })
 
-			rl := middleware.NewRateLimiter(t.Context(), 1, time.Minute, func(*http.Request) string { return key })
-			req := httptest.NewRequest(http.MethodPost, "/", nil)
-			middleware.SetRateLimitTestSlot(rl, req, value)
-			rr := httptest.NewRecorder()
+			rl := middleware.NewRateLimiter(t.Context(), 1, time.Minute, func(r *http.Request) string { return r.URL.Path })
+			req := httptest.NewRequest(http.MethodPost, "/"+key, nil)
 			next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Fatal("wrapped handler reached with an invalid limiter slot")
 			})
-			tc.wrap(rl, next).ServeHTTP(rr, req)
+			h := tc.wrap(rl, next)
+			assertRefused := func(stage string) {
+				t.Helper()
+				rr := httptest.NewRecorder()
+				h.ServeHTTP(rr, req)
+				if rr.Code != http.StatusInternalServerError || rr.Header().Get("Retry-After") != "" {
+					t.Errorf("%s: status = %d, Retry-After = %q; want 500 with no Retry-After", stage, rr.Code, rr.Header().Get("Retry-After"))
+				}
+				var body struct {
+					Error struct{ Code, Message string }
+				}
+				if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+					t.Fatalf("%s: decode error response: %v", stage, err)
+				}
+				if body.Error.Code != "internal_error" || body.Error.Message != "Something went wrong." {
+					t.Errorf("%s: expected a generic internal error, got %s", stage, rr.Body.String())
+				}
+				got := logs.Bytes()
+				if !bytes.Contains(got, []byte("rate limiter: invalid store entry")) ||
+					bytes.Contains(got, []byte(key)) || bytes.Contains(got, []byte(value)) {
+					t.Errorf("%s: expected a diagnostic without the key or slot value, got %q", stage, got)
+				}
+				logs.Reset()
+			}
+			middleware.SetRateLimitTestSlot(rl, req, value)
+			assertRefused("wrong type")
+			middleware.SetNilRateLimitTestSlot(rl, req)
+			assertRefused("typed nil before sweep")
 
-			if rr.Code != http.StatusInternalServerError || rr.Header().Get("Retry-After") != "" {
-				t.Errorf("status = %d, Retry-After = %q; want 500 with no Retry-After", rr.Code, rr.Header().Get("Retry-After"))
+			expired := httptest.NewRequest(http.MethodPost, "/expired", nil)
+			middleware.ExpireWindow(rl, expired)
+			live := httptest.NewRequest(http.MethodPost, "/live", nil)
+			beforeSweep := time.Now()
+			rl.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})).ServeHTTP(httptest.NewRecorder(), live)
+			if !middleware.HasRateLimitTestSlot(rl, expired) || !middleware.HasRateLimitTestSlot(rl, live) {
+				t.Fatal("expected both expired and live slots before the sweep")
 			}
-			var body struct {
-				Error struct{ Code, Message string }
-			}
-			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
-				t.Fatalf("decode error response: %v", err)
-			}
-			if body.Error.Code != "internal_error" || body.Error.Message != "Something went wrong." {
-				t.Errorf("expected a generic internal error, got %s", rr.Body.String())
-			}
-			got := logs.Bytes()
-			if !bytes.Contains(got, []byte("rate limiter: invalid store entry")) ||
-				bytes.Contains(got, []byte(key)) || bytes.Contains(got, []byte(value)) {
-				t.Errorf("expected a diagnostic without the key or slot value, got %q", got)
+
+			middleware.SweepRateLimitTestSlots(rl, beforeSweep)
+			assertRefused("typed nil after sweep")
+			if middleware.HasRateLimitTestSlot(rl, expired) || !middleware.HasRateLimitTestSlot(rl, live) {
+				t.Error("sweep should remove only the expired slot, not the live slot")
 			}
 		})
 	}

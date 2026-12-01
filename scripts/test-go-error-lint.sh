@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
-# Exercise the same pinned lint target and config as CI in a disposable Go module.
+# Exercise the same Go lint target and config as CI in a disposable Go module.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
-cp "$root/Makefile" "$root/.golangci.yml" "$fixture/"
+cp "$root/"{Makefile,.golangci.yml,go.mod,go.sum} "$fixture/"
+mkdir -p "$fixture/internal/archtest"
+cp "$root/internal/archtest/"{assertions,boundaries}_test.go "$fixture/internal/archtest/"
 cd -- "$fixture"
 export GOWORK=off
-go mod init example.invalid/lintfixture
+go mod edit -module=example.invalid/lintfixture
 
 cat >fixture.go <<'EOF'
 package fixture
 
-import "io"
+import (
+    "io"
+
+    id "github.com/google/uuid"
+)
+
+func CheckedUUID() (id.UUID, error) { return id.NewV7() }
 
 func TimingOnly(c io.Closer) {
 	_ = c.Close() //nolint:errcheck // Fixture positive control: this directive is specific, explained, and needed.
@@ -79,3 +87,67 @@ for line in 27 31 35; do
     expect "$line" nolintlint
 done
 printf 'Go error lint fixtures: 1 accepted exception, 8 expected diagnostics\n'
+
+# An exception in the bootstrap file does not allow a second exit in that file.
+# All negative inputs are valid Go and checked by the same pinned analyzer.
+mkdir -p cmd/app
+rm fixture.go
+cat >cmd/app/main.go <<'EOF'
+package main
+
+import (
+    "os"
+    logger "log"
+
+    id "github.com/google/uuid"
+)
+
+func main() { startup(); UnreviewedExit(); UnreviewedPanic(); _, _, _, _ = MakeID, Must, LogFatal, LogPanic; PanicViaLogger(logger.Default()) }
+func startup() {
+    os.Exit(1) //nolint:forbidigo // Fixture control: the process cannot start.
+}
+func UnreviewedExit() { os.Exit(1) }
+func UnreviewedPanic() { panic("bad input") }
+var MakeID = id.MustParse
+var Must = id.Must
+var LogFatal = logger.Fatal
+var LogPanic = logger.Panicf
+func PanicViaLogger(l *logger.Logger) { l.Panicln("bad input") }
+EOF
+
+if output=$(make lint 2>&1); then
+    printf 'expected crash primitives to fail lint\n%s\n' "$output" >&2
+    exit 1
+fi
+for line in {14..20}; do
+    if ! grep -Eq "^cmd/app/main\.go:${line}:[0-9]+: .* \(forbidigo\)$" <<<"$output"; then
+        printf 'missing forbidigo diagnostic at cmd/app/main.go:%s\n%s\n' "$line" "$output" >&2
+        exit 1
+    fi
+done
+if grep -Eq '^cmd/app/main\.go:12:' <<<"$output"; then
+    printf 'the explained startup exception was not accepted\n%s\n' "$output" >&2
+    exit 1
+fi
+printf 'Go crash lint fixtures: 7 expected diagnostics, 1 accepted startup exception\n'
+
+# The outer comma-ok hides the inner assertion from errcheck. The architecture
+# check still has to run from make lint and name the physical source location.
+rm cmd/app/main.go
+cat >fixture.go <<'EOF'
+package fixture
+
+func Bad(v any) bool {
+    _, ok := v.(interface{ String() string }).(interface{ Run() })
+    return ok
+}
+EOF
+if output=$(make lint 2>&1); then
+    printf 'expected the nested single-value assertion to fail lint\n%s\n' "$output" >&2
+    exit 1
+fi
+if ! grep -Eq 'fixture\.go:4:[0-9]+: use a comma-ok type assertion' <<<"$output"; then
+    printf 'missing assertion guard diagnostic at fixture.go:4\n%s\n' "$output" >&2
+    exit 1
+fi
+printf 'Go assertion lint fixture: 1 expected architecture diagnostic\n'

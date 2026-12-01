@@ -94,8 +94,12 @@ func (s *QuestScheduleService) Schedule(ctx context.Context, userID, householdID
 		return QuestSchedule{}, err
 	}
 	startDate := pgtype.Date{Time: date, Valid: true}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return QuestSchedule{}, fmt.Errorf("generate quest schedule id: %w", err)
+	}
 	row, err := qtx.CreateQuestSchedule(ctx, db.CreateQuestScheduleParams{
-		ID:          uuid.Must(uuid.NewV7()),
+		ID:          id,
 		StartDate:   startDate,
 		Repeat:      in.Repeat,
 		HouseholdID: householdID,

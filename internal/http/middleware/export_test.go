@@ -18,3 +18,19 @@ func ExpireWindow(rl *RateLimiter, r *http.Request) {
 	e.count.Store(rl.limit)
 	rl.store.Store(rl.keyFunc(r), e)
 }
+
+// SetNilRateLimitTestSlot stores a boxed typed nil, distinct from a nil interface.
+func SetNilRateLimitTestSlot(rl *RateLimiter, r *http.Request) {
+	SetRateLimitTestSlot(rl, r, (*entry)(nil))
+}
+
+// SweepRateLimitTestSlots invokes the same pass as the background ticker.
+func SweepRateLimitTestSlots(rl *RateLimiter, now time.Time) {
+	rl.sweepOnce(now)
+}
+
+// HasRateLimitTestSlot reports whether a request's slot is present.
+func HasRateLimitTestSlot(rl *RateLimiter, r *http.Request) bool {
+	_, ok := rl.store.Load(rl.keyFunc(r))
+	return ok
+}

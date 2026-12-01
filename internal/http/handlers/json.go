@@ -217,7 +217,7 @@ func queryTime(r *http.Request, name string) (time.Time, error) {
 func currentUser(r *http.Request) uuid.UUID {
 	u, ok := middleware.UserFromContext(r.Context())
 	if !ok {
-		panic(fmt.Sprintf("handler for %s %s reached without authentication", r.Method, r.URL.Path))
+		panic(fmt.Sprintf("handler for %s %s reached without authentication", r.Method, r.URL.Path)) //nolint:forbidigo // Missing auth middleware is a routing invariant, not a client validation error.
 	}
 	return u.ID
 }

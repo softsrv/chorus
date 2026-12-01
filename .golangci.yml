@@ -4,6 +4,7 @@ linters:
   default: none
   enable:
     - errcheck
+    - forbidigo
     - govet
     - ineffassign
     - nolintlint
@@ -12,8 +13,24 @@ linters:
   settings:
     errcheck:
       check-blank: true
+      # make lint also runs the architecture guard for assertions in every expression position.
       check-type-assertions: true
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^panic$'
+          pkg: '^$'
+        - pattern: '^os\.Exit$'
+          pkg: '^os$'
+        - pattern: '^uuid\.Must.*$'
+          pkg: '^github\.com/google/uuid$'
+        - pattern: '^log\.(Logger\.)?(Fatal|Panic).*$'
+          pkg: '^log$'
     nolintlint:
       require-specific: true
       require-explanation: true
       allow-unused: false
+  exclusions:
+    rules:
+      - path: '_test\.go$'
+        linters: [forbidigo]

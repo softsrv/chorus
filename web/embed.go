@@ -20,7 +20,7 @@ func Static(fromDisk bool) fs.FS {
 	}
 	sub, err := fs.Sub(embedded, "static")
 	if err != nil {
-		panic(err) // the embed pattern guarantees "static" exists
+		panic(err) //nolint:forbidigo // The embed pattern guarantees that static exists.
 	}
 	return sub
 }

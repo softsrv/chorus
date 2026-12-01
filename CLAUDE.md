@@ -19,8 +19,8 @@ make test-system-image # Runs system tests against the built Docker image (Linux
 make boundaries       # Boundary check (internal/archtest)
 make secret-scan      # Pinned gitleaks full-history scan (--redact) against .gitleaks.toml
 make check            # boundaries + fmt-check + lint + lint-fixtures + sqlc-check + mod-verify + vet + unit + JS (web JS unit) + integration + system tests (test-system) + govulncheck + secret-scan (what CI's `ci` job runs)
-make lint             # Pinned golangci-lint with .golangci.yml (default Go build context, including tests)
-make lint-fixtures    # Prove the Go lint gate accepts a valid exception and rejects dropped results
+make lint             # Pinned golangci-lint + production type-assertion guard
+make lint-fixtures    # Prove the Go lint gate accepts checked code and rejects known violations
 make vet / fmt
 make fmt-check | sqlc-check | mod-verify
 
@@ -36,6 +36,8 @@ make prod             # Multi-stage, distroless, non-root image
 ```
 
 Go lint rejects discarded errors and unchecked type assertions in the default build context, including tests. It retains errcheck's upstream default function exclusions (including the `fmt` print family and buffer, builder, and hash writes). If a result is deliberately unused, put a specific `//nolint:errcheck // reason` on that statement; an unexplained, bare, or stale directive fails lint. Deferred transaction rollbacks use `rollbackTransaction` to report unexpected cleanup failures without replacing the operation's result.
+
+`make lint` also rejects production `panic`, `os.Exit`, Google UUID `Must*`, and `log.Fatal*`/`log.Panic*` references in the linter's default build context (using its standard generated-code exclusions). Keep legitimate bootstrap and framework exceptions on the exact statement with `//nolint:forbidigo // reason`; unused directives fail lint. The separate assertion guard scans repository Go source across build tags, including generated Go and excluding tests, vendored code and non-package directories. It requires comma-ok assertions with a nonblank flag in every expression position; it does not prove that the named flag is used correctly. Type switches are allowed.
 
 Test fixtures and configuration must use obviously fake values or be allowlisted in `.gitleaks.toml` on purpose.
 
@@ -87,7 +89,7 @@ Allowed import directions are enforced by `make boundaries` and owned by `intern
 
 - **Authorization lives in the service layer.** Every household-scoped service method starts with `getHousehold` or `requireAdmin` (`internal/app/household_service.go`), and every chore/event SQL query also filters by `household_id`. Non-members get `ErrNotFound`, never `ErrForbidden`, so IDs can't be probed. New household-scoped features must follow both rules. `TestIntegration_HouseholdIsolation` is the guard; extend it.
 - **Handlers never expose sqlc models.** Map to the DTOs in `dto.go`.
-- **Validation** goes in services via the `validator` helper (`internal/app/validate.go`) and returns `*app.ValidationError` (→ 422 with per-field messages). DB `CHECK` constraints back up the limits.
+- **Validation** goes in services via the `validator` helper (`internal/app/validate.go`) and returns `*app.ValidationError` (→ 422 with per-field messages). DB `CHECK` constraints back up the limits. Refuse invalid input with a 4xx, not a panic or forced process exit; return internal failures to the handler.
 - **Unexpected errors** fall through `writeError` to a logged, generic 500. Never put `err.Error()` from internals in a response.
 - **Request decoding** always goes through `decodeJSON` (strict: content type, unknown fields, single object).
 - **Updates are PUT (full replacement).** Keeps nullable fields unambiguous.
