@@ -83,7 +83,7 @@ vet:
 	go vet -tags systest ./...
 
 lint:
-	golangci-lint run
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --config .golangci.yml
 
 vulncheck:
 	go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
@@ -96,7 +96,7 @@ mod-verify:
 	go mod download && go mod verify
 
 # Everything CI runs.
-check: boundaries vet test test-js test-integration test-system vulncheck secret-scan fmt-check sqlc-check mod-verify
+check: boundaries vet test test-js test-integration test-system vulncheck secret-scan fmt-check lint sqlc-check mod-verify
 
 ## ── CSS ──────────────────────────────────────────────────────────────────────
 

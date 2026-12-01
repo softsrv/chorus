@@ -217,7 +217,7 @@ func (v *idTokenVerifier) fetch(ctx context.Context) (map[string]*rsa.PublicKey,
 	if err != nil {
 		return nil, fmt.Errorf("jwks request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer closeGoogleResponse(ctx, resp.Body, "ID token keys")
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("jwks status %d", resp.StatusCode)
 	}

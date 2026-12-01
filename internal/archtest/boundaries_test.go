@@ -132,12 +132,11 @@ func moduleRoot(t *testing.T) (string, string) {
 }
 
 func modulePath(gomod string) (string, error) {
-	f, err := os.Open(gomod)
+	data, err := os.ReadFile(gomod)
 	if err != nil {
 		return "", err
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(strings.NewReader(string(data)))
 	for sc.Scan() {
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(sc.Text()), "module "); ok {
 			return strings.Trim(strings.TrimSpace(rest), `"`), nil
@@ -283,7 +282,7 @@ func TestImportBoundaries(t *testing.T) {
 		for from := range prodAllow {
 			for _, to := range targets {
 				want := to != "cmd/app" && to != "internal/archtest" &&
-					!(from == "web" && strings.HasPrefix(to, "internal/")) &&
+					(from != "web" || !strings.HasPrefix(to, "internal/")) &&
 					(to == from || prodAllowed(from, to) || allowed(testExtra[from], to))
 				got := checkEdges([]edge{{File: from + "/x_test.go", From: from, To: to, Test: true}})
 				if want && len(got) != 0 {

@@ -39,7 +39,9 @@ func tokenInfoFailingCalendar(t *testing.T, fail func(*http.Request) (*http.Resp
 		case "/token":
 			rec := httptest.NewRecorder()
 			rec.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(rec, `{"access_token":%q,"token_type":"Bearer","expires_in":3600}`, storedAccessSecret)
+			if _, err := fmt.Fprintf(rec, `{"access_token":%q,"token_type":"Bearer","expires_in":3600}`, storedAccessSecret); err != nil {
+				return nil, fmt.Errorf("write test token response: %w", err)
+			}
 			return rec.Result(), nil
 		case "/tokeninfo":
 			if r.Method != http.MethodPost || r.URL.RawQuery != "" {

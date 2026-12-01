@@ -33,7 +33,8 @@ make test-integration   # against the chorus_test DB (docker compose creates it)
 make migrate-roundtrip-test # round-trip migrations test (down -all then up)
 make test-system        # system tests: build the stylesheet (needs tailwindcss), run the real app binary against Postgres and a capture SMTP server
 make test-system-image  # same tests against the built Docker image (Linux-only: host networking)
-make check              # boundaries, fmt-check (gofmt check), sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, JS, integration, system tests, govulncheck and secret-scan (everything CI's `ci` job runs; the image workflows also run the system tests against the built image)
+make lint               # pinned golangci-lint with the repo's .golangci.yml
+make check              # boundaries, fmt-check (gofmt check), lint, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, JS, integration, system tests, govulncheck and secret-scan (everything CI's `ci` job runs; the image workflows also run the system tests against the built image)
 ```
 
 ## Migrations

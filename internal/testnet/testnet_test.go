@@ -46,7 +46,9 @@ func TestRefuseExternal(t *testing.T) {
 		elapsed := time.Since(start)
 
 		if err == nil {
-			resp.Body.Close()
+			if err := resp.Body.Close(); err != nil {
+				t.Errorf("close response from %s: %v", tc.url, err)
+			}
 			t.Fatalf("expected error dialing non-loopback URL %s, got response %d", tc.url, resp.StatusCode)
 		}
 
@@ -74,7 +76,11 @@ func TestRefuseExternal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected loopback request to succeed, got error: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close loopback response: %v", err)
+		}
+	}()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("expected 200 OK from loopback server, got %d", resp.StatusCode)

@@ -262,6 +262,13 @@ func (g *GoogleCalendar) sameGoogleAccount(ctx context.Context, newAccess string
 	return newSub != "" && newSub == oldSub
 }
 
+// closeGoogleResponse reports cleanup failures without exposing request details.
+func closeGoogleResponse(ctx context.Context, body io.Closer, operation string) {
+	if err := body.Close(); err != nil {
+		slog.WarnContext(ctx, "close Google response body failed", "operation", operation)
+	}
+}
+
 // tokenSubject asks Google's tokeninfo endpoint which account (sub) an
 // access token was issued to. The token travels in a POST form body, never
 // the URL, and no returned error carries the request: the caller logs it.
@@ -276,7 +283,7 @@ func (g *GoogleCalendar) tokenSubject(ctx context.Context, accessToken string) (
 	if err != nil {
 		return "", fmt.Errorf("tokeninfo request failed: %w", withoutURL(err))
 	}
-	defer resp.Body.Close()
+	defer closeGoogleResponse(ctx, resp.Body, "tokeninfo")
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("tokeninfo status %d", resp.StatusCode)
 	}
@@ -462,7 +469,7 @@ func (g *GoogleCalendar) revoke(ctx context.Context, token string) {
 		slog.WarnContext(ctx, "google calendar: revoke request failed", "error", err)
 		return
 	}
-	resp.Body.Close()
+	closeGoogleResponse(ctx, resp.Body, "token revocation")
 	if resp.StatusCode != http.StatusOK {
 		slog.WarnContext(ctx, "google calendar: revoke refused", "status", resp.StatusCode)
 	}
@@ -667,7 +674,7 @@ func (g *GoogleCalendar) apiDo(ctx context.Context, method, token, path string, 
 		slog.WarnContext(ctx, "google calendar: api request failed", "error", err)
 		return errGoogleUnavailable
 	}
-	defer resp.Body.Close()
+	defer closeGoogleResponse(ctx, resp.Body, "calendar API")
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		apiErr := &googleAPIError{status: resp.StatusCode}
 		if resp.StatusCode == http.StatusForbidden {

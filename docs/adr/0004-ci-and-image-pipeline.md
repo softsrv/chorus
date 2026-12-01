@@ -14,7 +14,7 @@ Deploying untested images or pushing container images prior to test completion r
 
 1. **Automated CI gating:**
    - GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push to `main`.
-   - CI executes the full verification suite against a live PostgreSQL service container: formatting checks (`make fmt-check`), module verification (`make mod-verify`), secret scanning with gitleaks (`make secret-scan`), sqlc staleness checks (`make sqlc-check`), migration round-trip tests, Go vet, import boundaries and architectural tests (`internal/archtest/`), race-enabled unit tests, JS tests (`make test-js`), integration tests, system tests (`make test-system`), and vulnerability checking (`make vulncheck`).
+   - CI executes the full verification suite against a live PostgreSQL service container: formatting checks (`make fmt-check`), module verification (`make mod-verify`), secret scanning with gitleaks (`make secret-scan`), sqlc staleness checks (`make sqlc-check`), migration round-trip tests, Go lint (`make lint`), Go vet, import boundaries and architectural tests (`internal/archtest/`), race-enabled unit tests, JS tests (`make test-js`), integration tests, system tests (`make test-system`), and vulnerability checking (`make vulncheck`).
 2. **Container image pipeline & post-test release:**
    - Container images are built from `Dockerfile` in the repository root.
    - Pull requests trigger `docker-build-only` via `.github/workflows/docker-image.yml`, building the image (`push: false`, `load: true`) and executing system tests against the containerized application (`SYSTEST_IMAGE=chorus:systest`), ensuring the image build and runtime entrypoint succeed without pushing artifacts.
@@ -25,7 +25,7 @@ Deploying untested images or pushing container images prior to test completion r
    - Note on toolchain consistency: The tree declares Go 1.27 with no toolchain pin. The tree's actual toolchain state (`go 1.27` and `golang:1.27-alpine`) is accurately recorded here; mismatch with older external standing rules mentioning an earlier 1.26 toolchain pin is noted as a follow-up, not altered in this documentation.
 4. **Branch protection and review gates:**
    - `.github/CODEOWNERS` specifies code ownership.
-   - Pull requests require passing CI checks and review approval.
+   - Repository rules must require the `ci` status on `main` for a lint failure to block merging; review approval is a separate gate.
 
 ## Consequences
 
@@ -35,7 +35,7 @@ Deploying untested images or pushing container images prior to test completion r
 
 ## Enforced by
 
-- `.github/workflows/ci.yml`: `ci`, `docker-build-push`, `docker-build-only`
+- `.github/workflows/ci.yml`: `ci` (including the `Go lint` step, with a 10-minute timeout), `docker-build-push`, `docker-build-only`
 - `.github/workflows/docker-image.yml`: `build` job, `System tests (Docker image)` step
 - `internal/archtest/codeowners_test.go`: `TestCodeowners`
 - `Makefile`: `check`, `test-system-image`
