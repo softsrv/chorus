@@ -3,6 +3,7 @@ package web
 import (
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 )
 
 func readStatic(t *testing.T, name string) string {
@@ -525,4 +528,409 @@ func TestClientJS_ImportGraph(t *testing.T) {
 			t.Errorf("%s exports a mutable binding %q; client state belongs in state.js's state object", name, strings.TrimSpace(m))
 		}
 	}
+}
+
+// A browser catch exception is tied to one file, line, byte column, and exact
+// handler text. An exception must be revisited when the site moves or changes.
+type browserCatchSite struct {
+	file         string
+	line, column int
+	text         string
+}
+
+type browserCatchException struct {
+	site   browserCatchSite
+	reason string
+}
+
+var browserCatchExceptions = []browserCatchException{}
+
+func browserCatchProblems(files map[string]string, exceptions []browserCatchException) []string {
+	var problems []string
+	report := func(site browserCatchSite, problem string) {
+		problems = append(problems, fmt.Sprintf("%s:%d:%d: %s", site.file, site.line, site.column, problem))
+	}
+	allowed := make(map[browserCatchSite]string)
+	for _, e := range exceptions {
+		if _, exists := allowed[e.site]; exists {
+			report(e.site, "duplicate silent catch exception")
+			allowed[e.site] = ""
+			continue
+		}
+		allowed[e.site] = strings.TrimSpace(e.reason)
+		if allowed[e.site] == "" {
+			report(e.site, "silent catch exception needs a reason")
+		}
+	}
+	for _, file := range slices.Sorted(maps.Keys(files)) {
+		for _, site := range silentBrowserCatches(file, files[file]) {
+			if reason := allowed[site]; reason == "" {
+				report(site, "catch drops the error")
+			}
+			delete(allowed, site)
+		}
+	}
+	for site := range allowed {
+		report(site, "stale silent catch exception")
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+// This is a token check for the covered no-op forms, not a JS parser or a
+// proof that a non-empty handler handles errors correctly. Comments and
+// literal text must not introduce tokens, but template substitutions can.
+type catchToken struct {
+	kind       string
+	start, end int
+}
+
+func browserCatchLineBreak(ch rune) bool {
+	return strings.ContainsRune("\r\n\u2028\u2029", ch)
+}
+
+func browserCatchLocation(prefix string) (line, column int) {
+	line, column = 1, 1
+	for i, ch := range prefix {
+		if browserCatchLineBreak(ch) {
+			if ch != '\n' || i == 0 || prefix[i-1] != '\r' {
+				line++
+			}
+			column = 1
+		} else {
+			column += utf8.RuneLen(ch)
+		}
+	}
+	return line, column
+}
+
+func browserCatchTokens(src string) []catchToken {
+	var tokens []catchToken
+	i := 0
+	emit := func(kind string, start int) {
+		tokens = append(tokens, catchToken{kind, start, i})
+	}
+	space := func(ch rune) bool {
+		return unicode.Is(unicode.Zs, ch) || ch == '\ufeff' || browserCatchLineBreak(ch) || strings.ContainsRune("\t\v\f", ch)
+	}
+	ident := func(ch rune) bool {
+		return unicode.IsLetter(ch) || unicode.IsDigit(ch) || unicode.IsMark(ch) || ch == '_' || ch == '$' || ch == '\u200c' || ch == '\u200d'
+	}
+	var code func(inTemplate bool)
+	code = func(inTemplate bool) {
+		depth := 0
+		for i < len(src) {
+			start := i
+			ch, width := utf8.DecodeRuneInString(src[i:])
+			if space(ch) {
+				i += width
+				continue
+			}
+			i++
+			switch c := src[start]; {
+			case strings.HasPrefix(src[start:], "//"):
+				for i < len(src) {
+					ch, width := utf8.DecodeRuneInString(src[i:])
+					if browserCatchLineBreak(ch) {
+						break
+					}
+					i += width
+				}
+			case strings.HasPrefix(src[start:], "/*"):
+				i++
+				if end := strings.Index(src[i:], "*/"); end >= 0 {
+					i += end + 2
+				} else {
+					i = len(src)
+				}
+			case c == '\'' || c == '"' || c == '/' && regexMayStart(tokens):
+				inClass := false
+				for i < len(src) {
+					ch := src[i]
+					i++
+					if ch == '\\' && i < len(src) {
+						i++
+					} else if ch == c && !inClass {
+						break
+					} else if c == '/' && ch == '[' {
+						inClass = true
+					} else if c == '/' && ch == ']' {
+						inClass = false
+					}
+				}
+				emit("literal", start)
+			case c == '`':
+				emit("literal", start)
+				for i < len(src) {
+					ch := src[i]
+					i++
+					if ch == '\\' && i < len(src) {
+						i++
+					} else if ch == '`' {
+						emit("literal", i-1)
+						break
+					} else if ch == '$' && i < len(src) && src[i] == '{' {
+						i++
+						emit("{", i-1)
+						code(true)
+					}
+				}
+			case ident(ch):
+				i = start + width
+				for i < len(src) {
+					ch, width := utf8.DecodeRuneInString(src[i:])
+					if !ident(ch) {
+						break
+					}
+					i += width
+				}
+				emit(src[start:i], start)
+			case strings.HasPrefix(src[start:], "=>"):
+				i++
+				emit("=>", start)
+			default:
+				emit(src[start:i], start)
+				switch c {
+				case '{':
+					depth++
+				case '}':
+					if inTemplate && depth == 0 {
+						return
+					}
+					depth--
+				}
+			}
+		}
+	}
+	code(false)
+	return tokens
+}
+
+// Slash is ambiguous in JS. These are the expression starts used by the
+// client for regex literals; elsewhere slash is treated as punctuation.
+func regexMayStart(tokens []catchToken) bool {
+	if len(tokens) == 0 {
+		return true
+	}
+	switch tokens[len(tokens)-1].kind {
+	case "=", "(", "[", "{", ",", ":", ";", "!", "?", "return", "=>", "|", "&":
+		return true
+	default:
+		return false
+	}
+}
+
+// catchGroupEnd returns the closing index of a balanced group, or -1.
+func catchGroupEnd(tokens []catchToken, i int) int {
+	closer := map[string]string{"(": ")", "[": "]", "{": "}"}
+	var stack []string
+	for ; i < len(tokens); i++ {
+		kind := tokens[i].kind
+		if end, ok := closer[kind]; ok {
+			stack = append(stack, end)
+		} else if kind == ")" || kind == "]" || kind == "}" {
+			if len(stack) == 0 || stack[len(stack)-1] != kind {
+				return -1
+			}
+			stack = stack[:len(stack)-1]
+		}
+		if len(stack) == 0 {
+			return i
+		}
+	}
+	return -1
+}
+
+func unwrapCatchParens(tokens []catchToken) []catchToken {
+	for len(tokens) >= 2 && tokens[0].kind == "(" && catchGroupEnd(tokens, 0) == len(tokens)-1 {
+		tokens = tokens[1 : len(tokens)-1]
+	}
+	return tokens
+}
+
+func isNullCatchValue(tokens []catchToken) bool {
+	tokens = unwrapCatchParens(tokens)
+	return len(tokens) == 1 && (tokens[0].kind == "null" || tokens[0].kind == "undefined")
+}
+
+func isSilentCatchBlock(tokens []catchToken) bool {
+	if len(tokens) < 2 || tokens[0].kind != "{" || tokens[len(tokens)-1].kind != "}" {
+		return false
+	}
+	tokens = tokens[1 : len(tokens)-1]
+	for len(tokens) > 0 && tokens[0].kind == ";" {
+		tokens = tokens[1:]
+	}
+	for len(tokens) > 0 && tokens[len(tokens)-1].kind == ";" {
+		tokens = tokens[:len(tokens)-1]
+	}
+	return len(tokens) == 0 || tokens[0].kind == "return" && (len(tokens) == 1 || isNullCatchValue(tokens[1:]))
+}
+
+func isSilentCatchArrow(tokens []catchToken) bool {
+	tokens = unwrapCatchParens(tokens)
+	if len(tokens) > 1 && tokens[0].kind == "async" && tokens[1].kind != "=>" {
+		tokens = tokens[1:]
+	}
+	if len(tokens) < 3 {
+		return false
+	}
+	arrow := 1 // Single unparenthesized parameter.
+	if tokens[0].kind == "(" {
+		end := catchGroupEnd(tokens, 0)
+		if end < 0 {
+			return false
+		}
+		arrow = end + 1
+	}
+	if arrow >= len(tokens) || tokens[arrow].kind != "=>" {
+		return false
+	}
+	body := tokens[arrow+1:]
+	return isNullCatchValue(body) || isSilentCatchBlock(body)
+}
+
+func silentBrowserCatches(file, src string) []browserCatchSite {
+	tokens := browserCatchTokens(src)
+	var sites []browserCatchSite
+	var braces []int
+	tryBlockEnded := false
+	for i, tok := range tokens {
+		afterTry := tryBlockEnded
+		tryBlockEnded = false
+		switch tok.kind {
+		case "{":
+			braces = append(braces, i)
+		case "}":
+			if n := len(braces); n > 0 {
+				open := braces[n-1]
+				braces = braces[:n-1]
+				tryBlockEnded = open > 0 && tokens[open-1].kind == "try"
+			}
+		}
+		if tok.kind != "catch" || i == 0 || i+1 == len(tokens) {
+			continue
+		}
+		start := i + 1
+		end := -1
+		switch {
+		case afterTry: // Try-block, then catch with an optional binding.
+			if tokens[start].kind == "(" {
+				bindingEnd := catchGroupEnd(tokens, start)
+				if bindingEnd < 0 {
+					continue
+				}
+				start = bindingEnd + 1
+			}
+			if start < len(tokens) && tokens[start].kind == "{" {
+				if close := catchGroupEnd(tokens, start); close >= 0 && isSilentCatchBlock(tokens[start:close+1]) {
+					end = close
+				}
+			}
+		case tokens[i-1].kind == ".": // Promise .catch with an inline first argument.
+			if start+1 < len(tokens) && tokens[start].kind == "?" && tokens[start+1].kind == "." {
+				start += 2
+			}
+			if start < len(tokens) && tokens[start].kind == "(" {
+				if close := catchGroupEnd(tokens, start); close >= 0 {
+					first := tokens[start+1 : close]
+					for j := 0; j < len(first); j++ {
+						switch first[j].kind {
+						case ",":
+							first = first[:j]
+						case "(", "[", "{":
+							if group := catchGroupEnd(first, j); group >= 0 {
+								j = group
+							}
+						}
+					}
+					if isSilentCatchArrow(first) {
+						end = close
+					}
+				}
+			}
+		}
+		if end >= 0 {
+			line, column := browserCatchLocation(src[:tok.start])
+			sites = append(sites, browserCatchSite{file, line, column, src[tok.start:tokens[end].end]})
+		}
+	}
+	return sites
+}
+
+func TestClientJS_NoSwallowedErrors(t *testing.T) {
+	t.Run("detector fires at the keyword", func(t *testing.T) {
+		for _, source := range []string{
+			"try { work(); } catch {}",
+			"try { work(); }\ncatch /* comment */ (err) /* another */ { /* ignored */ }",
+			"try { work(); }\ncatch\n{\nreturn /* nothing */;\n}",
+			"try { work(); } catch ({message}) { return /* fallback */ (null) }",
+			"try { work(); } catch { return undefined; }",
+			"promise\n. /* leading comment */ catch /* callback */ ( /* first */ () => null )",
+			"promise.catch(async err => (undefined),)",
+			"promise.catch?.((err => { /* ignored */ }))",
+			"promise.catch(err => { return; })",
+			"promise.catch(() => { return /* fallback */ null; })",
+			"promise.catch(() => { return undefined })",
+			"`text ${ promise.catch(() => {}) }`",
+		} {
+			const file = "js/sample.js"
+			keyword := strings.Index(source, "catch")
+			prefix := source[:keyword]
+			want := fmt.Sprintf("%s:%d:%d: catch drops the error", file, strings.Count(prefix, "\n")+1, keyword-strings.LastIndexByte(prefix, '\n'))
+			if got := browserCatchProblems(map[string]string{file: source}, nil); !slices.Equal(got, []string{want}) {
+				t.Errorf("%q: got %v, want %q", source, got, want)
+			}
+		}
+	})
+	t.Run("JavaScript line separators", func(t *testing.T) {
+		files := map[string]string{"js/sample.js": "try {} // comment\r\n// next comment\u2028catch\u00a0{ return; }"}
+		if got := browserCatchProblems(files, nil); !slices.Equal(got, []string{"js/sample.js:3:1: catch drops the error"}) {
+			t.Fatalf("wrong location or missed catch: %v", got)
+		}
+	})
+	t.Run("handled catches and literal text pass", func(t *testing.T) {
+		const source = "// try {} catch {}\n" +
+			"/* promise.catch(() => null) */\n" +
+			`const a = 'it\'s text: try {} catch {}'; const b = "promise.catch(() => {})";` + "\n" +
+			"const c = `try {} catch { /* text */ } ${`promise.catch(() => null)`}`;\n" +
+			"const d = /promise.catch[(][)]/;\n" +
+			"class Handler { run() {} catch() {} }\n" +
+			"try { work(); } catch (err) { note(err); return null; }\n" +
+			"promise.catch(err => note(err)); promise.catch(() => ({ disabled: true }));"
+		if got := browserCatchProblems(map[string]string{"js/sample.js": source}, nil); len(got) != 0 {
+			t.Fatalf("reported non-silent or non-code catch: %v", got)
+		}
+	})
+	t.Run("exceptions cover exactly one current site", func(t *testing.T) {
+		const file = "js/sample.js"
+		const one = "p.catch(() => null);"
+		files := map[string]string{file: one}
+		site := browserCatchSite{file, 1, 3, "catch(() => null)"}
+		valid := browserCatchException{site, "the caller handles this expected absence"}
+		blank := browserCatchException{site, " \t"}
+		for _, tc := range []struct {
+			name       string
+			files      map[string]string
+			exceptions []browserCatchException
+			want       []string
+		}{
+			{"current", files, []browserCatchException{valid}, nil},
+			{"blank", files, []browserCatchException{blank}, []string{file + ":1:3: catch drops the error", file + ":1:3: silent catch exception needs a reason"}},
+			{"stale", map[string]string{file: "p.catch(report);"}, []browserCatchException{valid}, []string{file + ":1:3: stale silent catch exception"}},
+			{"duplicate", files, []browserCatchException{valid, valid}, []string{file + ":1:3: catch drops the error", file + ":1:3: duplicate silent catch exception"}},
+			{"second site on the same line", map[string]string{file: one + " " + one}, []browserCatchException{valid}, []string{file + ":1:24: catch drops the error"}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := browserCatchProblems(tc.files, tc.exceptions); !slices.Equal(got, tc.want) {
+					t.Fatalf("got %v, want %v", got, tc.want)
+				}
+			})
+		}
+	})
+	t.Run("shipped files", func(t *testing.T) {
+		for _, problem := range browserCatchProblems(clientJS(t), browserCatchExceptions) {
+			t.Error(problem)
+		}
+	})
 }

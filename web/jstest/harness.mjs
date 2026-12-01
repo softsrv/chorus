@@ -77,6 +77,12 @@ class Element extends Node {
   reset() {}
 }
 
+// Simulates browsers refusing storage access, e.g. when storage is disabled.
+export function unavailableStorage(message) {
+  const refuse = () => { throw new DOMException(message, 'SecurityError'); };
+  return { getItem: refuse, setItem: refuse, removeItem: refuse };
+}
+
 export function installBrowser() {
   const store = () => {
     const m = new Map();

@@ -1,7 +1,7 @@
 // Chorus web test client. Plain DOM, no framework. All user-supplied text is
 // inserted with textContent (never innerHTML), so API data can't inject markup.
 
-import { api, clearTokens, refresh, session } from './api.js';
+import { api, clearTokens, logFallback, refresh, session } from './api.js';
 import { resetState, state, views } from './state.js';
 import { action, alertBox, appRoot, card, el, form, installApiLog, showError, toast } from './dom.js';
 import { clearMemberState, confirmClick, managementVisible, memberBar } from './household.js';
@@ -76,7 +76,7 @@ async function homeView() {
 
   state.households = (await api('GET', '/households')).items;
   let remembered = null;
-  try { remembered = localStorage.getItem(SELECTED_KEY); } catch { /* storage disabled */ }
+  try { remembered = localStorage.getItem(SELECTED_KEY); } catch { logFallback('local-storage-read-failed'); }
   const next = state.households.find((h) => h.id === remembered) || state.households[0] || null;
   if (next?.id !== state.selected?.id) clearMemberState();
   state.selected = next;
@@ -86,7 +86,7 @@ async function homeView() {
 function selectHousehold(h) {
   clearMemberState();
   state.selected = h;
-  try { localStorage.setItem(SELECTED_KEY, h ? h.id : ''); } catch { /* storage disabled */ }
+  try { localStorage.setItem(SELECTED_KEY, h ? h.id : ''); } catch { logFallback('local-storage-write-failed'); }
   renderHome();
 }
 

@@ -215,15 +215,17 @@ const redact = (v) => JSON.stringify(v, (k, val) => (k && SECRET_KEYS.test(k) &&
 // wires its Clear button. app.js calls it once per load.
 export function installApiLog() {
   const $log = document.getElementById('log');
-  setLogger(({ method, path, status, ms, request, response }) => {
+  setLogger(({ method, path, status, ms, request, response, diagnostic }) => {
     const ok = status >= 200 && status < 300;
-    const entry = el('li', { class: 'border-b border-base-300 pb-2' },
-      el('details', {},
-        el('summary', { class: 'cursor-pointer font-mono' },
-          el('span', { class: `badge badge-sm mr-1 ${ok ? 'badge-success' : 'badge-error'}`, text: status || 'ERR' }),
-          `${method} ${path} `, el('span', { class: 'opacity-50', text: `${ms}ms` })),
-        request !== undefined && el('pre', { class: 'bg-base-200 p-2 mt-1 overflow-x-auto', text: '→ ' + redact(request) }),
-        response !== null && response !== undefined && el('pre', { class: 'bg-base-200 p-2 mt-1 overflow-x-auto', text: '← ' + redact(response) })));
+    const entry = diagnostic
+      ? el('li', { class: 'border-b border-base-300 pb-2 font-mono', text: status === undefined ? diagnostic : `${diagnostic} (HTTP ${status})` })
+      : el('li', { class: 'border-b border-base-300 pb-2' },
+        el('details', {},
+          el('summary', { class: 'cursor-pointer font-mono' },
+            el('span', { class: `badge badge-sm mr-1 ${ok ? 'badge-success' : 'badge-error'}`, text: status || 'ERR' }),
+            `${method} ${path} `, el('span', { class: 'opacity-50', text: `${ms}ms` })),
+          request !== undefined && el('pre', { class: 'bg-base-200 p-2 mt-1 overflow-x-auto', text: '→ ' + redact(request) }),
+          response !== null && response !== undefined && el('pre', { class: 'bg-base-200 p-2 mt-1 overflow-x-auto', text: '← ' + redact(response) })));
     $log.prepend(entry);
     while ($log.children.length > 50) $log.lastChild.remove();
   });
