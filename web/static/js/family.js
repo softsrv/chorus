@@ -1,7 +1,7 @@
 import { api, ApiError } from './api.js';
 import { state } from './state.js';
 import { action, alertBox, card, el, fmtDay, form, showError } from './dom.js';
-import { adminRequest, checkPin, confirmClick, isAdminPinError, managementUnlocked, pinFailure, pinForm } from './household.js';
+import { adminPinRevoked, adminRequest, checkPin, confirmClick, isAdminPinError, managementUnlocked, pinFailure, pinForm } from './household.js';
 import { pointsHistoryTable, rewardHistoryTable } from './quests.js';
 
 // renders numbers the paints of each tab root. Every familyTab call and every
@@ -61,6 +61,8 @@ async function renderFamily(h, $root, run) {
     birthdays = Object.fromEntries(((await adminRequest('GET', `${base}/birthdays`)).items || [])
       .map((b) => [b.member_id, b]));
   } catch (err) {
+    // A refusal that revoked the PIN locks the tab even from a superseded run.
+    if (adminPinRevoked(err)) { state.adminPinState.set = true; rerender(); return; }
     if (!run.current()) return;
     if (isAdminPinError(err)) { state.adminPinState.set = true; rerender(); return; }
     console.error('birthdays', err);
@@ -75,6 +77,7 @@ async function renderFamily(h, $root, run) {
   try {
     vacations = (await adminRequest('GET', `/households/${h.id}/vacations`)).items || [];
   } catch (err) {
+    if (adminPinRevoked(err)) { state.adminPinState.set = true; rerender(); return; }
     if (!run.current()) return;
     if (isAdminPinError(err)) { state.adminPinState.set = true; rerender(); return; }
     console.error('vacations', err);
@@ -162,6 +165,12 @@ async function renderFamily(h, $root, run) {
       try {
         return render((await adminRequest('GET', path)).items);
       } catch (err) {
+        // A refusal that revoked the PIN locks the tab even once this view is gone.
+        if (adminPinRevoked(err)) {
+          state.familyView = null;
+          rerender();
+          return null;
+        }
         if (state.familyView !== view) return null;
         if (err instanceof ApiError && (err.code === 'wrong_pin' || err.code === 'admin_pin_required')) {
           state.familyView = null;
@@ -191,7 +200,7 @@ async function renderFamily(h, $root, run) {
   // A refused admin PIN on a schedule write locks the tab, as load() does.
   // Returns true when it handled the error.
   const lockOnPinError = (err) => {
-    if (!isAdminPinError(err)) return false;
+    if (!adminPinRevoked(err) && !isAdminPinError(err)) return false;
     state.familyView = null;
     rerender(); // adminRequest forgot the PIN: the tab locks again
     return true;
@@ -231,6 +240,7 @@ async function renderFamily(h, $root, run) {
           if (state.familyView !== view) return;
           await showMember(m);
         } catch (err) {
+          if (adminPinRevoked(err) && lockOnPinError(err)) return;
           if (state.familyView !== view) return;
           if (lockOnPinError(err)) return;
           if (!(err instanceof ApiError)) console.error('schedule quest', err);
@@ -278,6 +288,7 @@ async function renderFamily(h, $root, run) {
             try {
               await adminRequest('DELETE', `/households/${h.id}/quest-schedules/${s.id}`);
             } catch (err) {
+              if (adminPinRevoked(err) && lockOnPinError(err)) return;
               if (state.familyView !== view) return;
               if (lockOnPinError(err)) return;
               // Already gone (removed elsewhere): reopen to show the list as it is.
@@ -331,6 +342,7 @@ async function renderFamily(h, $root, run) {
           if (state.familyView !== view) return;
           await showMember(updated);
         } catch (err) {
+          if (adminPinRevoked(err)) { state.familyView = null; rerender(); return; }
           if (state.familyView !== view) return;
           if (err instanceof ApiError && (err.code === 'wrong_pin' || err.code === 'admin_pin_required')) {
             rerender(); // adminRequest forgot the PIN: the tab locks again
@@ -432,9 +444,10 @@ function vacationsCard(h, members, vacations, loadError, rerender) {
   const path = `/households/${h.id}/vacations`;
   const names = (ids) => (ids || []).map((id) => members.find((m) => m.id === id)?.name).filter(Boolean).join(', ');
   // pinRefused re-renders the tab when the admin PIN was refused (adminRequest
-  // forgot it). Returns true when it handled the error.
+  // forgot it); a refusal for a PIN already replaced locks nothing. Returns
+  // true when it handled the error.
   const pinRefused = (err) => {
-    if (!isAdminPinError(err)) return false;
+    if (!adminPinRevoked(err)) return false;
     rerender();
     return true;
   };

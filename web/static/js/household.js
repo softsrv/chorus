@@ -25,20 +25,36 @@ function adminHeaders() {
   return state.adminPin ? { headers: { 'X-Admin-PIN': state.adminPin } } : {};
 }
 
+// revokedPinErrors holds the refusals that invalidated the credential the tab
+// was using when they came back (see adminPinRevoked).
+const revokedPinErrors = new WeakSet();
+
 // adminRequest sends an admin-gated request. A 403 wrong_pin or
 // admin_pin_required forgets the held admin PIN (it was changed or removed
-// elsewhere) so management locks again; tokens are untouched.
+// elsewhere) so management locks again; tokens are untouched. The PIN is
+// forgotten only when it is still the one this request was sent with: a
+// refusal that comes back after the admin unlocked with a newer PIN belongs to
+// the old credential and must not revoke the new one.
 export async function adminRequest(method, path, body) {
+  const sentWith = state.adminPin;
   try {
     return await api(method, path, body, adminHeaders());
   } catch (err) {
     if (err instanceof ApiError && (err.code === 'wrong_pin' || err.code === 'admin_pin_required')) {
-      state.adminPin = null;
       if (err.code === 'admin_pin_required') state.adminPinState.set = true;
+      if (state.adminPin === sentWith) {
+        state.adminPin = null;
+        revokedPinErrors.add(err);
+      }
     }
     throw err;
   }
 }
+
+// adminPinRevoked: err is an admin PIN refusal that invalidated the PIN the
+// tab holds. A caller locks the tab on it whatever render it belongs to; a
+// refusal for a PIN already replaced is not revoked and locks nothing.
+export const adminPinRevoked = (err) => revokedPinErrors.has(err);
 
 // memberActionFailed handles an error from a member action. A 403 wrong_pin
 // clears the active member back to the administrator's view and says so; the
