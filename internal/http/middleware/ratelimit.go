@@ -18,6 +18,8 @@ type entry struct {
 	expiresAt time.Time
 }
 
+const rateLimitSlotAttempts = 4
+
 // RateLimiter is an in-memory rate limiter using sync.Map with TTL-based expiry.
 // Not shared across processes; suitable for single-instance deployments.
 type RateLimiter struct {
@@ -25,6 +27,8 @@ type RateLimiter struct {
 	limit   int64
 	window  time.Duration
 	keyFunc func(*http.Request) string
+
+	beforeSlotCAS func() // Test hook, set before serving requests; nil in production.
 }
 
 // NewRateLimiter creates a RateLimiter with the given limit, window, and key extractor.
@@ -70,14 +74,13 @@ func (rl *RateLimiter) FailuresOnly(next http.Handler) http.Handler {
 	})
 }
 
-// take charges one request against the caller's budget. It reports false,
-// having already refused the request, when the budget is spent or the
-// slot is invalid; otherwise it
-// returns the entry it charged so the caller can refund it.
+// take charges one request against the caller's budget and returns the entry
+// so the caller can refund it. It writes a refusal and returns false when the
+// quota is spent, the slot is invalid, or the replacement budget is exhausted.
 func (rl *RateLimiter) take(w http.ResponseWriter, r *http.Request) (*entry, bool) {
 	key := rl.keyFunc(r)
 
-	for {
+	for range rateLimitSlotAttempts {
 		now := time.Now()
 		val, loaded := rl.store.Load(key)
 		if !loaded {
@@ -98,6 +101,9 @@ func (rl *RateLimiter) take(w http.ResponseWriter, r *http.Request) (*entry, boo
 		}
 		if now.After(e.expiresAt) {
 			newEntry := &entry{expiresAt: now.Add(rl.window)}
+			if rl.beforeSlotCAS != nil {
+				rl.beforeSlotCAS()
+			}
 			if !rl.store.CompareAndSwap(key, e, newEntry) {
 				continue
 			}
@@ -112,12 +118,23 @@ func (rl *RateLimiter) take(w http.ResponseWriter, r *http.Request) (*entry, boo
 				"path", r.URL.Path,
 				"request_id", GetRequestID(r.Context()),
 			)
-			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-			respond.Error(w, http.StatusTooManyRequests, "rate_limited", "Too many requests. Try again later.")
+			refuseRateLimited(w, retryAfter)
 			return nil, false
 		}
 		return e, true
 	}
+
+	slog.WarnContext(r.Context(), "rate limiter: slot replacement budget exhausted",
+		"attempts", rateLimitSlotAttempts,
+		"request_id", GetRequestID(r.Context()),
+	)
+	refuseRateLimited(w, 1)
+	return nil, false
+}
+
+func refuseRateLimited(w http.ResponseWriter, retryAfter int) {
+	w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+	respond.Error(w, http.StatusTooManyRequests, "rate_limited", "Too many requests. Try again later.")
 }
 
 // sweep periodically removes expired entries to prevent unbounded memory growth.
