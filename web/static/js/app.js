@@ -22,7 +22,7 @@ const $nav = document.getElementById('nav-actions');
 // routes.
 function boot() {
   resetState();
-  Object.assign(views, { goHome, homeView, renderNav, renderHome });
+  Object.assign(views, { goHome, homeView, renderNav, renderHome, lockFamily });
   installApiLog();
   return route();
 }
@@ -124,7 +124,22 @@ function newHouseholdForm() {
   });
 }
 
+// visibleFamily is the Family tab the page shows now: its household and root,
+// or null while another view is up. renderHome and householdPanel keep it, so
+// lockFamily draws on what is visible, never on the root an old request held.
+let visibleFamily = null;
+
+// lockFamily returns the visible Family tab to its unlock form (household.js
+// calls it when an admin PIN refusal locks management). With another tab or
+// household showing there is nothing to redraw: the PIN state is already
+// cleared, so the next Family render shows the unlock form.
+function lockFamily() {
+  if (!visibleFamily || visibleFamily.h.id !== state.selected?.id) return;
+  familyTab(visibleFamily.h, visibleFamily.$root).catch((err) => showError(visibleFamily.$root, err));
+}
+
 function renderHome() {
+  visibleFamily = null;
   if (state.households.length === 0 || !state.selected) {
     // No household (normally one is created at first sign-in): the create form
     // is the main view.
@@ -183,6 +198,7 @@ function householdPanel(h) {
     })));
 
   const loaders = { quests: questsTab, rewards: rewardsTab, family: familyTab, events: eventsTab };
+  if (state.tab === 'family') visibleFamily = { h, $root: $content };
   (loaders[state.tab] || questsTab)(h, $content).catch((err) => showError($content, err));
   return el('div', { class: 'space-y-4 min-w-0' }, header, memberBar(h), tabBar, $content);
 }

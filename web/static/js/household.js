@@ -8,10 +8,11 @@ import { action, el, form, toast } from './dom.js';
 // clearMemberState returns to the administrator's view with nothing unlocked.
 export function clearMemberState() {
   state.activeMember = null;
-  state.adminPin = null;
+  clearAdminPin();
   state.adminPinState = { householdId: null, set: false };
   state.memberHistory = null;
   state.familyView = null;
+  state.adminUnlock = null;
 }
 
 // activeMemberAction is the one accessor member actions (accept, abandon, mark
@@ -25,36 +26,69 @@ function adminHeaders() {
   return state.adminPin ? { headers: { 'X-Admin-PIN': state.adminPin } } : {};
 }
 
-// revokedPinErrors holds the refusals that invalidated the credential the tab
-// was using when they came back (see adminPinRevoked).
-const revokedPinErrors = new WeakSet();
+// An admin unlock has an identity: the household it opened and a generation
+// (state.adminGeneration) that grows on every successful unlock and on every
+// clear of the held PIN. unlockAdmin and clearAdminPin are the only writers of
+// state.adminPin. A PIN change or removal in this household is an unlock too
+// (a null pin is the household open with no PIN): a refusal sent before it is
+// stale.
+export function unlockAdmin(householdId, pin) {
+  state.adminPin = pin;
+  state.adminGeneration += 1;
+  state.adminUnlock = { householdId, generation: state.adminGeneration };
+}
 
-// adminRequest sends an admin-gated request. A 403 wrong_pin or
-// admin_pin_required forgets the held admin PIN (it was changed or removed
-// elsewhere) so management locks again; tokens are untouched. The PIN is
-// forgotten only when it is still the one this request was sent with: a
-// refusal that comes back after the admin unlocked with a newer PIN belongs to
-// the old credential and must not revoke the new one.
+export function clearAdminPin() {
+  state.adminPin = null;
+  state.adminGeneration += 1;
+}
+
+// lockingRefusals holds the admin PIN refusals that locked management (see
+// applyRefusal).
+const lockingRefusals = new WeakSet();
+
+// adminPinLocked: err is an admin PIN refusal (wrong_pin or admin_pin_required)
+// that adminRequest turned into a lock: the PIN is forgotten and the visible
+// Family tab shows its unlock form. A caller stops on it and paints nothing of
+// its own. A refusal that was ignored (stale, or for another household) is not
+// locked: the caller reports it as any other failure of its request.
+export const adminPinLocked = (err) => lockingRefusals.has(err);
+
+// applyRefusal is the one place an admin PIN refusal acts on the PIN state. sent
+// is the identity the request went out with. A refusal for another household
+// than the one selected now touches nothing. A refusal is stale, and ignored,
+// only when a newer successful unlock of the same household happened after the
+// request was sent; otherwise its unlock is gone (the same generation, or one
+// some other control cleared) and it locks: the held PIN is forgotten, the
+// household is known to have a PIN, and the Family view visible now returns to
+// its unlock form. Returns true when it locked.
+function applyRefusal(sent) {
+  if (sent.householdId !== state.selected?.id) return false;
+  const unlock = state.adminUnlock;
+  if (unlock && unlock.householdId === sent.householdId && unlock.generation > sent.generation) return false;
+  clearAdminPin();
+  if (state.adminPinState.householdId === sent.householdId) state.adminPinState.set = true;
+  views.lockFamily?.();
+  return true;
+}
+
+// adminRequest sends an admin-gated request, capturing the unlock identity it
+// is sent under. A 403 wrong_pin or admin_pin_required goes through
+// applyRefusal; tokens are untouched.
 export async function adminRequest(method, path, body) {
-  const sentWith = state.adminPin;
+  const sent = {
+    householdId: path.match(/^\/households\/([^/]+)/)?.[1] ?? state.selected?.id ?? null,
+    generation: state.adminGeneration,
+  };
   try {
     return await api(method, path, body, adminHeaders());
   } catch (err) {
     if (err instanceof ApiError && (err.code === 'wrong_pin' || err.code === 'admin_pin_required')) {
-      if (err.code === 'admin_pin_required') state.adminPinState.set = true;
-      if (state.adminPin === sentWith) {
-        state.adminPin = null;
-        revokedPinErrors.add(err);
-      }
+      if (applyRefusal(sent)) lockingRefusals.add(err);
     }
     throw err;
   }
 }
-
-// adminPinRevoked: err is an admin PIN refusal that invalidated the PIN the
-// tab holds. A caller locks the tab on it whatever render it belongs to; a
-// refusal for a PIN already replaced is not revoked and locks nothing.
-export const adminPinRevoked = (err) => revokedPinErrors.has(err);
 
 // memberActionFailed handles an error from a member action. A 403 wrong_pin
 // clears the active member back to the administrator's view and says so; the
@@ -130,7 +164,7 @@ export function memberBar(h) {
 
   const become = (m, pin) => {
     state.activeMember = { id: m.id, name: m.name, pin };
-    state.adminPin = null; // management locks again while a member is active
+    clearAdminPin(); // management locks again while a member is active
     views.renderHome();
   };
 
@@ -170,7 +204,7 @@ export function memberBar(h) {
         submit: 'Unlock',
         onPin: async (pin) => {
           await api('POST', `/households/${h.id}/admin-pin/verify`, { pin });
-          state.adminPin = pin;
+          unlockAdmin(h.id, pin);
           state.activeMember = null;
           views.renderHome();
         },

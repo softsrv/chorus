@@ -1,7 +1,7 @@
 import { api, ApiError } from './api.js';
 import { state } from './state.js';
 import { action, alertBox, card, el, form, showError } from './dom.js';
-import { activeMemberAction, adminRequest, confirmClick, managementUnlocked, managementVisible, memberActionFailed, pinForm } from './household.js';
+import { activeMemberAction, adminRequest, confirmClick, managementUnlocked, managementVisible, memberActionFailed, pinForm, unlockAdmin } from './household.js';
 
 // rewardCost turns the cost input into the request value without judging it: a
 // numeric string is sent as a number, anything else (blank, "abc") as typed, so
@@ -153,7 +153,7 @@ export async function rewardsTab(h, $root, notice = null) {
     submit: 'Unlock',
     onPin: async (pin) => {
       await api('POST', `/households/${h.id}/admin-pin/verify`, { pin });
-      state.adminPin = pin;
+      unlockAdmin(h.id, pin);
       rerender();
     },
   });

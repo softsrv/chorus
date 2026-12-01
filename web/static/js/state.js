@@ -14,6 +14,10 @@ const initialState = () => ({
   tab: 'quests',
   activeMember: null, // { id, name, pin } after a successful verify
   adminPin: null, // the admin PIN once entered, sent as X-Admin-PIN
+  // adminGeneration grows on every admin unlock and every clear of the PIN;
+  // adminUnlock is the latest unlock: { householdId, generation } (household.js).
+  adminGeneration: 0,
+  adminUnlock: null,
   adminPinState: { householdId: null, set: false }, // GET .../admin-pin
   // memberHistory is the active member's points and reward history, read once
   // per member selection (and again after an admin adjusts that member's

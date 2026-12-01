@@ -1,7 +1,7 @@
 import { api, ApiError } from './api.js';
 import { state } from './state.js';
 import { action, alertBox, card, el, fmtDate, fmtDay, form, showError } from './dom.js';
-import { activeMemberAction, adminRequest, confirmClick, isAdminPinError, managementUnlocked, managementVisible, memberActionFailed, pinForm } from './household.js';
+import { activeMemberAction, adminRequest, confirmClick, isAdminPinError, managementUnlocked, managementVisible, memberActionFailed, pinForm, unlockAdmin } from './household.js';
 
 // Quest list partitions come only from the server's fields: available says the
 // quest is in the pool, claimed_by says who holds it. A marked-done chore has
@@ -416,7 +416,7 @@ async function approvalsCard(h, members, rerender) {
     submit: 'Unlock',
     onPin: async (pin) => {
       await api('POST', `/households/${h.id}/admin-pin/verify`, { pin });
-      state.adminPin = pin;
+      unlockAdmin(h.id, pin);
       rerender();
     },
   });

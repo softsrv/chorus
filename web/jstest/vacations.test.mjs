@@ -22,6 +22,7 @@ const err = (status, code, message = code) => [status, { error: { code, message 
 let env;
 let srv;
 let calls;
+let routes;
 
 beforeEach(() => {
   env = installBrowser();
@@ -32,7 +33,7 @@ beforeEach(() => {
     // The next answer to a vacations or birthdays read, as the server gives it.
     refuse: { vacations: false, birthdays: false },
   };
-  const routes = {
+  routes = {
     'POST /auth/refresh': () => [200, {
       access_token: 'at', refresh_token: 'rt',
       user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
@@ -53,6 +54,8 @@ beforeEach(() => {
       srv.vacations = [...srv.vacations, v];
       return [201, v];
     },
+    [`GET ${HP}/events`]: () => [200, { status: 'not_configured', items: [], members: [] }],
+    [`PUT ${HP}/family-members/m-maya/birthday`]: (q) => [200, { member_id: 'm-maya', birthday: q.body.birthday, age: 5 }],
     [`DELETE ${HP}/vacations/v1`]: () => { srv.vacations = srv.vacations.filter((v) => v.id !== 'v1'); return [204, null]; },
   };
   calls = installFetch(routes);
@@ -155,3 +158,134 @@ test('vacations 2.4: a refusal for a PIN already replaced by a re-unlock leaves 
   const post = calls.filter((c) => c.method === 'POST' && c.path === `${HP}/vacations`).pop();
   assert.equal(post.headers['X-Admin-PIN'], '1234');
 });
+
+// holdRequest stalls the next request of method and path until release(reply):
+// it then answers with reply (a refusal), or as the server would when reply is
+// omitted. start() runs a UI action without waiting for it, as it hangs on the
+// held request until released.
+const refusal = (code) => ({ ok: false, status: 403, json: async () => err(403, code, 'Refused.')[1] });
+const holdRequest = (method, path) => {
+  const real = globalThis.fetch;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let held = false;
+  let reply = null;
+  globalThis.fetch = async (url, init) => {
+    if (!held && init.method === method && url.replace(/^\/api\/v1/, '').split('?')[0] === path) {
+      held = true;
+      await gate;
+      if (reply) return reply;
+    }
+    return real(url, init);
+  };
+  return {
+    isHeld: () => held,
+    release: async (r) => { reply = r ?? null; release(); await settle(); },
+  };
+};
+const openCalendar = async () => {
+  await click(walk(env.$app).find((n) => n.tagName === 'A' && n.textContent === 'Calendar'));
+  assert.match(text(), /No family calendar is connected/);
+};
+const maya = () => ({
+  $date: walk(env.$app).find((n) => n.tagName === 'INPUT' && n.name === 'birthday'),
+  $save: buttons(env.$app, 'Save birthday')[0],
+});
+
+test('vacations 2.4: a refusal answering after Calendar and Family were revisited locks the visible tab', async () => {
+  await openUnlockedFamily();
+  const hold = holdRequest('GET', `${HP}/vacations`);
+  await addVacation(); // the post-Add refresh is in flight, its read held
+  assert.equal(hold.isHeld(), true);
+  await openCalendar();
+  await openFamily(); // a fresh Family root for the same household, painted
+  assert.equal(hasVacationsCard(), true);
+  await hold.release(refusal('wrong_pin'));
+  locked();
+  assert.equal(hasVacationsCard(), false);
+});
+
+for (const order of ['birthday first', 'vacation first']) {
+  test(`vacations 2.4: a held Add vacation refused with wrong_pin and a refused Save birthday both lock the tab (${order})`, async () => {
+    await openUnlockedFamily();
+    const post = holdRequest('POST', `${HP}/vacations`);
+    const put = holdRequest('PUT', `${HP}/family-members/m-maya/birthday`);
+    const { $date, $save } = maya();
+    $date.value = '2000-01-01';
+    input('start_date').value = '2026-12-20';
+    input('end_date').value = '2026-12-27';
+    memberBox('Leo').checked = true;
+    const pending = [submit(form()), click($save)];
+    await settle();
+    assert.equal(post.isHeld() && put.isHeld(), true);
+    const steps = [() => put.release(refusal('wrong_pin')), () => post.release(refusal('wrong_pin'))];
+    for (const step of order === 'birthday first' ? steps : steps.reverse()) {
+      await step();
+    }
+    await Promise.all(pending);
+    locked();
+    assert.equal(hasVacationsCard(), false);
+  });
+}
+
+test('vacations 2.4: a stale Add vacation refusal after a fresh unlock leaves the unlocked card alone', async () => {
+  await openUnlockedFamily();
+  const post = holdRequest('POST', `${HP}/vacations`);
+  const put = holdRequest('PUT', `${HP}/family-members/m-maya/birthday`);
+  const { $date, $save } = maya();
+  $date.value = '2000-01-01';
+  input('start_date').value = '2026-12-20';
+  input('end_date').value = '2026-12-27';
+  memberBox('Leo').checked = true;
+  const pending = [submit(form()), click($save)];
+  await settle();
+  await put.release(refusal('wrong_pin')); // another control locks the tab
+  locked();
+  await unlock('9999'); // a newer successful unlock
+  assert.equal(hasVacationsCard(), true);
+  await post.release(refusal('wrong_pin')); // the older request's refusal arrives
+  await Promise.all(pending);
+  assert.equal(hasVacationsCard(), true, 'the card stays unlocked');
+  assert.doesNotMatch(text(), /Enter the admin PIN to manage the family\./);
+  await addVacation();
+  const sent = calls.filter((c) => c.method === 'POST' && c.path === `${HP}/vacations`).pop();
+  assert.equal(sent.headers['X-Admin-PIN'], '9999', 'the new unlock is still held');
+});
+
+for (const code of ['wrong_pin', 'admin_pin_required']) {
+  for (const bHasPin of [true, false]) {
+    test(`vacations 2.4: ${code} for household A leaves household B's unlock and PIN state alone (B ${bHasPin ? 'has' : 'has no'} PIN, same digits)`, async () => {
+      const HB = 'h2';
+      const BP = `/households/${HB}`;
+      const real = routes['GET /households'];
+      routes['GET /households'] = () => [200, { items: [...real()[1].items, { id: HB, name: 'Work', timezone: 'UTC', role: 'admin' }] }];
+      routes[`GET ${BP}/admin-pin`] = () => [200, { set: bHasPin }];
+      routes[`POST ${BP}/admin-pin/verify`] = (q) => (q.body.pin === '9999' ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.'));
+      routes[`GET ${BP}/family-members`] = () => [200, { items: [{ id: 'm-bo', household_id: HB, name: 'Bo', has_pin: false, points: 0 }] }];
+      routes[`GET ${BP}/family-members/birthdays`] = () => [200, { items: [] }];
+      routes[`GET ${BP}/vacations`] = () => [200, { items: [] }];
+      routes[`POST ${BP}/vacations`] = (q) => [201, vacation('vb', q.body.start_date, q.body.end_date, q.body.member_ids)];
+      await openUnlockedFamily();
+      const hold = holdRequest('GET', `${HP}/vacations`);
+      await addVacation(); // household A's refresh, sent with its PIN, is held
+      assert.equal(hold.isHeld(), true);
+      await click(walk(env.$app).find((n) => n.tagName === 'A' && n.textContent.startsWith('Work')));
+      if (bHasPin) {
+        locked();
+        await unlock('9999'); // the same digits
+      }
+      assert.equal(hasVacationsCard(), true);
+      await hold.release(refusal(code));
+      assert.equal(hasVacationsCard(), true, "B's card stays");
+      assert.doesNotMatch(text(), /Enter the admin PIN to manage the family\./);
+      assert.match(text(), bHasPin ? /Admin PIN set/ : /No admin PIN/, "B's PIN-configured state is untouched");
+      // B's next admin write still carries its unlock.
+      input('start_date').value = '2026-12-20';
+      input('end_date').value = '2026-12-21';
+      memberBox('Bo').checked = true;
+      await submit(form());
+      const sent = calls.filter((c) => c.method === 'POST' && c.path === `${BP}/vacations`).pop();
+      assert.equal(sent.headers['X-Admin-PIN'], bHasPin ? '9999' : undefined);
+    });
+  }
+}
