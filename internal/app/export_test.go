@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 
+	"github.com/google/uuid"
 	"github.com/softsrv/chorus/internal/db"
 )
 
@@ -16,4 +17,11 @@ var DefaultHouseholdName = defaultHouseholdName
 // the real method.
 func (g *GoogleCalendar) MarkBroken(ctx context.Context, conn db.GoogleCalendarConnection, cause FailureCause, actor FailureActor) (bool, error) {
 	return g.markBroken(ctx, conn, cause, actor)
+}
+
+// RecordRefusal exposes the unexported refusal recording and its scope for
+// package app_test. scope is "calendar_list", "calendar" or "entry".
+func (g *GoogleCalendar) RecordRefusal(ctx context.Context, userID uuid.UUID, scope string, status int) error {
+	sc := map[string]refusalScope{"calendar_list": scopeCalendarList, "calendar": scopeCalendar, "entry": scopeEntry}[scope]
+	return g.recordRefusal(ctx, userID, sc, &googleAPIError{status: status})
 }

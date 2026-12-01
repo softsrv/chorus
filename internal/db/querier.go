@@ -95,8 +95,8 @@ type Querier interface {
 	// today (quest_claim_expires_at), after which the expiry sweep returns the
 	// quest to the pool.
 	ClaimQuest(ctx context.Context, arg ClaimQuestParams) (HouseholdQuest, error)
-	// Clears a stale record on a connection that is not broken. A broken
-	// connection keeps its record until a reconnect.
+	// Clears a stale setter-scoped record on a connection that is not broken. A
+	// broken connection and a connecting member's record stay until a reconnect.
 	ClearGoogleCalendarRefusal(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountHouseholdQuestsByIDs(ctx context.Context, arg CountHouseholdQuestsByIDsParams) (int64, error)
 	CountRecentPasswordResetsByEmail(ctx context.Context, email string) (int64, error)

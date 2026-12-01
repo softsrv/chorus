@@ -15,11 +15,11 @@ import (
 const clearGoogleCalendarRefusal = `-- name: ClearGoogleCalendarRefusal :execrows
 UPDATE google_calendar_connections
 SET failure_cause = NULL, failure_actor = NULL, updated_at = NOW()
-WHERE user_id = $1 AND broken = false AND failure_cause IS NOT NULL
+WHERE user_id = $1 AND broken = false AND failure_actor = 'family_calendar_setter'
 `
 
-// Clears a stale record on a connection that is not broken. A broken
-// connection keeps its record until a reconnect.
+// Clears a stale setter-scoped record on a connection that is not broken. A
+// broken connection and a connecting member's record stay until a reconnect.
 func (q *Queries) ClearGoogleCalendarRefusal(ctx context.Context, userID uuid.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, clearGoogleCalendarRefusal, userID)
 	if err != nil {

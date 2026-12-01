@@ -56,6 +56,11 @@ type fakeFamilyGoogle struct {
 	patchBody    string            // ... with this body
 	listStatus   int               // non-zero: events.list answers this status
 	listBody     string            // ... with this body
+	// Status knobs for the member's calendar list (/users/me/calendarList),
+	// one calendar on it (calendarList/{id}, the access-role lookup) and a
+	// single event's GET. Non-zero: that call answers the status and body.
+	calListStatus, calGetStatus, eventGetStatus int
+	calListBody, calGetBody, eventGetBody       string
 
 	// staleTokens are access tokens every Calendar endpoint answers 401 on.
 	staleTokens map[string]bool
@@ -100,6 +105,11 @@ func (f *fakeFamilyGoogle) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/calendar/v3/users/me/calendarList/"):
 		calID := strings.TrimPrefix(r.URL.Path, "/calendar/v3/users/me/calendarList/")
+		if f.calGetStatus != 0 {
+			w.WriteHeader(f.calGetStatus)
+			_, _ = io.WriteString(w, f.calGetBody)
+			return
+		}
 		if !f.owns(auth, calID) {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -114,6 +124,11 @@ func (f *fakeFamilyGoogle) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Method {
 		case http.MethodGet:
+			if f.eventGetStatus != 0 {
+				w.WriteHeader(f.eventGetStatus)
+				_, _ = io.WriteString(w, f.eventGetBody)
+				return
+			}
 		case http.MethodPatch:
 			if f.patchStatus != 0 {
 				w.WriteHeader(f.patchStatus)
@@ -167,6 +182,11 @@ func (f *fakeFamilyGoogle) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/revoke":
 		w.WriteHeader(http.StatusOK)
 	case r.Method == http.MethodGet && r.URL.Path == "/calendar/v3/users/me/calendarList":
+		if f.calListStatus != 0 {
+			w.WriteHeader(f.calListStatus)
+			_, _ = io.WriteString(w, f.calListBody)
+			return
+		}
 		cals, ok := f.calendars[auth]
 		if !ok {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -839,43 +859,129 @@ func TestFamilyCalendar_ClearedWithSetter(t *testing.T) {
 	}
 }
 
-// A rate-limit 403, a 429 or a 5xx on the events listing is temporary: 503
-// with Retry-After, not broken, and the connection is not marked broken. A
-// plain 403 (Google refused the calendar) still reports broken.
-func TestFamilyCalendar_ListingRateLimitNotBroken(t *testing.T) {
+// Google error bodies shared by the refusal tables. INTERNAL-SENTINEL is the
+// text that must never reach a client.
+const (
+	rateLimit403    = `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"usageLimits","reason":"rateLimitExceeded"}]}}`
+	userRateLimit   = `{"error":{"code":403,"errors":[{"domain":"usageLimits","reason":"userRateLimitExceeded"}]}}`
+	dailyLimit403   = `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"usageLimits","reason":"dailyLimitExceeded"}]}}`
+	quotaExceeded   = `{"error":{"code":403,"errors":[{"domain":"usageLimits","reason":"quotaExceeded"}]}}`
+	forbiddenReason = `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"global","reason":"forbidden"}]}}`
+	insufficient403 = `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"global","reason":"insufficientPermissions"}]}}`
+)
+
+// failureCodes are every cause and actor code the connection can store. None
+// may appear in a response: they are stored, not shown.
+var failureCodes = []string{
+	"invalid_grant", "refresh_token_unreadable", "token_unauthorized", "calendar_list_refused",
+	"calendar_forbidden", "calendar_not_found", "connecting_member", "family_calendar_setter",
+	"failure_cause", "failure_actor", "INTERNAL-SENTINEL", "google calendar api",
+}
+
+// requireNoCodeLeak asserts body carries no stored code and none of Google's text.
+func requireNoCodeLeak(t *testing.T, what, body string) {
+	t.Helper()
+	for _, c := range failureCodes {
+		if strings.Contains(body, c) {
+			t.Errorf("%s response leaks %q: %s", what, c, body)
+		}
+	}
+}
+
+// requireFailure asserts what the connection stores: cause and actor "" mean
+// null.
+func requireFailure(t *testing.T, s *calendarServer, userID uuid.UUID, broken bool, cause, actor string) {
+	t.Helper()
+	c := s.connection(userID)
+	if c.Broken != broken || c.FailureCause.String != cause || c.FailureCause.Valid != (cause != "") ||
+		c.FailureActor.String != actor || c.FailureActor.Valid != (actor != "") {
+		t.Errorf("connection = broken %v cause %+v actor %+v, want broken %v cause %q actor %q",
+			c.Broken, c.FailureCause, c.FailureActor, broken, cause, actor)
+	}
+}
+
+// expireToken makes userID's stored access token expired, so the next call
+// refreshes first and its token is fresh.
+func (s *calendarServer) expireToken(userID uuid.UUID) {
+	s.t.Helper()
+	if _, err := s.pool.Exec(context.Background(),
+		"UPDATE google_calendar_connections SET token_expiry = $1 WHERE user_id = $2", time.Now().Add(-time.Hour), userID); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// listingFixture is a fresh server, fake and connection: setter, the
+// household's one login (a unique index allows no second), has Y as the
+// family calendar with one entry on it. outsider has a connection of their
+// own and no part in the household: a refusal of the setter's calendar must
+// never be written to their row.
+func listingFixture(t *testing.T) (*calendarServer, *fakeFamilyGoogle, familyMember, familyMember, string) {
+	t.Helper()
 	fake := newFakeFamilyGoogle(t)
 	s := newFamilyTestServer(t, fake)
-	a := s.member(fake, "famratea", calY)
-	hp := s.household(a)
-	if code, _ := s.setFamily(hp, a.AccessToken, calY.ID); code != http.StatusOK {
+	setter := s.member(fake, "reclistset", calY)
+	outsider := s.member(fake, "reclistout", calX)
+	hp := s.household(setter)
+	fake.set(func(f *fakeFamilyGoogle) {
+		f.events[calY.ID] = []map[string]any{{"id": "e1", "summary": "Soccer",
+			"start": map[string]any{"dateTime": "2026-11-05T18:00:00Z"}, "end": map[string]any{"dateTime": "2026-11-05T19:00:00Z"}}}
+	})
+	if code, _ := s.setFamily(hp, setter.AccessToken, calY.ID); code != http.StatusOK {
 		t.Fatalf("set Y: %d", code)
 	}
+	return s, fake, setter, outsider, hp
+}
+
+// A rate-limit 403, a 429, a 5xx or a network error on the events listing is
+// temporary: 503 with Retry-After, nothing recorded and the connection not
+// broken. A 401 on a token Google just issued (or the retry's) is a refusal
+// of the token: broken, token_unauthorized, connecting_member. A 404 or plain
+// 403 is about the family calendar: recorded on the setter's connection
+// (row.SetBy, never another login's), which stays usable. In every case the
+// client sees what it saw before recording existed, and no code or Google
+// text. Each case has its own server, member and connection.
+func TestFamilyCalendar_ListingRateLimitNotBroken(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		status       int
 		body         string
+		fresh        bool // the setter's token is expired, so the call refreshes first
+		network      bool // Google is unreachable
 		want         int
 		code, family string
+		broken       bool
+		cause, actor string
+		eventCalls   int // events requests the first listing makes (0: not checked)
 	}{
-		{"403 rateLimitExceeded", http.StatusForbidden, `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"usageLimits","reason":"rateLimitExceeded"}]}}`, http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"403 userRateLimitExceeded", http.StatusForbidden, `{"error":{"code":403,"errors":[{"domain":"usageLimits","reason":"userRateLimitExceeded"}]}}`, http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"403 dailyLimitExceeded", http.StatusForbidden, `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"usageLimits","reason":"dailyLimitExceeded"}]}}`, http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"403 quotaExceeded", http.StatusForbidden, `{"error":{"code":403,"errors":[{"domain":"usageLimits","reason":"quotaExceeded"}]}}`, http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"403 insufficientPermissions", http.StatusForbidden, `{"error":{"code":403,"errors":[{"domain":"global","reason":"insufficientPermissions"}]}}`, http.StatusOK, "", "broken"},
-		{"429", http.StatusTooManyRequests, "INTERNAL-SENTINEL", http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"503", http.StatusServiceUnavailable, "INTERNAL-SENTINEL", http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"403 forbidden", http.StatusForbidden, `{"error":{"code":403,"errors":[{"domain":"global","reason":"forbidden"}]}}`, http.StatusOK, "", "broken"},
+		{name: "403 rateLimitExceeded", status: 403, body: rateLimit403, want: 503, code: "google_unavailable"},
+		{name: "403 userRateLimitExceeded", status: 403, body: userRateLimit, want: 503, code: "google_unavailable"},
+		{name: "403 dailyLimitExceeded", status: 403, body: dailyLimit403, want: 503, code: "google_unavailable"},
+		{name: "403 quotaExceeded", status: 403, body: quotaExceeded, want: 503, code: "google_unavailable"},
+		{name: "429", status: 429, body: "INTERNAL-SENTINEL", want: 503, code: "google_unavailable"},
+		{name: "503", status: 503, body: "INTERNAL-SENTINEL", want: 503, code: "google_unavailable"},
+		{name: "network error", network: true, want: 503, code: "google_unavailable"},
+		{name: "403 insufficientPermissions", status: 403, body: insufficient403, want: 200, family: "broken", cause: "calendar_forbidden", actor: "family_calendar_setter"},
+		{name: "403 forbidden", status: 403, body: forbiddenReason, want: 200, family: "broken", cause: "calendar_forbidden", actor: "family_calendar_setter"},
+		{name: "404", status: 404, body: "INTERNAL-SENTINEL", want: 200, family: "broken", cause: "calendar_not_found", actor: "family_calendar_setter"},
+		{name: "401 on the retry's token", status: 401, body: "INTERNAL-SENTINEL", want: 200, family: "broken", broken: true, cause: "token_unauthorized", actor: "connecting_member", eventCalls: 2},
+		{name: "401 on a fresh token", status: 401, body: "INTERNAL-SENTINEL", fresh: true, want: 200, family: "broken", broken: true, cause: "token_unauthorized", actor: "connecting_member", eventCalls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			s, fake, setter, outsider, hp := listingFixture(t)
+			if tc.fresh {
+				s.expireToken(setter.User.ID)
+				fake.set(func(f *fakeFamilyGoogle) { f.staleRefreshed = true })
+			}
 			fake.set(func(f *fakeFamilyGoogle) { f.listStatus, f.listBody = tc.status, tc.body })
-			defer fake.set(func(f *fakeFamilyGoogle) { f.listStatus, f.listBody = 0, "" })
-			resp := s.doResp("GET", hp+"/events?"+rangeQuery(novFrom, novTo), a.AccessToken, nil)
+			if tc.network {
+				fake.srv.Close()
+			}
+			n := len(fake.recorded())
+			resp := s.doResp("GET", hp+"/events?"+rangeQuery(novFrom, novTo), setter.AccessToken, nil)
 			if resp.status != tc.want {
 				t.Fatalf("events: %d %s, want %d", resp.status, resp.body, tc.want)
 			}
-			if strings.Contains(resp.body, "INTERNAL-SENTINEL") || strings.Contains(resp.body, "usageLimits") {
-				t.Errorf("events response leaks Google's body: %s", resp.body)
-			}
+			requireNoCodeLeak(t, "events", resp.body)
 			if tc.code != "" {
 				var e apiError
 				_ = json.Unmarshal([]byte(resp.body), &e)
@@ -885,14 +991,202 @@ func TestFamilyCalendar_ListingRateLimitNotBroken(t *testing.T) {
 			} else {
 				var got familyEntries
 				_ = json.Unmarshal([]byte(resp.body), &got)
-				if got.Status != tc.family {
-					t.Errorf("events status %q, want %q", got.Status, tc.family)
+				if got.Status != tc.family || got.Items == nil || len(got.Items) != 0 {
+					t.Errorf("events = %s, want status %q with an empty list", resp.body, tc.family)
 				}
 			}
-			if c := s.connection(a.User.ID); c.Broken {
-				t.Error("connection marked broken")
+			// The setter's row is the one written, never an outsider's.
+			requireFailure(t, s, setter.User.ID, tc.broken, tc.cause, tc.actor)
+			requireFailure(t, s, outsider.User.ID, false, "", "")
+			if tc.network {
+				return
+			}
+			reqs := fake.since(n)
+			if tc.eventCalls != 0 {
+				if got := len(eventRequests(reqs)); got != tc.eventCalls || tokenRequests(reqs) != 1 {
+					t.Errorf("requests = %+v, want %d events calls and one /token", reqs, tc.eventCalls)
+				}
+			}
+
+			// A broken connection contacts Google not at all; a usable one
+			// still does.
+			n = len(fake.recorded())
+			resp = s.doResp("GET", hp+"/events?"+rangeQuery(novFrom, novTo), setter.AccessToken, nil)
+			again := fake.since(n)
+			switch {
+			case tc.broken:
+				var got familyEntries
+				_ = json.Unmarshal([]byte(resp.body), &got)
+				if resp.status != http.StatusOK || got.Status != "broken" || len(again) != 0 {
+					t.Errorf("listing a broken connection: %d %s with %d Google requests, want 200 broken and none", resp.status, resp.body, len(again))
+				}
+			case tc.cause != "" || tc.code != "":
+				if len(eventRequests(again)) != 1 {
+					t.Errorf("a usable connection made %+v on the next listing, want one events request", again)
+				}
 			}
 		})
+	}
+}
+
+// A successful Set by the setter and a successful events listing clear a
+// stale setter-scoped record on a connection that is not broken. They never
+// clear a broken connection's record or a connecting member's.
+func TestFamilyCalendar_SuccessClearsSetterRecord(t *testing.T) {
+	seed := func(t *testing.T, s *calendarServer, userID uuid.UUID, broken bool, cause, actor string) {
+		t.Helper()
+		if _, err := s.pool.Exec(context.Background(),
+			"UPDATE google_calendar_connections SET broken = $2, failure_cause = $3, failure_actor = $4 WHERE user_id = $1",
+			userID, broken, cause, actor); err != nil {
+			t.Fatalf("seed record: %v", err)
+		}
+	}
+	for _, cause := range []string{"calendar_not_found", "calendar_forbidden"} {
+		t.Run("listing clears "+cause, func(t *testing.T) {
+			s, _, setter, _, hp := listingFixture(t)
+			seed(t, s, setter.User.ID, false, cause, "family_calendar_setter")
+			if got := s.entries(hp, setter.AccessToken, novFrom, novTo); got.Status != "ok" || len(got.Items) != 1 {
+				t.Fatalf("entries = %+v, want ok with the entry", got)
+			}
+			requireFailure(t, s, setter.User.ID, false, "", "")
+		})
+		t.Run("set clears "+cause, func(t *testing.T) {
+			fake := newFakeFamilyGoogle(t)
+			s := newFamilyTestServer(t, fake)
+			m := s.member(fake, "reclearset", calX, calY)
+			hp := s.household(m)
+			seed(t, s, m.User.ID, false, cause, "family_calendar_setter")
+			if code, st := s.setFamily(hp, m.AccessToken, calY.ID); code != http.StatusOK || st.CalendarID != calY.ID {
+				t.Fatalf("set Y: %d %+v", code, st)
+			}
+			requireFailure(t, s, m.User.ID, false, "", "")
+		})
+	}
+
+	t.Run("a connecting member's record stays", func(t *testing.T) {
+		s, _, setter, _, hp := listingFixture(t)
+		seed(t, s, setter.User.ID, false, "token_unauthorized", "connecting_member")
+		if got := s.entries(hp, setter.AccessToken, novFrom, novTo); got.Status != "ok" {
+			t.Fatalf("entries = %+v, want ok", got)
+		}
+		if code, _ := s.setFamily(hp, setter.AccessToken, calY.ID); code != http.StatusOK {
+			t.Fatalf("set Y: %d", code)
+		}
+		requireFailure(t, s, setter.User.ID, false, "token_unauthorized", "connecting_member")
+	})
+
+	t.Run("a broken connection's record stays", func(t *testing.T) {
+		s, fake, setter, _, hp := listingFixture(t)
+		seed(t, s, setter.User.ID, true, "invalid_grant", "connecting_member")
+		n := len(fake.recorded())
+		if got := s.entries(hp, setter.AccessToken, novFrom, novTo); got.Status != "broken" {
+			t.Fatalf("entries = %+v, want broken", got)
+		}
+		var e apiError
+		if code := s.do("PUT", hp+"/calendar", setter.AccessToken, map[string]string{"calendar_id": calY.ID}, &e); code != http.StatusUnprocessableEntity {
+			t.Errorf("set on a broken connection: %d, want 422", code)
+		}
+		if reqs := fake.since(n); len(reqs) != 0 {
+			t.Errorf("broken connection contacted Google: %+v", reqs)
+		}
+		requireFailure(t, s, setter.User.ID, true, "invalid_grant", "connecting_member")
+
+		// The SQL guard itself: even a setter-scoped record on a broken row
+		// is not cleared.
+		seed(t, s, setter.User.ID, true, "calendar_forbidden", "family_calendar_setter")
+		if n, err := db.New(s.pool).ClearGoogleCalendarRefusal(context.Background(), setter.User.ID); err != nil || n != 0 {
+			t.Errorf("ClearGoogleCalendarRefusal on a broken row = %d, %v, want 0, nil", n, err)
+		}
+		requireFailure(t, s, setter.User.ID, true, "calendar_forbidden", "family_calendar_setter")
+	})
+}
+
+// The member's own calendar list (ListMyCalendars and Set): a 401 on a token
+// Google just issued (or the retry's), or a 403 or 404 on the list, is a
+// refusal of the token, so the connection is broken with a cause for the
+// connecting member and the client sees what it saw before. A rate limit, 429,
+// 5xx or network error records nothing. Each case has its own server, member
+// and connection.
+func TestFamilyCalendar_CalendarListRefusal(t *testing.T) {
+	const reconnect = "reconnect Google Calendar on your Account page first"
+	for _, tc := range []struct {
+		name         string
+		status       int
+		body         string
+		fresh        bool
+		network      bool
+		transient    bool
+		cause, actor string
+	}{
+		{name: "403 rateLimitExceeded", status: 403, body: rateLimit403, transient: true},
+		{name: "403 quotaExceeded", status: 403, body: quotaExceeded, transient: true},
+		{name: "429", status: 429, body: "INTERNAL-SENTINEL", transient: true},
+		{name: "503", status: 503, body: "INTERNAL-SENTINEL", transient: true},
+		{name: "network error", network: true, transient: true},
+		{name: "403 forbidden", status: 403, body: forbiddenReason, cause: "calendar_list_refused", actor: "connecting_member"},
+		{name: "403 insufficientPermissions", status: 403, body: insufficient403, cause: "calendar_list_refused", actor: "connecting_member"},
+		{name: "404", status: 404, body: "INTERNAL-SENTINEL", cause: "calendar_list_refused", actor: "connecting_member"},
+		{name: "401 on the retry's token", status: 401, body: "INTERNAL-SENTINEL", cause: "token_unauthorized", actor: "connecting_member"},
+		{name: "401 on a fresh token", status: 401, body: "INTERNAL-SENTINEL", fresh: true, cause: "token_unauthorized", actor: "connecting_member"},
+	} {
+		for _, via := range []string{"list", "set"} {
+			t.Run(via+" "+tc.name, func(t *testing.T) {
+				fake := newFakeFamilyGoogle(t)
+				s := newFamilyTestServer(t, fake)
+				m := s.member(fake, "recallist"+via, calX, calY)
+				hp := s.household(m)
+				if tc.fresh {
+					s.expireToken(m.User.ID)
+					fake.set(func(f *fakeFamilyGoogle) { f.staleRefreshed = true })
+				}
+				fake.set(func(f *fakeFamilyGoogle) { f.calListStatus, f.calListBody = tc.status, tc.body })
+				if tc.network {
+					fake.srv.Close()
+				}
+				n := len(fake.recorded())
+				var resp rawResponse
+				if via == "list" {
+					resp = s.doResp("GET", "/api/v1/me/google-calendar/calendars", m.AccessToken, nil)
+				} else {
+					resp = s.doResp("PUT", hp+"/calendar", m.AccessToken, map[string]string{"calendar_id": calY.ID})
+				}
+				requireNoCodeLeak(t, via, resp.body)
+				var e apiError
+				_ = json.Unmarshal([]byte(resp.body), &e)
+				switch {
+				case tc.transient:
+					if resp.status != http.StatusServiceUnavailable || e.Error.Code != "google_unavailable" || resp.retryAfter == "" {
+						t.Errorf("%s: %d %s Retry-After %q, want 503 google_unavailable with Retry-After", via, resp.status, resp.body, resp.retryAfter)
+					}
+				case via == "list":
+					var mine struct {
+						Status string `json:"status"`
+						Items  []any  `json:"items"`
+					}
+					_ = json.Unmarshal([]byte(resp.body), &mine)
+					if resp.status != http.StatusOK || mine.Status != "broken" || mine.Items == nil || len(mine.Items) != 0 {
+						t.Errorf("list: %d %s, want 200 broken with an empty list", resp.status, resp.body)
+					}
+				default:
+					if resp.status != http.StatusUnprocessableEntity || e.Error.Fields["calendar_id"] != reconnect {
+						t.Errorf("set: %d %s, want 422 %q", resp.status, resp.body, reconnect)
+					}
+				}
+				requireFailure(t, s, m.User.ID, tc.cause != "", tc.cause, tc.actor)
+				if via == "set" && s.familyRows(hp) != 0 {
+					t.Error("a refused set stored a family calendar")
+				}
+				if tc.cause == "" || tc.network {
+					return
+				}
+				// Now broken: nothing reaches Google.
+				n = len(fake.recorded())
+				s.doResp("GET", "/api/v1/me/google-calendar/calendars", m.AccessToken, nil)
+				if reqs := fake.since(n); len(reqs) != 0 {
+					t.Errorf("broken connection contacted Google: %+v", reqs)
+				}
+			})
+		}
 	}
 }
 

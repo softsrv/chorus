@@ -12,9 +12,10 @@ ALTER TABLE google_calendar_connections
         CHECK (failure_cause IN (
             'refresh_token_unreadable',
             'invalid_grant',
-            'token_refused',
-            'calendar_not_found',
-            'calendar_access_denied'
+            'token_unauthorized',
+            'calendar_list_refused',
+            'calendar_forbidden',
+            'calendar_not_found'
         )),
     ADD CONSTRAINT google_calendar_connections_failure_actor_check
         CHECK (failure_actor IN ('connecting_member', 'family_calendar_setter')),

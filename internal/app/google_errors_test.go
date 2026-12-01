@@ -106,3 +106,60 @@ func TestAPIDoRateLimitReason(t *testing.T) {
 		})
 	}
 }
+
+// refusalFor maps where a call was aimed and the answer's status to the fixed
+// cause and actor to store, never Google's text: a rate limit, 429, 5xx, a
+// network error or a status the scope says nothing about records nothing.
+func TestRefusalFor(t *testing.T) {
+	rate403 := &googleAPIError{status: 403, rateLimited: true}
+	for _, tc := range []struct {
+		name      string
+		scope     refusalScope
+		err       error
+		wantOK    bool
+		wantCause FailureCause
+		wantActor FailureActor
+	}{
+		{"list 401", scopeCalendarList, &googleAPIError{status: 401}, true, CauseTokenUnauthorized, ActorConnectingMember},
+		{"list 403", scopeCalendarList, &googleAPIError{status: 403}, true, CauseCalendarListRefused, ActorConnectingMember},
+		{"list 404", scopeCalendarList, &googleAPIError{status: 404}, true, CauseCalendarListRefused, ActorConnectingMember},
+		{"calendar 401", scopeCalendar, &googleAPIError{status: 401}, true, CauseTokenUnauthorized, ActorConnectingMember},
+		{"calendar 403", scopeCalendar, &googleAPIError{status: 403}, true, CauseCalendarForbidden, ActorFamilyCalendarSetter},
+		{"calendar 404", scopeCalendar, &googleAPIError{status: 404}, true, CauseCalendarNotFound, ActorFamilyCalendarSetter},
+		{"entry 401", scopeEntry, &googleAPIError{status: 401}, true, CauseTokenUnauthorized, ActorConnectingMember},
+		{"entry 403", scopeEntry, &googleAPIError{status: 403}, false, "", ""},
+		{"entry 404", scopeEntry, &googleAPIError{status: 404}, false, "", ""},
+		{"entry 410", scopeEntry, &googleAPIError{status: 410}, false, "", ""},
+		{"list rate-limit 403", scopeCalendarList, rate403, false, "", ""},
+		{"calendar rate-limit 403", scopeCalendar, rate403, false, "", ""},
+		{"429", scopeCalendar, &googleAPIError{status: 429}, false, "", ""},
+		{"500", scopeCalendarList, &googleAPIError{status: 500}, false, "", ""},
+		{"503", scopeCalendar, &googleAPIError{status: 503}, false, "", ""},
+		{"400", scopeCalendar, &googleAPIError{status: 400}, false, "", ""},
+		{"409", scopeCalendarList, &googleAPIError{status: 409}, false, "", ""},
+		{"network error", scopeCalendar, errGoogleUnavailable, false, "", ""},
+		{"other error", scopeCalendarList, errors.New("x"), false, "", ""},
+		{"nil", scopeCalendar, nil, false, "", ""},
+		{"lookup 404 keeps the status", scopeCalendar, &calendarLookupError{err: &googleAPIError{status: 404}}, true, CauseCalendarNotFound, ActorFamilyCalendarSetter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause, actor, ok := refusalFor(tc.scope, tc.err)
+			if ok != tc.wantOK || cause != tc.wantCause || actor != tc.wantActor {
+				t.Errorf("refusalFor = %q, %q, %v; want %q, %q, %v", cause, actor, ok, tc.wantCause, tc.wantActor, tc.wantOK)
+			}
+		})
+	}
+}
+
+// The access-role lookup's error is still Google's answer to the tag mapping.
+func TestTagGoogleErrorThroughLookup(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		want   error
+	}{{404, ErrEntryGone}, {403, ErrForbidden}, {401, ErrForbidden}, {503, ErrGoogleUnavailable}} {
+		err := &calendarLookupError{err: &googleAPIError{status: tc.status}}
+		if got := tagGoogleError(err, ErrForbidden); !errors.Is(got, tc.want) {
+			t.Errorf("lookup %d: tagGoogleError = %v, want %v", tc.status, got, tc.want)
+		}
+	}
+}

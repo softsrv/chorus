@@ -45,11 +45,11 @@ SET failure_cause = $2, failure_actor = $3, updated_at = NOW()
 WHERE user_id = $1 AND broken = false AND failure_cause IS NULL;
 
 -- name: ClearGoogleCalendarRefusal :execrows
--- Clears a stale record on a connection that is not broken. A broken
--- connection keeps its record until a reconnect.
+-- Clears a stale setter-scoped record on a connection that is not broken. A
+-- broken connection and a connecting member's record stay until a reconnect.
 UPDATE google_calendar_connections
 SET failure_cause = NULL, failure_actor = NULL, updated_at = NOW()
-WHERE user_id = $1 AND broken = false AND failure_cause IS NOT NULL;
+WHERE user_id = $1 AND broken = false AND failure_actor = 'family_calendar_setter';
 
 -- name: DeleteGoogleCalendarConnectionByUser :one
 -- Returns the deleted row so its token can be revoked at Google afterwards.

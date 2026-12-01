@@ -70,9 +70,10 @@ type FailureActor string
 const (
 	CauseRefreshTokenUnreadable FailureCause = "refresh_token_unreadable"
 	CauseInvalidGrant           FailureCause = "invalid_grant"
-	CauseTokenRefused           FailureCause = "token_refused"
+	CauseTokenUnauthorized      FailureCause = "token_unauthorized"
+	CauseCalendarListRefused    FailureCause = "calendar_list_refused"
+	CauseCalendarForbidden      FailureCause = "calendar_forbidden"
 	CauseCalendarNotFound       FailureCause = "calendar_not_found"
-	CauseCalendarAccessDenied   FailureCause = "calendar_access_denied"
 
 	ActorConnectingMember     FailureActor = "connecting_member"
 	ActorFamilyCalendarSetter FailureActor = "family_calendar_setter"
@@ -751,8 +752,8 @@ func transientByGoogle(err error) bool {
 }
 
 // refusedByGoogle reports whether Google refused the token or the calendar
-// (401, 403 or 404, but not a rate-limit 403): something only the connecting
-// member can fix.
+// (401, 403 or 404, but not a rate-limit 403): something the connecting
+// member or the family calendar's setter has to fix. refusalFor says which.
 func refusedByGoogle(err error) bool {
 	var apiErr *googleAPIError
 	if !errors.As(err, &apiErr) || apiErr.rateLimited {
@@ -764,6 +765,102 @@ func refusedByGoogle(err error) bool {
 	}
 	return false
 }
+
+// refusalScope is what a Calendar API call was aimed at, which decides what
+// a refusal means: the same 404 is a bad token's calendar list, a missing
+// family calendar, or a deleted entry.
+type refusalScope int
+
+const (
+	// scopeCalendarList is a call on the token owner's own calendar list
+	// (listing it): a refusal is a refusal of the token.
+	scopeCalendarList refusalScope = iota
+	// scopeCalendar is a call on the family calendar itself (its events
+	// listing, or its entry on the setter's calendar list): a 403 or 404 is
+	// about the calendar, which the setter has to fix.
+	scopeCalendar
+	// scopeEntry is a call on one entry (event GET or PATCH): only a 401
+	// says anything about the connection.
+	scopeEntry
+)
+
+// refusalFor maps a refused Calendar API call to the fixed cause and actor to
+// store, from where the call was aimed and the answer's status alone, never
+// Google's text. ok is false for anything that is not a lasting refusal: a
+// rate limit, 429, 5xx, a network error, or a status the scope says nothing
+// about.
+func refusalFor(scope refusalScope, err error) (cause FailureCause, actor FailureActor, ok bool) {
+	var apiErr *googleAPIError
+	if !errors.As(err, &apiErr) || transientByGoogle(err) {
+		return "", "", false
+	}
+	if apiErr.status == http.StatusUnauthorized {
+		return CauseTokenUnauthorized, ActorConnectingMember, true
+	}
+	switch scope {
+	case scopeCalendarList:
+		if apiErr.status == http.StatusForbidden || apiErr.status == http.StatusNotFound {
+			return CauseCalendarListRefused, ActorConnectingMember, true
+		}
+	case scopeCalendar:
+		switch apiErr.status {
+		case http.StatusForbidden:
+			return CauseCalendarForbidden, ActorFamilyCalendarSetter, true
+		case http.StatusNotFound:
+			return CauseCalendarNotFound, ActorFamilyCalendarSetter, true
+		}
+	}
+	return "", "", false
+}
+
+// recordRefusal stores why Google refused a call made with userID's token,
+// when refusalFor says it is a lasting refusal. A refusal of the token marks
+// the connection broken; one of the family calendar leaves it usable. The
+// first recorded cause stays until a reconnect. Anything else, and a
+// connection that is gone, is no write. A failed write is returned.
+func (g *GoogleCalendar) recordRefusal(ctx context.Context, userID uuid.UUID, scope refusalScope, err error) error {
+	cause, actor, ok := refusalFor(scope, err)
+	if !ok {
+		return nil
+	}
+	if actor == ActorFamilyCalendarSetter {
+		if _, werr := g.q.RecordGoogleCalendarRefusal(ctx, db.RecordGoogleCalendarRefusalParams{
+			UserID:       userID,
+			FailureCause: pgtype.Text{String: string(cause), Valid: true},
+			FailureActor: pgtype.Text{String: string(actor), Valid: true},
+		}); werr != nil {
+			return fmt.Errorf("record refusal: %w", werr)
+		}
+		return nil
+	}
+	conn, gerr := g.q.GetGoogleCalendarConnectionByUser(ctx, userID)
+	if gerr != nil {
+		if errors.Is(gerr, pgx.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("get connection: %w", gerr)
+	}
+	_, merr := g.markBroken(ctx, conn, cause, actor)
+	return merr
+}
+
+// clearRefusal drops userID's stale setter-scoped record after a call
+// succeeded. A broken connection and a connecting member's record stay.
+func (g *GoogleCalendar) clearRefusal(ctx context.Context, userID uuid.UUID) error {
+	if _, err := g.q.ClearGoogleCalendarRefusal(ctx, userID); err != nil {
+		return fmt.Errorf("clear refusal: %w", err)
+	}
+	return nil
+}
+
+// calendarLookupError is an error from the family calendar's own entry on
+// the setter's calendar list. It keeps the *googleAPIError reachable, so the
+// mapping of the answer is the same, and lets a caller tell this lookup
+// (about the calendar) from an event GET or PATCH (about the entry).
+type calendarLookupError struct{ err error }
+
+func (e *calendarLookupError) Error() string { return e.err.Error() }
+func (e *calendarLookupError) Unwrap() error { return e.err }
 
 // googleRateLimited reports whether a Calendar API error body names a rate
 // limit or quota reason. Only the reason codes are read; the body is never passed on.
@@ -854,7 +951,7 @@ func (g *GoogleCalendar) calendarAccessRole(ctx context.Context, token, calendar
 		AccessRole string `json:"accessRole"`
 	}
 	if err := g.apiGet(ctx, token, "/users/me/calendarList/"+url.PathEscape(calendarID), nil, &out); err != nil {
-		return "", err
+		return "", &calendarLookupError{err: err}
 	}
 	return out.AccessRole, nil
 }
