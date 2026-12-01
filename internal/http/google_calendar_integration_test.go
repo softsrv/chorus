@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -540,7 +541,9 @@ func TestGoogleCalendar_RefreshOnStatus(t *testing.T) {
 
 // A member who reconnects while a refresh exchange is in flight keeps the
 // replacement's own tokens and state: the old exchange's outcome (a new access
-// token minted from the old grant, or invalid_grant) never lands on it.
+// token minted from the old grant, or invalid_grant) never lands on it, and
+// neither does the old connection's access level: the replacement is
+// read_only while the original was read_write.
 func TestGoogleCalendar_ReconnectDuringRefresh(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -556,6 +559,12 @@ func TestGoogleCalendar_ReconnectDuringRefresh(t *testing.T) {
 			u := s.signUp("calreconnectrace" + strconv.Itoa(tc.status))
 			s.seedConnection(u.User.ID, "old-access", "refresh-OLD", "read_write", time.Now().Add(-time.Hour), false)
 			hold := make(chan struct{})
+			// Released on every exit of the test (this runs before the
+			// servers' cleanups, registered earlier), so a failure before
+			// the explicit release never leaves them waiting on the hold.
+			var once sync.Once
+			release := func() { once.Do(func() { close(hold) }) }
+			t.Cleanup(release)
 			fake.set(func(f *fakeCalendarGoogle) {
 				f.refreshStatus, f.refreshError = tc.status, tc.code
 				f.refreshHold, f.refreshEntered = hold, make(chan struct{}, 1)
@@ -587,8 +596,8 @@ func TestGoogleCalendar_ReconnectDuringRefresh(t *testing.T) {
 				t.Fatal("the refresh exchange never started")
 			}
 			// The member reconnects with new credentials while it is in flight.
-			s.seedConnection(u.User.ID, "new-access", "refresh-NEW", "read_write", time.Now().Add(time.Hour), false)
-			close(hold)
+			s.seedConnection(u.User.ID, "new-access", "refresh-NEW", "read_only", time.Now().Add(time.Hour), false)
+			release()
 
 			var res result
 			select {
@@ -596,8 +605,9 @@ func TestGoogleCalendar_ReconnectDuringRefresh(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("the status call never answered")
 			}
-			if res.err != nil || res.code != http.StatusOK || !strings.Contains(res.body, `"connected"`) {
-				t.Errorf("status answered %d %q err=%v, want 200 connected", res.code, res.body, res.err)
+			if res.err != nil || res.code != http.StatusOK || !strings.Contains(res.body, `"connected"`) ||
+				!strings.Contains(res.body, `"access":"read_only"`) {
+				t.Errorf("status answered %d %q err=%v, want 200 connected with the replacement's read_only access", res.code, res.body, res.err)
 			}
 			c := s.connection(u.User.ID)
 			if got := s.decrypt(c.AccessTokenEnc); got != "new-access" {

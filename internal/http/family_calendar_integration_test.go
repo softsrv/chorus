@@ -64,6 +64,10 @@ type fakeFamilyGoogle struct {
 	refreshOwner   map[string]string
 	staleRefreshed bool // tokens issued by /token are themselves stale
 	refreshStatus  int  // non-zero: /token answers this status (no error code)
+	// refreshHold, when set, parks every /token call (signalling
+	// refreshEntered first) until it is closed; see parkRefresh.
+	refreshHold    chan struct{}
+	refreshEntered chan struct{}
 }
 
 func newFakeFamilyGoogle(t *testing.T) *fakeFamilyGoogle {
@@ -137,6 +141,11 @@ func (f *fakeFamilyGoogle) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(item)
 	case r.Method == http.MethodPost && r.URL.Path == "/token":
+		if hold, entered := f.refreshHold, f.refreshEntered; hold != nil {
+			f.mu.Unlock()
+			parkRefresh(r, hold, entered)
+			f.mu.Lock()
+		}
 		if f.refreshStatus != 0 {
 			w.WriteHeader(f.refreshStatus)
 			return
@@ -1110,5 +1119,92 @@ func TestFamilyCalendar_StaleTokenRefreshedAndRetried(t *testing.T) {
 			t.Errorf("events: %d %s, want 503 google_unavailable", resp.status, resp.body)
 		}
 		requireNoFailure(t, s, a.User.ID)
+	})
+}
+
+// reconnectDuring runs do while m's refresh exchange is parked at Google and,
+// before releasing it, replaces m's connection with one at level whose access
+// token owns cals. m's stored token is expired first, so do must refresh. The
+// hold is bounded: released on every exit of the test, and by the fake's own
+// deadline.
+func (s *calendarServer) reconnectDuring(t *testing.T, fake *fakeFamilyGoogle, m familyMember, cals []fakeGoogleCal, level string, do func() rawResponse) rawResponse {
+	t.Helper()
+	if _, err := s.pool.Exec(context.Background(),
+		"UPDATE google_calendar_connections SET token_expiry = $1 WHERE user_id = $2", time.Now().Add(-time.Hour), m.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	hold, entered := make(chan struct{}), make(chan struct{}, 1)
+	var once sync.Once
+	release := func() { once.Do(func() { close(hold) }) }
+	t.Cleanup(release)
+	fake.set(func(f *fakeFamilyGoogle) { f.refreshHold, f.refreshEntered = hold, entered })
+	defer fake.set(func(f *fakeFamilyGoogle) { f.refreshHold, f.refreshEntered = nil, nil })
+
+	done := make(chan rawResponse, 1)
+	go func() { done <- do() }()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the refresh exchange never started")
+	}
+	replacement := "replacement-access-" + uuid.NewString()
+	fake.set(func(f *fakeFamilyGoogle) { f.calendars[replacement] = cals })
+	s.seedConnection(m.User.ID, replacement, "refresh-replacement", level, time.Now().Add(time.Hour), false)
+	release()
+	select {
+	case res := <-done:
+		return res
+	case <-time.After(10 * time.Second):
+		t.Fatal("the call never answered")
+		return rawResponse{}
+	}
+}
+
+// A member who reconnects with read_only while a refresh exchange of their
+// read_write connection is in flight: the call uses the replacement's token
+// and its access level together. The listing marks no entry taggable, and a
+// tag change is forbidden before any Calendar request.
+func TestFamilyCalendar_ReconnectDuringRefreshKeepsReplacementAccess(t *testing.T) {
+	t.Run("listing", func(t *testing.T) {
+		s, fake, mom, _, hp, _, _ := tagFixture(t)
+		n := len(fake.recorded())
+		res := s.reconnectDuring(t, fake, mom, []fakeGoogleCal{calY}, "read_only", func() rawResponse {
+			return s.doResp("GET", hp+"/events?"+rangeQuery(novFrom, novTo), mom.AccessToken, nil)
+		})
+		var got taggedEntries
+		if err := json.Unmarshal([]byte(res.body), &got); err != nil || res.status != http.StatusOK {
+			t.Fatalf("listing: %d %s (%v)", res.status, res.body, err)
+		}
+		if got.Status != "ok" || len(got.Items) != 1 {
+			t.Fatalf("entries = %+v, want ok with the entry", got)
+		}
+		if e := got.find("E"); e.CanTag {
+			t.Errorf("entry E can_tag = true, want false for the replacement's read_only connection")
+		}
+		events := eventRequests(fake.since(n))
+		if len(events) != 1 || !strings.HasPrefix(events[0].Auth, "replacement-access-") {
+			t.Errorf("listing requests = %+v, want one with the replacement's token", events)
+		}
+		if c := s.connection(mom.User.ID); c.AccessLevel != "read_only" || c.Broken {
+			t.Errorf("connection = %s broken %v, want the replacement's read_only", c.AccessLevel, c.Broken)
+		}
+	})
+
+	t.Run("tag change", func(t *testing.T) {
+		s, fake, mom, _, hp, momID, _ := tagFixture(t)
+		n := len(fake.recorded())
+		res := s.reconnectDuring(t, fake, mom, []fakeGoogleCal{calY}, "read_only", func() rawResponse {
+			return s.tagResp(hp, mom.AccessToken, "E", momID)
+		})
+		if res.status != http.StatusForbidden {
+			t.Errorf("tag: %d %s, want 403", res.status, res.body)
+		}
+		reqs := fake.since(n)
+		if cals := calendarRequests(reqs); len(cals) != 0 {
+			t.Errorf("forbidden tag reached the Calendar API with %+v, want none", cals)
+		}
+		if got := fake.entry(calY.ID, "E")["summary"]; got != "Dentist" {
+			t.Errorf("summary at Google = %v, want unchanged 'Dentist'", got)
+		}
 	})
 }

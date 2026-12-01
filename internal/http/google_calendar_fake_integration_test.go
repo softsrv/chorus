@@ -32,6 +32,26 @@ const (
 	calBothScopes    = calScopeList + " " + calScopeEvents
 )
 
+// refreshHoldDeadline caps how long the fake parks a held refresh grant.
+const refreshHoldDeadline = 30 * time.Second
+
+// parkRefresh signals entered (never blocking) and then waits for hold to be
+// closed. The wait is bounded: it also ends when the request is cancelled or
+// after refreshHoldDeadline, so a test that failed before it closed hold
+// never leaves server cleanup waiting forever. Callers must not hold a lock
+// the test needs while it waits.
+func parkRefresh(r *http.Request, hold <-chan struct{}, entered chan<- struct{}) {
+	select {
+	case entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-hold:
+	case <-r.Context().Done():
+	case <-time.After(refreshHoldDeadline):
+	}
+}
+
 // calendarKey is the 32-byte token key the test service encrypts with.
 var calendarKey = []byte("0123456789abcdef0123456789abcdef")
 
@@ -63,7 +83,8 @@ type fakeCalendarGoogle struct {
 	refreshedWith []string // refresh tokens sent to the refresh endpoint
 	exchanges     []codeExchange
 	// refreshHold, when set, parks every refresh grant after it is counted
-	// (signalling refreshEntered first) until refreshHold is closed.
+	// (signalling refreshEntered first) until refreshHold is closed, the request is cancelled or
+	// refreshHoldDeadline passes.
 	refreshHold    chan struct{}
 	refreshEntered chan struct{}
 	// Google account identity, for the tokeninfo endpoint: codeSub is the
@@ -129,8 +150,7 @@ func newFakeCalendarGoogle(t *testing.T) *fakeCalendarGoogle {
 			f.refreshedWith = append(f.refreshedWith, r.Form.Get("refresh_token"))
 			if hold, entered := f.refreshHold, f.refreshEntered; hold != nil {
 				f.mu.Unlock()
-				entered <- struct{}{}
-				<-hold
+				parkRefresh(r, hold, entered)
 				f.mu.Lock()
 			}
 			if f.refreshStatus != 0 && f.refreshStatus != http.StatusOK {
