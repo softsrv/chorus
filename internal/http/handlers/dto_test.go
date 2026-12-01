@@ -397,3 +397,50 @@ func TestUpcomingQuestJSON(t *testing.T) {
 		t.Errorf("upcoming quest JSON = %v, want %v", raw, want)
 	}
 }
+
+// TestVacationJSON pins the vacation wire shape: the id, start_date and
+// end_date as YYYY-MM-DD, member_ids (an empty array, never null, when the
+// service has none), created_at in UTC, and no household_id.
+func TestVacationJSON(t *testing.T) {
+	t.Parallel()
+
+	created := time.Date(2026, 11, 19, 3, 0, 0, 0, time.FixedZone("CST", -6*3600))
+	a := uuid.MustParse("018f25b3-8b77-7000-8000-0000000000c1")
+	b := uuid.MustParse("018f25b3-8b77-7000-8000-0000000000c2")
+	for _, c := range []struct {
+		name    string
+		members []uuid.UUID
+		want    []any
+	}{
+		{"two members", []uuid.UUID{a, b}, []any{a.String(), b.String()}},
+		{"empty", []uuid.UUID{}, []any{}},
+		{"nil", nil, []any{}},
+	} {
+		v := app.Vacation{
+			ID:          uuid.MustParse("018f25b3-8b77-7000-8000-0000000000c0"),
+			HouseholdID: uuid.MustParse("018f25b3-8b77-7000-8000-0000000000c3"),
+			StartDate:   "2026-12-01",
+			EndDate:     "2026-12-05",
+			MemberIDs:   c.members,
+			CreatedAt:   created,
+		}
+		data, err := json.Marshal(toVacation(v))
+		if err != nil {
+			t.Fatalf("%s: json.Marshal failed: %v", c.name, err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(data, &raw); err != nil {
+			t.Fatalf("%s: json.Unmarshal failed: %v", c.name, err)
+		}
+		want := map[string]any{
+			"id":         v.ID.String(),
+			"start_date": "2026-12-01",
+			"end_date":   "2026-12-05",
+			"member_ids": c.want,
+			"created_at": "2026-11-19T09:00:00Z",
+		}
+		if !reflect.DeepEqual(raw, want) {
+			t.Errorf("%s: vacation JSON = %v, want %v", c.name, raw, want)
+		}
+	}
+}

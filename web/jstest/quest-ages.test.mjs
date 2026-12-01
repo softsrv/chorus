@@ -195,7 +195,7 @@ test('CLM-22: a failing birthdays read keeps the family list and its controls; t
   assert.equal(buttons(env.$app, 'Add member').length, 1);
 });
 
-test('CLM-23: Save birthday PUTs the date with the admin PIN and re-renders from the reply; Clear PUTs null; an empty date sends nothing; refusals show on the row and keep the old value', async () => {
+test('CLM-23: Save birthday PUTs the date with the admin PIN and re-renders from the reply; Clear PUTs null; an empty date sends nothing; a validation failure shows on the row and keeps the old value', async () => {
   ageHousehold();
   srv.extra[`GET ${HP}/family-members/birthdays`] = () => [200, BIRTHDAYS];
   let reply = null;
@@ -236,17 +236,20 @@ test('CLM-23: Save birthday PUTs the date with the admin PIN and re-renders from
   assert.match(familyRow('Sam').textContent, /Not set: Sam can do every quest/);
   assert.equal(buttons(familyRow('Sam'), 'Clear').length, 0);
 
+    // A refused admin PIN on a save locks the tab: the unlock form shows.
   reply = () => err(403, 'wrong_pin', 'Wrong PIN.');
   dateInput('Ava').value = '2014-01-01';
   await click(buttons(familyRow('Ava'), 'Save birthday')[0]);
-  assert.match(familyRow('Ava').textContent, /Wrong administrator PIN\./);
-  assert.match(familyRow('Ava').textContent, /\(age 11\)/);
-  assert.equal(dateInput('Ava').value, '2015-04-02', 'the shown birthday is kept');
+  assert.match(text(), /Enter the admin PIN to manage the family\./);
+  assert.equal(familyRow('Ava'), undefined);
 
+  await unlockAdmin('9999');
+  assert.ok(familyRow('Ava'), 'unlocking again shows the family list');
   reply = () => err(403, 'admin_pin_required', 'Admin PIN required.');
+  dateInput('Ava').value = '2014-01-01';
   await click(buttons(familyRow('Ava'), 'Save birthday')[0]);
-  assert.match(familyRow('Ava').textContent, /Admin PIN required\./);
-  assert.match(familyRow('Ava').textContent, /\(age 11\)/);
+  assert.match(text(), /Enter the admin PIN to manage the family\./);
+  assert.equal(familyRow('Ava'), undefined);
   assert.equal(signedOut, 0);
   noInlineStyle();
 });

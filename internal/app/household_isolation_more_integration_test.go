@@ -339,6 +339,7 @@ type isolationFixture struct {
 	familySvc  *app.FamilyService
 	rewards    *app.RewardService
 	combos     *app.ComboService
+	vacations  *app.VacationService
 	alice      uuid.UUID
 	mallory    uuid.UUID
 	bob        uuid.UUID
@@ -559,6 +560,71 @@ func householdIsolationExpirySweep(t *testing.T, f *isolationFixture) {
 		t.Errorf("sweep of household A changed B's held quest:\n got %s\nwant %s", got, bobTeamBefore)
 	}
 	assertExpirySweepOnlyFromRunQuestExpiry(t)
+}
+
+// householdIsolationVacations: Alice's admin cannot put Bob's member on a
+// vacation of hers or reach Bob's vacation by id, and nothing of Bob's
+// household changes.
+func householdIsolationVacations(t *testing.T, f *isolationFixture) {
+	t.Helper()
+	alice, bob, bh, bobMember, h, vacations, ctx, pool := f.alice, f.bob, f.bh, f.bobMember, f.h, f.vacations, f.ctx, f.pool
+	in := app.VacationInput{
+		StartDate: time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly),
+		EndDate:   time.Now().UTC().AddDate(0, 0, 2).Format(time.DateOnly),
+		MemberIDs: []uuid.UUID{bobMember.ID},
+	}
+	bobVacation, err := vacations.Create(ctx, bob, bh.ID, in, "")
+	if err != nil {
+		t.Fatalf("Create bob vacation: %v", err)
+	}
+	count := func(household uuid.UUID) (n int) {
+		if err := pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM household_vacations WHERE household_id = $1)
+			+ (SELECT count(*) FROM household_vacation_members WHERE household_id = $1)`, household).Scan(&n); err != nil {
+			t.Fatalf("count vacation rows: %v", err)
+		}
+		return n
+	}
+	aliceBefore, bobBefore := count(h.ID), count(bh.ID)
+
+	// Another household's member id in Alice's own household: not found, nothing written.
+	in.MemberIDs = []uuid.UUID{bobMember.ID}
+	if _, err := vacations.Create(ctx, alice, h.ID, in, ""); !errors.Is(err, app.ErrNotFound) {
+		t.Errorf("alice's vacation naming bob's member: %v, want ErrNotFound", err)
+	}
+	// Alice's own vacation by Alice into Bob's household: she is an outsider there.
+	if _, err := vacations.Create(ctx, alice, bh.ID, in, ""); !errors.Is(err, app.ErrNotFound) {
+		t.Errorf("alice create in bob's household: %v, want ErrNotFound", err)
+	}
+	if _, err := vacations.List(ctx, alice, bh.ID, ""); !errors.Is(err, app.ErrNotFound) {
+		t.Errorf("alice list bob's household: %v, want ErrNotFound", err)
+	}
+	// Bob's vacation id through Alice's household, and through his own as Alice.
+	if err := vacations.Delete(ctx, alice, h.ID, bobVacation.ID, ""); !errors.Is(err, app.ErrNotFound) {
+		t.Errorf("alice delete bob's vacation via her household: %v, want ErrNotFound", err)
+	}
+	if err := vacations.Delete(ctx, alice, bh.ID, bobVacation.ID, ""); !errors.Is(err, app.ErrNotFound) {
+		t.Errorf("alice delete bob's vacation via his household: %v, want ErrNotFound", err)
+	}
+	if got := count(h.ID); got != aliceBefore {
+		t.Errorf("alice's household vacation rows %d -> %d", aliceBefore, got)
+	}
+	if got := count(bh.ID); got != bobBefore {
+		t.Errorf("bob's household vacation rows %d -> %d", bobBefore, got)
+	}
+	list, err := vacations.List(ctx, bob, bh.ID, "")
+	if err != nil || len(list) != 1 || list[0].ID != bobVacation.ID || len(list[0].MemberIDs) != 1 {
+		t.Errorf("bob's vacations %+v, %v, want his one untouched", list, err)
+	}
+	// Alice's list holds only her own.
+	own, err := vacations.List(ctx, alice, h.ID, "")
+	if err != nil {
+		t.Fatalf("alice list: %v", err)
+	}
+	for _, v := range own {
+		if v.ID == bobVacation.ID || v.HouseholdID != h.ID {
+			t.Errorf("alice's list shows %+v", v)
+		}
+	}
 }
 
 // householdIsolationDelete: an outsider cannot delete household A, and Alice

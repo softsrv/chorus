@@ -1,12 +1,50 @@
 import { api, ApiError } from './api.js';
 import { state } from './state.js';
 import { action, alertBox, card, el, fmtDay, form, showError } from './dom.js';
-import { adminRequest, checkPin, confirmClick, isAdminPinError, managementUnlocked, pinFailure, pinForm } from './household.js';
+import { adminPinLocked, adminRequest, checkPin, clearAdminPin, confirmClick, isAdminPinError, managementUnlocked, pinFailure, pinForm, unlockAdmin } from './household.js';
 import { pointsHistoryTable, rewardHistoryTable } from './quests.js';
 
-export async function familyTab(h, $root) {
-  const rerender = () => familyTab(h, $root).catch((err) => showError($root, err));
+// renders numbers the paints of each tab root. Every familyTab call and every
+// member view takes the next number; a paint is allowed only while its run is
+// still the latest, so a read that answers late (after a refresh, a member view
+// or a PIN lock took the root) is dropped instead of painted over it.
+const renders = new WeakMap();
+function newRun($root) {
+  let mine = 0;
+  const claim = () => { mine = (renders.get($root) || 0) + 1; renders.set($root, mine); };
+  claim();
+  return { claim, current: () => renders.get($root) === mine };
+}
 
+// familyTab renders the Family tab into $root. Any later render (a rerender, a
+// member view, the unlock form) supersedes this one: its answers are dropped.
+export async function familyTab(h, $root) {
+  const run = newRun($root);
+  try {
+    await renderFamily(h, $root, run);
+  } catch (err) {
+    if (run.current()) showError($root, err);
+  }
+}
+
+async function renderFamily(h, $root, run) {
+  const rerender = () => familyTab(h, $root);
+  // pinRefused: err is an admin PIN refusal. adminRequest has already locked
+  // the Family view that is visible now (a refusal for a gone unlock locks, from
+  // whatever render sent it). One that did not lock was ignored as stale (a
+  // newer unlock of this household answered since): this render, if still the
+  // latest, reads again with the newer PIN. Returns true when it handled err.
+  const pinRefused = (err) => {
+    if (adminPinLocked(err)) return true;
+    if (!isAdminPinError(err)) return false;
+    if (run.current() && state.selected?.id === h.id) rerender();
+    return true;
+  };
+
+  // Locked or not, this render takes the member-view identity: a member view
+  // still loading (or one whose write is in flight) is now stale and paints
+  // nothing, so it can never replace the unlock form below or the fresh tab.
+  state.familyView = null;
   if (!managementUnlocked()) {
     $root.replaceChildren(card(null,
       el('h3', { class: 'font-semibold', text: 'Family' }),
@@ -16,36 +54,54 @@ export async function familyTab(h, $root) {
         submit: 'Unlock',
         onPin: async (pin) => {
           await api('POST', `/households/${h.id}/admin-pin/verify`, { pin });
-          state.adminPin = pin;
+          unlockAdmin(h.id, pin);
           rerender();
         },
       })));
     return;
   }
 
-  state.familyView = null; // any member view still loading is now stale
   const base = `/households/${h.id}/family-members`;
   const members = (await api('GET', base)).items;
+  if (!run.current()) return;
   // Birthdays come only from the admin-PIN-gated read, here on the Family
   // tab; no other view asks for them. The age shown is the server's. A
-  // refused admin PIN locks management again (adminRequest forgot it), so
-  // the tab re-renders to its unlock form; any other failure is the birthday
-  // controls' alone and the rest of the tab still renders.
+  // refused admin PIN locks management again (adminRequest forgot it and
+  // re-rendered the visible tab to its unlock form); any other failure is the
+  // birthday controls' alone and the rest of the tab still renders.
   let birthdays = {};
   let birthdaysError = null;
   try {
     birthdays = Object.fromEntries(((await adminRequest('GET', `${base}/birthdays`)).items || [])
       .map((b) => [b.member_id, b]));
   } catch (err) {
-    if (isAdminPinError(err)) { state.adminPinState.set = true; rerender(); return; }
+    if (pinRefused(err)) return;
+    if (!run.current()) return;
     console.error('birthdays', err);
     birthdaysError = 'Could not load birthdays. Reload to try again.';
   }
 
+  // Vacations come from the admin-PIN-gated list, read the same way: a refused
+  // admin PIN re-renders to the unlock form; any other failure is the card's
+  // alone and the rest of the tab still renders.
+  let vacations = [];
+  let vacationsError = null;
+  try {
+    vacations = (await adminRequest('GET', `/households/${h.id}/vacations`)).items || [];
+  } catch (err) {
+    if (pinRefused(err)) return;
+    if (!run.current()) return;
+    console.error('vacations', err);
+    vacationsError = 'Could not load vacations. Reload to try again.';
+  }
+  if (!run.current()) return;
+
   // birthdayRow is one member's birthday controls: the date input, the
   // server's age, Save birthday and (when one is set) Clear. A save or clear
   // re-renders the row from the reply; a refusal shows its message on the
-  // row and leaves the shown birthday and age as they were.
+  // row and leaves the shown birthday and age as they were (an active admin
+  // PIN refusal locks the whole Family tab instead; a validation failure is
+  // what stays on the row).
   const birthdayRow = (m, b) => {
     if (birthdaysError) return el('p', { class: 'text-error text-xs w-full', text: birthdaysError });
     const $err = el('div', { class: 'text-error text-xs w-full' });
@@ -57,6 +113,7 @@ export async function familyTab(h, $root) {
         res = await adminRequest('PUT', `${base}/${m.id}/birthday`, { birthday });
       } catch (err) {
         if (!(err instanceof ApiError)) throw err;
+        if (adminPinLocked(err)) return; // the tab is locked; this row is gone
         $err.textContent = err.code === 'wrong_pin' ? 'Wrong administrator PIN.' : (err.fields.birthday || err.message);
         $date.value = b?.birthday ?? '';
         return;
@@ -89,6 +146,7 @@ export async function familyTab(h, $root) {
   // view the admin already left is dropped; a failed read shows an inline
   // error inside its own section; a refused admin PIN locks the tab again.
   const showMember = async (m) => {
+    run.claim(); // a tab load still in flight must not paint over this view
     const view = {};
     state.familyView = view;
     const heading = () => el('h4', { class: 'font-semibold text-sm opacity-80', text: 'Points history' });
@@ -121,10 +179,11 @@ export async function familyTab(h, $root) {
       try {
         return render((await adminRequest('GET', path)).items);
       } catch (err) {
+        if (adminPinLocked(err)) return null; // locked: the visible tab shows its unlock form
         if (state.familyView !== view) return null;
-        if (err instanceof ApiError && (err.code === 'wrong_pin' || err.code === 'admin_pin_required')) {
+        if (isAdminPinError(err)) { // a newer unlock answered since: read again with it
           state.familyView = null;
-          rerender(); // adminRequest forgot the PIN: the tab locks again
+          rerender();
           return null;
         }
         console.error(label, err);
@@ -145,15 +204,6 @@ export async function familyTab(h, $root) {
     $schedule.replaceChildren(scheduleHeading(), scheduleContent);
     $scheduled.replaceChildren(scheduledHeading(), scheduledContent);
     $upcoming.replaceChildren(upcomingHeading(), upcomingContent);
-  };
-
-  // A refused admin PIN on a schedule write locks the tab, as load() does.
-  // Returns true when it handled the error.
-  const lockOnPinError = (err) => {
-    if (!isAdminPinError(err)) return false;
-    state.familyView = null;
-    rerender(); // adminRequest forgot the PIN: the tab locks again
-    return true;
   };
 
   // scheduleQuestForm is the member view's 'Schedule a quest' form: a Quest
@@ -190,8 +240,8 @@ export async function familyTab(h, $root) {
           if (state.familyView !== view) return;
           await showMember(m);
         } catch (err) {
+          if (adminPinLocked(err)) return;
           if (state.familyView !== view) return;
-          if (lockOnPinError(err)) return;
           if (!(err instanceof ApiError)) console.error('schedule quest', err);
           const fields = err instanceof ApiError ? Object.values(err.fields || {}) : [];
           showAlert(fields.length ? fields.join(' ') : (err.message || String(err)));
@@ -237,8 +287,8 @@ export async function familyTab(h, $root) {
             try {
               await adminRequest('DELETE', `/households/${h.id}/quest-schedules/${s.id}`);
             } catch (err) {
+              if (adminPinLocked(err)) return;
               if (state.familyView !== view) return;
-              if (lockOnPinError(err)) return;
               // Already gone (removed elsewhere): reopen to show the list as it is.
               if (!(err instanceof ApiError) || err.status !== 404) {
                 $err.textContent = err.message || String(err);
@@ -290,11 +340,8 @@ export async function familyTab(h, $root) {
           if (state.familyView !== view) return;
           await showMember(updated);
         } catch (err) {
+          if (adminPinLocked(err)) return;
           if (state.familyView !== view) return;
-          if (err instanceof ApiError && (err.code === 'wrong_pin' || err.code === 'admin_pin_required')) {
-            rerender(); // adminRequest forgot the PIN: the tab locks again
-            return;
-          }
           if (!(err instanceof ApiError)) console.error('adjust points', err);
           const fields = err instanceof ApiError ? Object.values(err.fields) : [];
           showAlert(fields.length ? fields.join(' ') : (err.message || String(err)));
@@ -321,7 +368,7 @@ export async function familyTab(h, $root) {
       el('span', { class: 'badge badge-sm', text: m.has_pin ? 'PIN' : 'No PIN' }),
       el('button', {
         class: 'btn btn-ghost btn-xs', text: 'History',
-        onclick: () => showMember(m).catch((err) => showError($root, err)),
+        onclick: () => showMember(m).catch((err) => { if (run.current()) showError($root, err); }),
       }),
       el('button', {
         class: 'btn btn-ghost btn-xs', text: 'Rename',
@@ -376,7 +423,103 @@ export async function familyTab(h, $root) {
       el('div', { class: 'divider my-0' }),
       addForm),
     el('div', { class: 'h-4' }),
+    vacationsCard(h, members, vacations, vacationsError, rerender),
+    el('div', { class: 'h-4' }),
     adminPinCard(h, rerender));
+}
+
+// vacationsCard lists the household's vacations (start – end and the members'
+// names) with a Remove each, and a form to add one: Start date, End date and a
+// checkbox per family member. The server owns every rule (dates, limits, the
+// member list), so a refusal shows inline and keeps what was entered. A refused
+// admin PIN re-renders the tab, which shows its unlock form. loadError is the
+// message when the list could not be read; the card then shows it instead.
+function vacationsCard(h, members, vacations, loadError, rerender) {
+  const path = `/households/${h.id}/vacations`;
+  const names = (ids) => (ids || []).map((id) => members.find((m) => m.id === id)?.name).filter(Boolean).join(', ');
+  // pinRefused: the admin PIN was refused and adminRequest locked the visible
+  // tab. A refusal for a PIN already replaced locks nothing and shows as any
+  // other refusal. Returns true when it handled the error.
+  const pinRefused = adminPinLocked;
+  const failure = (err) => {
+    if (!(err instanceof ApiError)) console.error('vacations', err);
+    const fields = err instanceof ApiError ? Object.values(err.fields || {}) : [];
+    return fields.length ? fields.join(' ') : (err.message || String(err));
+  };
+
+  const list = () => {
+    if (loadError) return el('p', { class: 'text-error text-xs', text: loadError });
+    if (vacations.length === 0) return el('p', { class: 'text-sm opacity-70', text: 'No vacations yet.' });
+    return el('ul', { class: 'space-y-1' }, vacations.map((v) => {
+      const $err = el('div', { class: 'text-error text-xs w-full' });
+      return el('li', { class: 'flex flex-wrap items-center gap-2 text-sm' },
+        el('span', { text: `${v.start_date} \u2013 ${v.end_date}` }),
+        el('span', { class: 'opacity-70', text: names(v.member_ids) }),
+        el('button', {
+          class: 'btn btn-ghost btn-xs', text: 'Remove',
+          onclick: confirmClick('Sure?', async () => {
+            $err.textContent = '';
+            try {
+              await adminRequest('DELETE', `${path}/${v.id}`);
+            } catch (err) {
+              if (pinRefused(err)) return;
+              // Already gone (removed elsewhere): reopen to show the list as it is.
+              if (!(err instanceof ApiError) || err.status !== 404) {
+                $err.textContent = failure(err);
+                return;
+              }
+            }
+            rerender();
+          }),
+        }),
+        $err);
+    }));
+  };
+
+  const addForm = () => {
+    if (members.length === 0) return el('p', { class: 'text-sm opacity-70', text: 'Add a family member first.' });
+    const $start = el('input', { type: 'date', name: 'start_date', class: 'input input-bordered input-sm' });
+    const $end = el('input', { type: 'date', name: 'end_date', class: 'input input-bordered input-sm' });
+    const boxes = members.map((m) => ({ m, $box: el('input', { type: 'checkbox', name: 'member_ids', value: m.id, class: 'checkbox checkbox-sm' }) }));
+    const $alert = el('div');
+    const $submit = el('button', { type: 'submit', class: 'btn btn-primary btn-sm', text: 'Add vacation' });
+    return el('form', {
+      class: 'space-y-2',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        if ($submit.disabled) return; // a send is in flight, or it succeeded and the refresh has not replaced this form yet
+        $alert.replaceChildren();
+        $submit.disabled = true;
+        try {
+          await adminRequest('POST', path, {
+            start_date: $start.value,
+            end_date: $end.value,
+            member_ids: boxes.filter((b) => b.$box.checked).map((b) => b.m.id),
+          });
+          // Added: the tab re-renders and replaces this form. Until it does the
+          // form stays disabled, so a second click cannot send a duplicate POST.
+          rerender();
+        } catch (err) {
+          if (pinRefused(err)) return; // the tab locks; this form goes away
+          $alert.replaceChildren(el('p', { role: 'alert', class: 'text-error text-xs', text: failure(err) }));
+          $submit.disabled = false; // refused: the admin can fix the inputs and retry
+        }
+      },
+    },
+    el('div', { class: 'flex flex-wrap items-center gap-3' },
+      el('label', { class: 'flex items-center gap-2' }, el('span', { class: 'text-sm', text: 'Start date' }), $start),
+      el('label', { class: 'flex items-center gap-2' }, el('span', { class: 'text-sm', text: 'End date' }), $end)),
+    el('div', { class: 'flex flex-wrap items-center gap-3' },
+      boxes.map(({ m, $box }) => el('label', { class: 'flex items-center gap-2 cursor-pointer' }, $box, el('span', { class: 'text-sm', text: m.name })))),
+    $alert,
+    $submit);
+  };
+
+  return card(null,
+    el('h3', { class: 'font-semibold', text: 'Vacations' }),
+    list(),
+    el('div', { class: 'divider my-0' }),
+    addForm());
 }
 
 // adminPinCard sets, changes or removes the admin PIN. The PIN itself is never
@@ -393,7 +536,7 @@ function adminPinCard(h, rerender) {
       onPin: async (pin) => {
         await adminRequest('PUT', `/households/${h.id}/admin-pin`, { pin });
         state.adminPinState.set = true;
-        state.adminPin = pin;
+        unlockAdmin(h.id, pin);
         rerender();
       },
     }),
@@ -407,7 +550,7 @@ function adminPinCard(h, rerender) {
           return;
         }
         state.adminPinState.set = false;
-        state.adminPin = null;
+        unlockAdmin(h.id, null); // open with no PIN: a refusal sent before this is stale
         rerender();
       }),
     }));

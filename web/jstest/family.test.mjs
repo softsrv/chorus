@@ -41,9 +41,14 @@ function routes() {
     [`GET ${HP}/family-members`]: () => [200, { items: srv.members }],
     [`GET ${HP}/quest-schedules`]: (q) => srv.listSchedules(q),
     [`POST ${HP}/quest-schedules`]: (q) => srv.createSchedule(q),
+    [`GET ${HP}/vacations`]: (q) => srv.listVacations(q),
+    [`POST ${HP}/vacations`]: (q) => srv.createVacation(q),
   };
   for (const s of srv.schedules) {
     r[`DELETE ${HP}/quest-schedules/${s.id}`] = (q) => srv.deleteSchedule(q, s);
+  }
+  for (const v of srv.vacations) {
+    r[`DELETE ${HP}/vacations/${v.id}`] = (q) => srv.deleteVacation(q, v);
   }
   for (const m of srv.members) {
     r[`GET ${HP}/family-members/${m.id}/points-history`] = (q) => srv.history(q, m);
@@ -75,6 +80,11 @@ beforeEach(() => {
     deleteSchedule: (_, s) => { srv.schedules = srv.schedules.filter((x) => x !== s); return [204, null]; },
     // The viewed member's upcoming scheduled quests (soonest first).
     upcoming: () => [200, { items: [] }],
+    // The household's vacations (admin-PIN gated), as the API lists them.
+    vacations: [],
+    listVacations: () => [200, { items: srv.vacations }],
+    createVacation: () => err(500, 'unexpected', 'no vacation stub'),
+    deleteVacation: (_, v) => { srv.vacations = srv.vacations.filter((x) => x !== v); return [204, null]; },
   };
   calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
 });
@@ -91,7 +101,7 @@ const unlock = async (pin) => {
   await submit($pin.parentNode.parentNode);
 };
 const historyCalls = (id) => calls.filter((c) => c.method === 'GET' && c.path === `${HP}/family-members/${id}/points-history`);
-const h3s = () => walk(env.$app).filter((n) => n.tagName === 'H3' && !['New household', 'Admin PIN'].includes(n.textContent)).map((n) => n.textContent);
+const h3s = () => walk(env.$app).filter((n) => n.tagName === 'H3' && !['New household', 'Admin PIN', 'Vacations'].includes(n.textContent)).map((n) => n.textContent);
 
 test('admin points history CLM-1: History opens the member view with heading, Back, and the history table in API order', async () => {
   await loadApp();
@@ -694,4 +704,253 @@ test('upcoming CLM-2: in the admin view a quest name with markup shows as litera
   assert.equal(upcomingRows()[0].textContent, `Sun 22 Nov — ${evil}`);
   assert.equal(walk(upcomingNode()).filter((n) => n.tagName === 'IMG').length, 0);
   for (const n of walk(upcomingNode())) assert.equal(n.getAttribute?.('style') ?? null, null, 'no inline style');
+});
+
+// ── Vacations card ───────────────────────────────────────────────────────────
+
+const TWO = [
+  { id: 'm-maya', household_id: H, name: 'Maya', has_pin: false, points: 0 },
+  { id: 'm-leo', household_id: H, name: 'Leo', has_pin: false, points: 0 },
+];
+const vacation = (id, start, end, memberIds) => ({ id, start_date: start, end_date: end, member_ids: memberIds, created_at: '2026-01-01T00:00:00Z' });
+const vacationsCardNode = () => walk(env.$app).find((n) => n.tagName === 'H3' && n.textContent === 'Vacations').parentNode;
+const vacationRows = () => walk(vacationsCardNode()).filter((n) => n.tagName === 'LI');
+const vacationForm = () => walk(vacationsCardNode()).find((n) => n.tagName === 'FORM');
+const vacationInput = (name) => walk(vacationForm()).find((n) => n.tagName === 'INPUT' && n.name === name);
+const memberBox = (name) => walk(vacationForm()).find((n) => n.tagName === 'LABEL' && n.textContent === name).children.find((n) => n.tagName === 'INPUT');
+const openUnlockedFamily = async () => {
+  srv.adminPinSet = true;
+  await loadApp();
+  await openFamily();
+  await unlock('9999');
+};
+const locked = () => assert.match(text(), /Enter the admin PIN to manage the family\./);
+
+test('vacations 2.1: with none the card says so and offers Start date, End date, a checkbox per member and Add vacation', async () => {
+  srv.members = TWO;
+  await loadApp();
+  await openFamily();
+  assert.equal(vacationsCardNode().children.some((n) => n.tagName === 'P' && n.textContent === 'No vacations yet.'), true);
+  assert.equal(vacationRows().length, 0);
+  assert.match(vacationForm().textContent, /Start date/);
+  assert.match(vacationForm().textContent, /End date/);
+  assert.equal(vacationInput('start_date').type, 'date');
+  assert.equal(vacationInput('end_date').type, 'date');
+  assert.deepEqual(walk(vacationForm()).filter((n) => n.tagName === 'INPUT' && n.type === 'checkbox').map((n) => n.value), ['m-maya', 'm-leo']);
+  assert.equal(memberBox('Leo').type, 'checkbox');
+  assert.equal(buttons(vacationForm(), 'Add vacation').length, 1);
+  assert.equal(calls.some((c) => c.method === 'GET' && c.path === `${HP}/vacations`), true);
+});
+
+test('vacations 2.1: each vacation shows its dates and its members\' names', async () => {
+  srv.members = TWO;
+  srv.vacations = [vacation('v1', '2026-12-20', '2026-12-27', ['m-maya', 'm-leo']), vacation('v2', '2027-01-05', '2027-01-06', ['m-leo'])];
+  await loadApp();
+  await openFamily();
+  assert.deepEqual(vacationRows().map((li) => li.children.slice(0, 2).map((n) => n.textContent)),
+    [['2026-12-20 \u2013 2026-12-27', 'Maya, Leo'], ['2027-01-05 \u2013 2027-01-06', 'Leo']]);
+  assert.doesNotMatch(vacationsCardNode().textContent, /No vacations yet\./);
+});
+
+test('vacations 2.1: with no family members the form is replaced by Add a family member first.', async () => {
+  srv.members = [];
+  await loadApp();
+  await openFamily();
+  assert.match(vacationsCardNode().textContent, /Add a family member first\./);
+  assert.equal(vacationForm(), undefined);
+  assert.equal(buttons(vacationsCardNode(), 'Add vacation').length, 0);
+});
+
+test('vacations 2.2: Add vacation POSTs {start_date, end_date, member_ids} with X-Admin-PIN and the list shows the new vacation', async () => {
+  srv.members = TWO;
+  srv.createVacation = (q) => {
+    const v = vacation('v-new', q.body.start_date, q.body.end_date, q.body.member_ids);
+    srv.vacations = [...srv.vacations, v];
+    return [201, v];
+  };
+  await openUnlockedFamily();
+  vacationInput('start_date').value = '2026-12-20';
+  vacationInput('end_date').value = '2026-12-27';
+  memberBox('Leo').checked = true;
+  await submit(vacationForm());
+  const post = calls.find((c) => c.method === 'POST' && c.path === `${HP}/vacations`);
+  assert.deepEqual(post.body, { start_date: '2026-12-20', end_date: '2026-12-27', member_ids: ['m-leo'] });
+  assert.equal(post.headers['X-Admin-PIN'], '9999');
+  assert.deepEqual(vacationRows().map((li) => li.children.slice(0, 2).map((n) => n.textContent)), [['2026-12-20 \u2013 2026-12-27', 'Leo']]);
+});
+
+test('vacations 2.2: a refusal shows the server\'s text inline and keeps the dates and ticked members; nothing is validated client side', async () => {
+  srv.members = TWO;
+  srv.createVacation = () => [422, { error: { code: 'validation_failed', message: 'One or more fields are invalid.', fields: { start_date: 'Start date must be today or later.' } } }];
+  await loadApp();
+  await openFamily();
+  vacationInput('start_date').value = '2020-01-01';
+  vacationInput('end_date').value = '2019-01-01';
+  memberBox('Maya').checked = true;
+  await submit(vacationForm());
+  const alert = walk(vacationForm()).find((n) => n.getAttribute('role') === 'alert');
+  assert.equal(alert.textContent, 'Start date must be today or later.');
+  assert.equal(vacationInput('start_date').value, '2020-01-01');
+  assert.equal(vacationInput('end_date').value, '2019-01-01');
+  assert.equal(memberBox('Maya').checked, true);
+  assert.equal(memberBox('Leo').checked, false);
+  assert.equal(calls.filter((c) => c.method === 'POST' && c.path === `${HP}/vacations`).length, 1);
+});
+
+test('vacations 2.2: an empty member list is sent as is and the server\'s refusal is shown', async () => {
+  srv.members = TWO;
+  srv.createVacation = () => [422, { error: { code: 'validation_failed', message: 'One or more fields are invalid.', fields: { member_ids: 'Pick at least one member.' } } }];
+  await loadApp();
+  await openFamily();
+  await submit(vacationForm());
+  const post = calls.find((c) => c.method === 'POST' && c.path === `${HP}/vacations`);
+  assert.deepEqual(post.body, { start_date: '', end_date: '', member_ids: [] });
+  assert.match(vacationForm().textContent, /Pick at least one member\./);
+});
+
+test('vacations 2.3: Remove confirms with Sure?, DELETEs the vacation with X-Admin-PIN and the row disappears', async () => {
+  srv.members = TWO;
+  srv.vacations = [vacation('v1', '2026-12-20', '2026-12-27', ['m-maya']), vacation('v2', '2027-01-05', '2027-01-06', ['m-leo'])];
+  await openUnlockedFamily();
+  const remove = buttons(vacationRows()[0], 'Remove')[0];
+  await click(remove);
+  assert.equal(remove.textContent, 'Sure?');
+  assert.equal(calls.filter((c) => c.method === 'DELETE').length, 0, 'first click only arms');
+  await click(remove);
+  const del = calls.filter((c) => c.method === 'DELETE');
+  assert.deepEqual(del.map((c) => c.path), [`${HP}/vacations/v1`]);
+  assert.equal(del[0].headers['X-Admin-PIN'], '9999');
+  assert.deepEqual(vacationRows().map((li) => li.children[0].textContent), ['2027-01-05 \u2013 2027-01-06']);
+});
+
+test('vacations 2.4: a wrong_pin on the vacations load returns the tab to its unlock form', async () => {
+  srv.members = TWO;
+  srv.listVacations = () => err(403, 'wrong_pin', 'Wrong PIN.');
+  await openUnlockedFamily();
+  locked();
+  assert.equal(walk(env.$app).some((n) => n.tagName === 'H3' && n.textContent === 'Vacations'), false);
+});
+
+test('vacations 2.4: a wrong_pin on Add vacation returns the tab to its unlock form', async () => {
+  srv.members = TWO;
+  srv.createVacation = () => err(403, 'wrong_pin', 'Wrong PIN.');
+  await openUnlockedFamily();
+  await submit(vacationForm());
+  locked();
+  assert.equal(walk(env.$app).some((n) => n.tagName === 'H3' && n.textContent === 'Vacations'), false);
+});
+
+test('vacations 2.4: an admin_pin_required on Remove returns the tab to its unlock form', async () => {
+  srv.members = TWO;
+  srv.vacations = [vacation('v1', '2026-12-20', '2026-12-27', ['m-maya'])];
+  srv.deleteVacation = () => err(403, 'admin_pin_required', 'Admin PIN required.');
+  await openUnlockedFamily();
+  const remove = buttons(vacationRows()[0], 'Remove')[0];
+  await click(remove);
+  await click(remove);
+  locked();
+  assert.equal(walk(env.$app).some((n) => n.tagName === 'H3' && n.textContent === 'Vacations'), false);
+});
+
+test('vacations 2.4: any other failure of the vacations load shows an inline error in the card and the rest of the tab renders', async () => {
+  srv.members = TWO;
+  srv.listVacations = () => err(500, 'internal', 'boom');
+  await loadApp();
+  await openFamily();
+  assert.match(vacationsCardNode().textContent, /Could not load vacations\. Reload to try again\./);
+  assert.doesNotMatch(vacationsCardNode().textContent, /No vacations yet\./);
+  assert.equal(buttons(env.$app, 'History').length, 2, 'the family list still renders');
+  assert.equal(buttons(env.$app, 'Add member').length, 1);
+  assert.match(text(), /Admin PIN/);
+});
+
+// holdGet stalls the next GET of path until release() is called, then answers it
+// as the server would: the read is in flight while the test acts.
+const holdGet = (path) => {
+  const real = globalThis.fetch;
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  let held = false;
+  globalThis.fetch = async (url, init) => {
+    if (!held && init.method === 'GET' && url.replace(/^\/api\/v1/, '').split('?')[0] === path) {
+      held = true;
+      await gate;
+    }
+    return real(url, init);
+  };
+  return { release: async () => { release(); await settle(); }, isHeld: () => held };
+};
+const addVacation = async () => {
+  vacationInput('start_date').value = '2026-12-20';
+  vacationInput('end_date').value = '2026-12-27';
+  memberBox('Leo').checked = true;
+  await submit(vacationForm());
+};
+const stubCreateOK = () => {
+  srv.createVacation = (q) => {
+    const v = vacation('v-new', q.body.start_date, q.body.end_date, q.body.member_ids);
+    srv.vacations = [...srv.vacations, v];
+    return [201, v];
+  };
+};
+
+test('vacations 2.4: a refresh that answers after a refused PIN does not paint the card over the unlock form', async () => {
+  srv.members = TWO;
+  srv.vacations = [vacation('v1', '2026-12-01', '2026-12-02', ['m-maya'])];
+  stubCreateOK();
+  srv.deleteVacation = () => err(403, 'wrong_pin', 'Wrong PIN.');
+  await openUnlockedFamily();
+  const oldRemove = buttons(vacationRows()[0], 'Remove')[0];
+  const hold = holdGet(`${HP}/vacations`);
+  await addVacation(); // the post-Add refresh is now in flight, its vacations GET held
+  assert.equal(hold.isHeld(), true);
+  await click(oldRemove);
+  await click(oldRemove); // confirmed: the DELETE is refused with wrong_pin
+  locked();
+  await hold.release();
+  locked();
+  assert.equal(walk(env.$app).some((n) => n.tagName === 'H3' && n.textContent === 'Vacations'), false);
+  assert.equal(walk(env.$app).some((n) => n.tagName === 'FORM' && n.textContent.includes('Add vacation')), false);
+});
+
+test('vacations 2.4: a tab load that answers after a member view opened does not replace the view', async () => {
+  srv.members = TWO;
+  stubCreateOK();
+  await openUnlockedFamily();
+  const hold = holdGet(`${HP}/vacations`);
+  await addVacation();
+  await click(buttons(env.$app, 'History')[0]);
+  assert.match(text(), /Points history/);
+  await hold.release();
+  assert.match(text(), /Points history/);
+  assert.equal(walk(env.$app).some((n) => n.tagName === 'H3' && n.textContent === 'Vacations'), false);
+});
+
+test('vacations 2.2: after a successful Add the form stays unsubmittable until the refresh replaces it: one POST', async () => {
+  srv.members = TWO;
+  stubCreateOK();
+  await openUnlockedFamily();
+  const hold = holdGet(`${HP}/vacations`);
+  await addVacation();
+  assert.equal(hold.isHeld(), true);
+  assert.equal(buttons(vacationForm(), 'Add vacation')[0].disabled, true);
+  await submit(vacationForm()); // a second click (or Enter) while the refresh is pending
+  assert.equal(calls.filter((c) => c.method === 'POST' && c.path === `${HP}/vacations`).length, 1);
+  await hold.release();
+  assert.equal(calls.filter((c) => c.method === 'POST' && c.path === `${HP}/vacations`).length, 1);
+  assert.equal(vacationRows().length, 1, 'the refreshed list shows the new vacation');
+  assert.equal(buttons(vacationForm(), 'Add vacation')[0].disabled, false, 'the replacing form is usable');
+});
+
+test('vacations 2.2: a 404 on Add shows its message inline, keeps the dates and ticked members and re-enables Add', async () => {
+  srv.members = TWO;
+  srv.createVacation = () => err(404, 'not_found', 'Member not found.');
+  await openUnlockedFamily();
+  await addVacation();
+  const alert = walk(vacationForm()).find((n) => n.getAttribute('role') === 'alert');
+  assert.equal(alert.textContent, 'Member not found.');
+  assert.equal(vacationInput('start_date').value, '2026-12-20');
+  assert.equal(vacationInput('end_date').value, '2026-12-27');
+  assert.equal(memberBox('Leo').checked, true);
+  assert.equal(buttons(vacationForm(), 'Add vacation')[0].disabled, false);
 });

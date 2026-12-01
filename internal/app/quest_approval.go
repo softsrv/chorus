@@ -382,12 +382,14 @@ func payCombos(ctx context.Context, qtx *db.Queries, householdID, questID uuid.U
 // ended, the cooldown is cancelled and the chore is available again right
 // away. The quest's holder and the member's approved completions are
 // untouched. The streak step the completion made at mark-done is undone in
-// the same transaction,
-// even when a later mark-done of the quest came after it: the member's
-// streak for the quest is recomputed from their remaining pending and
-// approved completions (RecomputeMemberQuestStreak), which also renumbers
-// their other pending completions of the quest; approved ones keep their
-// streak count and paid bonuses. With no completion left the streak is
+// the same transaction, even when a later mark-done of the quest came after
+// it: the member's streak for the quest is recomputed
+// (RecomputeMemberQuestStreak). The completions before the rejected one keep
+// the counts mark-done stored; the pending and approved ones after it are
+// stepped again from the last earlier one by the mark-done rule, against the
+// vacations that exist now, and their pending completions are renumbered
+// (approved ones keep their streak count and paid bonuses). With no
+// completion left the streak is
 // removed. Admin only, behind the admin PIN once one is set. A completion
 // that is not pending (or not in this household) is ErrNotFound.
 //
@@ -425,7 +427,7 @@ func (s *QuestService) Reject(ctx context.Context, userID, householdID, completi
 	}
 	if row.MemberID != nil {
 		if err := qtx.RecomputeMemberQuestStreak(ctx, db.RecomputeMemberQuestStreakParams{
-			HouseholdID: householdID, MemberID: *row.MemberID, QuestID: row.QuestID,
+			HouseholdID: householdID, MemberID: *row.MemberID, QuestID: row.QuestID, CompletionID: completionID,
 		}); err != nil {
 			return Completion{}, fmt.Errorf("recompute streak: %w", err)
 		}

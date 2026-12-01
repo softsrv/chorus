@@ -28,6 +28,9 @@ type Querier interface {
 	AbandonQuest(ctx context.Context, arg AbandonQuestParams) (HouseholdQuest, error)
 	AddHouseholdMember(ctx context.Context, arg AddHouseholdMemberParams) error
 	AddMemberPoints(ctx context.Context, arg AddMemberPointsParams) (FamilyMember, error)
+	// Puts one member on a vacation. A vacation or member of another household
+	// (or none) breaks a composite foreign key and nothing is written.
+	AddVacationMember(ctx context.Context, arg AddVacationMemberParams) error
 	// Approves one pending completion. The completion is locked first and its
 	// status re-read under the lock, so of two concurrent approvals exactly one
 	// gets a row. The quest is not touched: its cooldown already started at
@@ -55,8 +58,12 @@ type Querier interface {
 	// waiting for approval. Their quest_completion_members row goes. Where they
 	// marked it done, the marker moves first to the earliest remaining recorded
 	// member (added_at, then member_id), so the item stays listed and
-	// approvable and the marker key is never nulled under it; the rest are paid
-	// as the remaining n at approval. A completion with no recorded member left
+	// approvable and the marker key is never nulled under it (its
+	// streak_run_count is cleared: the saved count was the leaving member's
+	// place in their streak, not the new owner's, so a later reject steps the
+	// row forward from the new owner's own last saved count, as it does legacy
+	// history; its streak_count award snapshot stays); the rest
+	// are paid as the remaining n at approval. A completion with no recorded member left
 	// (a lone member's, or one recorded before quest sharing) is cancelled. No
 	// points move. As on reject, a quest whose running cooldown a cancelled
 	// completion started (the quest's completed_at is its done_at, available_at
@@ -118,6 +125,13 @@ type Querier interface {
 	// unique index); the caller then reads the existing request.
 	CreateRewardRedemption(ctx context.Context, arg CreateRewardRedemptionParams) (RewardRedemption, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
+	// Vacations: the admin's household-local date ranges and the members on each.
+	// A vacation extends the streak of the members it names (the function
+	// quest_streak_effective_expiry, read by MarkQuestDone and
+	// RecomputeMemberQuestStreak). Every statement is keyed by household_id.
+	// Stores a vacation of the household. start_date and end_date are local
+	// dates in the household's timezone, both included.
+	CreateVacation(ctx context.Context, arg CreateVacationParams) (HouseholdVacation, error)
 	DeleteAdminPin(ctx context.Context, householdID uuid.UUID) (int64, error)
 	DeleteComboQuests(ctx context.Context, arg DeleteComboQuestsParams) error
 	DeleteEvent(ctx context.Context, arg DeleteEventParams) (int64, error)
@@ -144,6 +158,7 @@ type Querier interface {
 	DeleteStalePasswordResetTokens(ctx context.Context) (int64, error)
 	DeleteStaleVerificationCodes(ctx context.Context) (int64, error)
 	DeleteUserByID(ctx context.Context, id uuid.UUID) error
+	DeleteVacation(ctx context.Context, arg DeleteVacationParams) (int64, error)
 	// The household's part of the end-of-day rule (INT-0176), at now: every held
 	// quest of the household whose claim has run out (claim_expires_at at or
 	// before now) goes back to the pool exactly as ExpireQuestClaim leaves it:
@@ -331,6 +346,9 @@ type Querier interface {
 	// family_members: a redemption's points move only on approval, through
 	// creditPoints in the service layer.
 	ListRewardLibrary(ctx context.Context) ([]RewardLibrary, error)
+	// The household's vacations, earliest start first, with the ids of the
+	// members on each (an empty array when none).
+	ListVacations(ctx context.Context, householdID uuid.UUID) ([]ListVacationsRow, error)
 	LockAccount(ctx context.Context, arg LockAccountParams) error
 	// Locks, in one statement and in id order, every combo of the household that
 	// contains the quest. Concurrent approvals touching the same combo serialize
@@ -396,12 +414,22 @@ type Querier interface {
 	// and cleared here are the committed ones.
 	//
 	// The same statement moves the member's streak for the quest (streaked):
-	// the marker's count+1 when marked done by its expires_at, else 1, with a new expires_at
-	// of local midnight starting the day after 2 x repeat_days days from today.
+	// the marker's count+1 when marked done by the streak's effective expiry,
+	// else 1, with a new expires_at of local midnight starting the day after
+	// 2 x repeat_days days from today. The effective expiry is the stored
+	// expires_at, or later when a vacation of the member extends it
+	// (quest_streak_effective_expiry: a vacation that starts on or before the
+	// local date of expires_at and ends on or after the local date of
+	// last_done_at, the previous completion, gives a fresh window counted from
+	// the day after its end date; it never shortens the window). It is read now
+	// and stored nowhere, so deleting a vacation takes its protection away at
+	// once. The stored expires_at written is always the plain one.
 	// (prev_* still records the step it replaces; a reject no longer reads it
 	// but recomputes the streak: RecomputeMemberQuestStreak.) The completion
-	// stores the resulting count (streak_count), so its approval,
-	// however late, pays the streak as of this mark-done. The streak write
+	// stores the resulting count twice: streak_count, the snapshot its approval,
+	// however late, pays the streak from, and streak_run_count, its live place in
+	// the running streak, which a reject steps from (RecomputeMemberQuestStreak;
+	// NULL on a completion recorded before migration 000027). The streak write
 	// touches only member_quest_streaks: never available_at or the cooldown.
 	MarkQuestDone(ctx context.Context, arg MarkQuestDoneParams) (MarkQuestDoneRow, error)
 	// Conditional on used_at IS NULL so two concurrent redemptions can't both succeed.
@@ -418,19 +446,55 @@ type Querier interface {
 	// age limits. Filters family_members, households and household_quests by
 	// household_id.
 	QuestMemberAgeEligible(ctx context.Context, arg QuestMemberAgeEligibleParams) (bool, error)
-	// Rebuilds the member's streak for the quest from the completions that still
-	// count: theirs, pending or approved, marked done since streaks existed
-	// (streak_count set), in done_at order. It replaces undoing one stored step,
-	// so a reject undoes its completion's step even when a later mark-done came
-	// after it. The mark-done rule is replayed: a completion continues the
-	// streak (count+1) when marked done by the previous one's expires_at, else
-	// starts it again at 1; each expires_at is quest_streak_expires_at(done_at,
-	// household timezone, repeat_days). member_quest_streaks gets the last
-	// completion's count, done_at and expiry, or the row is deleted when no
-	// completion counts. Pending completions get their replayed streak_count;
-	// approved ones keep theirs, so bonuses already paid stay paid. Writes only
-	// member_quest_streaks and quest_completions.streak_count: never the quest
-	// or its cooldown. The caller holds the member row's lock.
+	// Brings the member's streak for the quest up to date after the completion
+	// id (completion_id, already rejected) left it. The member's completions
+	// that still count are theirs, pending or approved, marked done since
+	// streaks existed (streak_count set), in (done_at, id) order.
+	//
+	// A completion keeps two counts. streak_count is the award snapshot: what
+	// mark-done stored and what its approval pays from; only a pending
+	// completion's is ever rewritten here, an approved one's never.
+	// streak_run_count is its saved live position in the member's running
+	// streak: mark-done writes both alike, and this statement steps the saved one
+	// for the completions that have it. NULL means legacy: marked done before
+	// migration 000027, or handed to another member when its marker left the
+	// household (CancelMemberPendingCompletions), so no saved count was recorded
+	// for the member who owns it. A saved count is trusted only for the member
+	// it was recorded for. A legacy completion's streak_count is never read as a live count (an
+	// approved one's can be stale), and its streak_run_count stays NULL.
+	//
+	// With no saved count before the rejected completion (legacy history only),
+	// the legacy completions are replayed exactly as before vacations: all of
+	// them, from the first, each continuing the streak (count+1) when marked done by
+	// the previous one's plain expiry, quest_streak_expires_at(done_at,
+	// household timezone, repeat_days), else starting again at 1; a pending one
+	// gets its replayed streak_count, an approved one keeps its own.
+	//
+	// Completions with a saved count are not re-decided when they are before the
+	// rejected one: they keep their counts, so a vacation deleted or created
+	// since never rewrites a step already earned. The base is the latest
+	// surviving completion before the rejected one that has a saved count (the
+	// member's own: a handover clears it), however many completions without one
+	// sit between it and the rejected one; its count is its streak_run_count,
+	// read, not replayed. Every surviving completion after the base, those
+	// without a saved count included (handed over, or legacy), is stepped from
+	// it, in (done_at, id) order, by the rule mark-done uses now: one continues
+	// the streak (the base's count, +1 for each completion after it) when marked
+	// done by the previous one's effective expiry, else starts it again at 1.
+	// A saved count that belongs to another member is never borrowed: a handed
+	// over completion's is NULL, and it is replayed like any other. Completions
+	// with no saved count stay NULL, only a pending one's streak_count is
+	// rewritten. When no completion before the rejected one has a saved count
+	// there is no base: the legacy replay above is the start and every later
+	// completion steps from its end. Each effective expiry is the plain one, or
+	// later when a vacation of the member extends it
+	// (quest_streak_effective_expiry, the same function mark-done uses); with no
+	// base a legacy completion's step uses the plain expiry.
+	// member_quest_streaks gets the last surviving completion's live count,
+	// done_at and plain expiry, or the row is deleted when no completion counts.
+	// Writes only member_quest_streaks and those two columns of
+	// quest_completions: never the quest or its cooldown. The caller holds the
+	// member row's lock.
 	RecomputeMemberQuestStreak(ctx context.Context, arg RecomputeMemberQuestStreakParams) error
 	// Rejects one pending completion: no points. If it started the quest's
 	// running cooldown (the quest's completed_at is its done_at) and that
