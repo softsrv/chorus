@@ -739,9 +739,18 @@ FROM rejected r;
 -- re-decided, so a vacation deleted or created since never rewrites them.
 -- Those after it are stepped again from the last surviving earlier
 -- completion (base), by the rule mark-done uses now: a completion continues
--- the streak (the base's stored count, +1 for each completion after it)
--- when marked done by the previous one's effective expiry, else starts it
--- again at 1; with no earlier completion the first later one starts at 1.
+-- the streak (the base's count, +1 for each completion after it) when
+-- marked done by the previous one's effective expiry, else starts it again
+-- at 1; with no earlier completion the first later one starts at 1.
+-- The base's count is its stored streak_count only when it is pending: a
+-- pending completion's count is kept current (mark-done writes it and this
+-- statement renumbers it). An approved one's stored count is the snapshot
+-- its approval paid from; a reject cannot rewrite it, so it can be higher
+-- than the chain it now sits in earns (an earlier completion it counted on
+-- was rejected). Its count is therefore replayed from the surviving
+-- completions themselves (counted_all: the whole surviving chain stepped
+-- from its first completion, by the vacations that exist now), never read
+-- back from the snapshot.
 -- Each plain expiry is quest_streak_expires_at(done_at, household timezone,
 -- repeat_days); its effective expiry is that, or later when a vacation of
 -- the member extends it (quest_streak_effective_expiry, the same function
@@ -750,10 +759,10 @@ FROM rejected r;
 -- member_quest_streaks gets the last surviving completion's count, done_at
 -- and plain expiry, or the row is deleted when no completion counts.
 -- Pending completions after the rejected one get their re-stepped
--- streak_count; approved ones and everything before it keep theirs, so
--- bonuses already paid stay paid. Writes only member_quest_streaks and
--- quest_completions.streak_count: never the quest or its cooldown. The
--- caller holds the member row's lock.
+-- streak_count; approved ones and everything before it keep theirs
+-- unchanged, so bonuses already paid stay paid. Writes only
+-- member_quest_streaks and quest_completions.streak_count: never the quest
+-- or its cooldown. The caller holds the member row's lock.
 WITH rejected AS (
     SELECT rc.id, rc.done_at
     FROM quest_completions rc
@@ -769,30 +778,45 @@ WITH rejected AS (
     WHERE c.household_id = sqlc.arg(household_id)::uuid AND c.member_id = sqlc.arg(member_id)::uuid
       AND c.quest_id = sqlc.arg(quest_id)::uuid
       AND c.status IN ('pending', 'approved') AND c.streak_count IS NOT NULL
-), base AS (
-    SELECT s.id, s.status, s.done_at, s.streak_count, s.expires_at
-    FROM survivors s
-    WHERE s.before_rejected
-    ORDER BY s.done_at DESC, s.id DESC
-    LIMIT 1
-), chain AS (
-    SELECT b.id, b.status, b.done_at, b.expires_at, true AS is_base
-    FROM base b
-    UNION ALL
-    SELECT s.id, s.status, s.done_at, s.expires_at, false AS is_base
-    FROM survivors s
-    WHERE NOT s.before_rejected
 ), effective AS (
-    SELECT ch.id, ch.status, ch.done_at, ch.expires_at, ch.is_base,
+    SELECT s.id, s.status, s.done_at, s.streak_count, s.before_rejected, s.expires_at,
            quest_streak_effective_expiry(
                sqlc.arg(household_id)::uuid, sqlc.arg(member_id)::uuid, sqlc.arg(quest_id)::uuid,
-               ch.done_at, ch.expires_at
+               s.done_at, s.expires_at
            ) AS effective_expires_at
-    FROM chain ch
-), stepped AS (
-    SELECT e.id, e.status, e.done_at, e.expires_at, e.is_base,
+    FROM survivors s
+), stepped_all AS (
+    SELECT e.id, e.done_at,
            CASE WHEN e.done_at <= LAG(e.effective_expires_at) OVER (ORDER BY e.done_at, e.id) THEN 0 ELSE 1 END AS starts
     FROM effective e
+), runs_all AS (
+    SELECT sa.id, sa.done_at,
+           SUM(sa.starts) OVER (ORDER BY sa.done_at, sa.id) AS run
+    FROM stepped_all sa
+), counted_all AS (
+    SELECT ra.id,
+           (ROW_NUMBER() OVER (PARTITION BY ra.run ORDER BY ra.done_at, ra.id))::int AS count
+    FROM runs_all ra
+), base AS (
+    SELECT e.id, e.status, e.done_at, e.expires_at, e.effective_expires_at,
+           CASE WHEN e.status = 'pending' THEN e.streak_count
+                ELSE (SELECT ca.count FROM counted_all ca WHERE ca.id = e.id)
+           END AS streak_count
+    FROM effective e
+    WHERE e.before_rejected
+    ORDER BY e.done_at DESC, e.id DESC
+    LIMIT 1
+), chain AS (
+    SELECT b.id, b.status, b.done_at, b.expires_at, b.effective_expires_at, true AS is_base
+    FROM base b
+    UNION ALL
+    SELECT e.id, e.status, e.done_at, e.expires_at, e.effective_expires_at, false AS is_base
+    FROM effective e
+    WHERE NOT e.before_rejected
+), stepped AS (
+    SELECT ch.id, ch.status, ch.done_at, ch.expires_at, ch.is_base,
+           CASE WHEN ch.done_at <= LAG(ch.effective_expires_at) OVER (ORDER BY ch.done_at, ch.id) THEN 0 ELSE 1 END AS starts
+    FROM chain ch
 ), runs AS (
     SELECT st.id, st.status, st.done_at, st.expires_at, st.is_base,
            SUM(st.starts) OVER (ORDER BY st.done_at, st.id) AS run
