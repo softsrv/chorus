@@ -73,6 +73,14 @@ Await inside an owning caller (for example, an `action` or `form` callback) or r
 
 This is a token check, not a JS parser or a browser-flow test. It does not resolve shadowed bindings, arbitrary aliases, named callback handoffs, higher-order or dynamic calls (including the shared `views` object), or general promise-producing expressions. It does not prove that a forwarding caller or handler ultimately reports the failure.
 
+## Persisted failure cause and owner
+
+The existing `ci` Go unit step runs `TestFailuresRecordCauseAndOwner`. It replays versioned up migrations in numeric order and requires `<flag>_cause` and `<flag>_owner` beside non-integer-counter columns named `broken`, `failed`, `failure`, `stopped`, or `errored`, or ending in `_broken`, `_failed`, `_stopped`, or `_errored`. It reports unsupported schema changes rather than guessing the final shape.
+
+In `db/queries`, each `UPDATE`, explicit-column `INSERT … VALUES` row, or `ON CONFLICT DO UPDATE` arm that can set a tracked flag must supply both companions in that arm. The guard follows write targets in CTEs, rejects obviously empty values and unsupported writes to tracked tables, and reports `file:line`. A literal `false` resets a boolean flag without requiring a diagnosis. An insert may omit a tracked flag only when the final schema proves the omission is healthy (for example, a boolean `DEFAULT false`).
+
+This is a source check, not a PostgreSQL execution test. It does not validate values bound at runtime, the meaning of a cause or owner, historical migration writes, ad hoc Go SQL, free-form status enums, or logging.
+
 ## Architecture
 
 Architecture documentation is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); architecture decisions are in [docs/adr/](docs/adr/).

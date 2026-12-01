@@ -38,4 +38,5 @@ Deploying untested images or pushing container images prior to test completion r
 - `.github/workflows/ci.yml`: `ci` (including the `Go lint` step, with a 10-minute timeout), `docker-build-push`, `docker-build-only`
 - `.github/workflows/docker-image.yml`: `build` job, `System tests (Docker image)` step
 - `internal/archtest/codeowners_test.go`: `TestCodeowners`
+- `internal/archtest/failure_cause_test.go`: `TestFailuresRecordCauseAndOwner` checks the final migrated failure-flag inventory and same-write cause/owner assignments in application SQL; it does not execute SQL or validate bound values.
 - `Makefile`: `check`, `test-system-image`
