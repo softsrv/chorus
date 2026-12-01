@@ -1,5 +1,6 @@
 -- 000027_household_vacations.up.sql
--- Vacation mode. Expand only: no existing table or function is altered.
+-- Vacation mode. Expand only: one nullable column is added, no existing
+-- table is otherwise altered and no function is replaced.
 
 -- 1. A vacation: the household-local dates start_date through end_date,
 --    both included, in households.timezone.
@@ -87,3 +88,16 @@ BEGIN
     RETURN v_expiry;
 END;
 $$;
+
+-- 4. A completion's live place in the member's running streak. streak_count
+--    stays the award snapshot (what mark-done stored and its approval pays
+--    from, never rewritten once approved); streak_run_count is the count a
+--    reject steps later completions from. Mark-done writes both alike.
+--    Backfilled from streak_count: until now it was the only count. NULL for
+--    completions marked done before streaks, like streak_count.
+ALTER TABLE quest_completions
+    ADD COLUMN streak_run_count INT CHECK (streak_run_count >= 1);
+
+UPDATE quest_completions
+SET streak_run_count = streak_count
+WHERE streak_count IS NOT NULL;

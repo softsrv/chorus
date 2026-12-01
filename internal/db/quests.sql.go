@@ -1163,8 +1163,8 @@ WITH done AS (
         updated_at = NOW()
     RETURNING quest_id, count
 ), recorded AS (
-    INSERT INTO quest_completions (id, household_id, quest_id, member_id, done_at, status, streak_count)
-    SELECT $4::uuid, d.household_id, d.id, $3::uuid, NOW(), 'pending', s.count
+    INSERT INTO quest_completions (id, household_id, quest_id, member_id, done_at, status, streak_count, streak_run_count)
+    SELECT $4::uuid, d.household_id, d.id, $3::uuid, NOW(), 'pending', s.count, s.count
     FROM done d
     JOIN streaked s ON s.quest_id = d.id
     RETURNING id, household_id
@@ -1260,8 +1260,9 @@ type MarkQuestDoneRow struct {
 // once. The stored expires_at written is always the plain one.
 // (prev_* still records the step it replaces; a reject no longer reads it
 // but recomputes the streak: RecomputeMemberQuestStreak.) The completion
-// stores the resulting count (streak_count), so its approval,
-// however late, pays the streak as of this mark-done. The streak write
+// stores the resulting count twice: streak_count, the snapshot its approval,
+// however late, pays the streak from, and streak_run_count, its live place in
+// the running streak, which a reject steps from (RecomputeMemberQuestStreak). The streak write
 // touches only member_quest_streaks: never available_at or the cooldown.
 func (q *Queries) MarkQuestDone(ctx context.Context, arg MarkQuestDoneParams) (MarkQuestDoneRow, error) {
 	row := q.db.QueryRow(ctx, markQuestDone,
@@ -1374,7 +1375,7 @@ WITH rejected AS (
     FROM quest_completions rc
     WHERE rc.household_id = $1::uuid AND rc.id = $4::uuid
 ), survivors AS (
-    SELECT c.id, c.status, c.done_at, c.streak_count,
+    SELECT c.id, c.status, c.done_at, c.streak_run_count,
            ((c.done_at, c.id) < (r.done_at, r.id)) AS before_rejected,
            quest_streak_expires_at(c.done_at, h.timezone, q.repeat_days) AS expires_at
     FROM quest_completions c
@@ -1383,31 +1384,16 @@ WITH rejected AS (
     CROSS JOIN rejected r
     WHERE c.household_id = $1::uuid AND c.member_id = $2::uuid
       AND c.quest_id = $3::uuid
-      AND c.status IN ('pending', 'approved') AND c.streak_count IS NOT NULL
+      AND c.status IN ('pending', 'approved') AND c.streak_run_count IS NOT NULL
 ), effective AS (
-    SELECT s.id, s.status, s.done_at, s.streak_count, s.before_rejected, s.expires_at,
+    SELECT s.id, s.status, s.done_at, s.streak_run_count, s.before_rejected, s.expires_at,
            quest_streak_effective_expiry(
                $1::uuid, $2::uuid, $3::uuid,
                s.done_at, s.expires_at
            ) AS effective_expires_at
     FROM survivors s
-), stepped_all AS (
-    SELECT e.id, e.done_at,
-           CASE WHEN e.done_at <= LAG(e.effective_expires_at) OVER (ORDER BY e.done_at, e.id) THEN 0 ELSE 1 END AS starts
-    FROM effective e
-), runs_all AS (
-    SELECT sa.id, sa.done_at,
-           SUM(sa.starts) OVER (ORDER BY sa.done_at, sa.id) AS run
-    FROM stepped_all sa
-), counted_all AS (
-    SELECT ra.id,
-           (ROW_NUMBER() OVER (PARTITION BY ra.run ORDER BY ra.done_at, ra.id))::int AS count
-    FROM runs_all ra
 ), base AS (
-    SELECT e.id, e.status, e.done_at, e.expires_at, e.effective_expires_at,
-           CASE WHEN e.status = 'pending' THEN e.streak_count
-                ELSE (SELECT ca.count FROM counted_all ca WHERE ca.id = e.id)
-           END AS streak_count
+    SELECT e.id, e.status, e.done_at, e.expires_at, e.effective_expires_at, e.streak_run_count
     FROM effective e
     WHERE e.before_rejected
     ORDER BY e.done_at DESC, e.id DESC
@@ -1430,7 +1416,7 @@ WITH rejected AS (
 ), counted AS (
     SELECT r.id, r.status, r.done_at, r.expires_at, r.is_base,
            (ROW_NUMBER() OVER (PARTITION BY r.run ORDER BY r.done_at, r.id)
-            + CASE WHEN r.run = 1 THEN COALESCE((SELECT b.streak_count - 1 FROM base b), 0) ELSE 0 END)::int AS count
+            + CASE WHEN r.run = 1 THEN COALESCE((SELECT b.streak_run_count - 1 FROM base b), 0) ELSE 0 END)::int AS count
     FROM runs r
 ), latest AS (
     SELECT k.done_at, k.expires_at, k.count
@@ -1439,10 +1425,13 @@ WITH rejected AS (
     LIMIT 1
 ), renumbered AS (
     UPDATE quest_completions c
-    SET streak_count = k.count
+    SET streak_run_count = k.count,
+        streak_count = CASE WHEN k.status = 'pending' THEN k.count ELSE c.streak_count END
     FROM counted k
     WHERE c.household_id = $1::uuid AND c.id = k.id
-      AND NOT k.is_base AND k.status = 'pending' AND c.streak_count IS DISTINCT FROM k.count
+      AND NOT k.is_base
+      AND (c.streak_run_count IS DISTINCT FROM k.count
+           OR (k.status = 'pending' AND c.streak_count IS DISTINCT FROM k.count))
     RETURNING c.id
 ), kept AS (
     INSERT INTO member_quest_streaks (
@@ -1478,35 +1467,35 @@ type RecomputeMemberQuestStreakParams struct {
 // Brings the member's streak for the quest up to date after the completion
 // id (completion_id, already rejected) left it. The member's completions
 // that still count are theirs, pending or approved, marked done since
-// streaks existed (streak_count set), in (done_at, id) order. Those before
-// the rejected one keep the counts mark-done stored: nothing before it is
-// re-decided, so a vacation deleted or created since never rewrites them.
-// Those after it are stepped again from the last surviving earlier
-// completion (base), by the rule mark-done uses now: a completion continues
-// the streak (the base's count, +1 for each completion after it) when
-// marked done by the previous one's effective expiry, else starts it again
-// at 1; with no earlier completion the first later one starts at 1.
-// The base's count is its stored streak_count only when it is pending: a
-// pending completion's count is kept current (mark-done writes it and this
-// statement renumbers it). An approved one's stored count is the snapshot
-// its approval paid from; a reject cannot rewrite it, so it can be higher
-// than the chain it now sits in earns (an earlier completion it counted on
-// was rejected). Its count is therefore replayed from the surviving
-// completions themselves (counted_all: the whole surviving chain stepped
-// from its first completion, by the vacations that exist now), never read
-// back from the snapshot.
+// streaks existed (streak_run_count set), in (done_at, id) order.
+//
+// A completion keeps two counts. streak_count is the award snapshot: what
+// mark-done stored and what its approval pays from; only a pending
+// completion's is ever rewritten here, an approved one's never. streak_run_count
+// is its live position in the member's running streak: mark-done writes both
+// alike, and this statement steps the live one. Nothing is re-derived from the
+// snapshot or from the vacations that exist now.
+//
+// Those before the rejected one are not re-decided: they keep their counts,
+// so a vacation deleted or created since never rewrites a step already
+// earned. The base is the latest of them (the last surviving completion
+// before the rejected one) and its count is its streak_run_count, read, not
+// replayed. Those after the rejected one are stepped from the base by the
+// rule mark-done uses now: a completion continues the streak (the base's
+// count, +1 for each completion after it) when marked done by the previous
+// one's effective expiry, else starts it again at 1; with no base the first
+// later one starts at 1. Deleting a vacation therefore changes future expiry
+// checks and the steps after the rejected completion, never a step earned.
 // Each plain expiry is quest_streak_expires_at(done_at, household timezone,
 // repeat_days); its effective expiry is that, or later when a vacation of
 // the member extends it (quest_streak_effective_expiry, the same function
-// mark-done uses, read now from the vacations that exist now, so a reject
-// never resets a streak that a vacation kept alive).
-// member_quest_streaks gets the last surviving completion's count, done_at
-// and plain expiry, or the row is deleted when no completion counts.
-// Pending completions after the rejected one get their re-stepped
-// streak_count; approved ones and everything before it keep theirs
-// unchanged, so bonuses already paid stay paid. Writes only
-// member_quest_streaks and quest_completions.streak_count: never the quest
-// or its cooldown. The caller holds the member row's lock.
+// mark-done uses).
+// member_quest_streaks gets the last surviving completion's live count,
+// done_at and plain expiry, or the row is deleted when no completion counts.
+// Every stepped completion gets its re-stepped streak_run_count; a pending
+// one also its streak_count. Writes only member_quest_streaks and those two
+// columns of quest_completions: never the quest or its cooldown. The caller
+// holds the member row's lock.
 func (q *Queries) RecomputeMemberQuestStreak(ctx context.Context, arg RecomputeMemberQuestStreakParams) error {
 	_, err := q.db.Exec(ctx, recomputeMemberQuestStreak,
 		arg.HouseholdID,

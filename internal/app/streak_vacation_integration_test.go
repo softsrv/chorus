@@ -259,14 +259,15 @@ func TestIntegration_QuestStreakVacation(t *testing.T) {
 // (count 1), B approved on day 6 (count 2, the snapshot its approval paid
 // from) and C pending on day 7 (count 3). B and C are written as mark-done
 // would have on those days (the wall clock is day 8): their done_at, their
-// streak_count and the streak row.
+// streak_count and streak_run_count (alike, as mark-done writes them) and the
+// streak row.
 func (w *vacWorld) vacApprovedBase(name string) (quest, a, b, c uuid.UUID) {
 	w.t.Helper()
 	quest, a = w.startedDay0(name, 8)
 	w.vacation(8, 2, 5, w.memberID)
 	b = w.markDone(quest)
 	w.backdate(quest, b, w.dayAt(8, 6), 1)
-	if _, err := w.pool.Exec(w.ctx, `UPDATE quest_completions SET streak_count = 2 WHERE id = $1`, b); err != nil {
+	if _, err := w.pool.Exec(w.ctx, `UPDATE quest_completions SET streak_count = 2, streak_run_count = 2 WHERE id = $1`, b); err != nil {
 		w.t.Fatalf("set B's count: %v", err)
 	}
 	w.approve("B on day 6", b, 2, app.StreakBonus{Count: 2})
@@ -274,7 +275,7 @@ func (w *vacWorld) vacApprovedBase(name string) (quest, a, b, c uuid.UUID) {
 	w.backdate(quest, c, w.dayAt(8, 7), 1)
 	// The real wall clock is day 8, so mark-done counted C from its own
 	// moment: set the count the chain A, B, C holds.
-	if _, err := w.pool.Exec(w.ctx, `UPDATE quest_completions SET streak_count = 3 WHERE id = $1`, c); err != nil {
+	if _, err := w.pool.Exec(w.ctx, `UPDATE quest_completions SET streak_count = 3, streak_run_count = 3 WHERE id = $1`, c); err != nil {
 		w.t.Fatalf("set C's count: %v", err)
 	}
 	if _, err := w.pool.Exec(w.ctx, `UPDATE member_quest_streaks SET count = 3 WHERE member_id = $1 AND quest_id = $2`, w.memberID, quest); err != nil {
@@ -292,6 +293,9 @@ func (w *vacWorld) vacApprovedBase(name string) (quest, a, b, c uuid.UUID) {
 //     B's snapshot stays 2, and a completion on day 8 gets 2, no bonus.
 //   - Rejecting only C leaves the chain A, B at 2 and a completion on day 8
 //     gets 3 and pays the bonus, as before.
+//   - Rejecting only C after the vacation was deleted still leaves A, B at 2:
+//     B's live count is read, never replayed from the vacations that exist
+//     now; a completion on day 8 gets 3 and pays the bonus.
 func TestIntegration_QuestStreakVacationRejectApprovedBase(t *testing.T) {
 	t.Run("reject A then C", func(t *testing.T) {
 		w := newVacWorld(t, "vacbaseac")
@@ -338,5 +342,31 @@ func TestIntegration_QuestStreakVacationRejectApprovedBase(t *testing.T) {
 		}
 		d := w.markDone(quest)
 		w.approve("day 8 after rejecting C", d, 7, app.StreakBonus{Points: 5, Count: 3})
+	})
+
+	t.Run("reject C only after the vacation was deleted", func(t *testing.T) {
+		w := newVacWorld(t, "vacbasedel")
+		quest, _, b, c := w.vacApprovedBase("Daily deleted vacation base")
+		var vacation uuid.UUID
+		if err := w.pool.QueryRow(w.ctx, `SELECT id FROM household_vacations WHERE household_id = $1`, w.hID).Scan(&vacation); err != nil {
+			t.Fatalf("read the vacation: %v", err)
+		}
+		if rows, err := w.q.DeleteVacation(w.ctx, db.DeleteVacationParams{HouseholdID: w.hID, ID: vacation}); err != nil || rows != 1 {
+			t.Fatalf("delete vacation: %d rows, %v", rows, err)
+		}
+		if _, err := w.quests.Reject(w.ctx, w.admin, w.hID, c, ""); err != nil {
+			t.Fatalf("reject C: %v", err)
+		}
+		if n := w.count(quest); n != 2 {
+			t.Errorf("after rejecting C: streak row %d, want 2 (A, B)", n)
+		}
+		if n := w.completionStreak(b); n != 2 {
+			t.Errorf("B's approved snapshot: %d, want 2", n)
+		}
+		d := w.markDone(quest)
+		if n := w.completionStreak(d); n != 3 {
+			t.Errorf("day-8 completion's count: %d, want 3", n)
+		}
+		w.approve("day 8 after the vacation was deleted and C rejected", d, 7, app.StreakBonus{Points: 5, Count: 3})
 	})
 }

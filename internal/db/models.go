@@ -216,15 +216,16 @@ type PointsAward struct {
 }
 
 type QuestCompletion struct {
-	ID          uuid.UUID          `json:"id"`
-	HouseholdID uuid.UUID          `json:"household_id"`
-	QuestID     uuid.UUID          `json:"quest_id"`
-	MemberID    *uuid.UUID         `json:"member_id"`
-	DoneAt      pgtype.Timestamptz `json:"done_at"`
-	ApprovedAt  pgtype.Timestamptz `json:"approved_at"`
-	Status      string             `json:"status"`
-	StreakCount pgtype.Int4        `json:"streak_count"`
-	StatusBy    *uuid.UUID         `json:"status_by"`
+	ID             uuid.UUID          `json:"id"`
+	HouseholdID    uuid.UUID          `json:"household_id"`
+	QuestID        uuid.UUID          `json:"quest_id"`
+	MemberID       *uuid.UUID         `json:"member_id"`
+	DoneAt         pgtype.Timestamptz `json:"done_at"`
+	ApprovedAt     pgtype.Timestamptz `json:"approved_at"`
+	Status         string             `json:"status"`
+	StreakCount    pgtype.Int4        `json:"streak_count"`
+	StatusBy       *uuid.UUID         `json:"status_by"`
+	StreakRunCount pgtype.Int4        `json:"streak_run_count"`
 }
 
 type QuestCompletionMember struct {
