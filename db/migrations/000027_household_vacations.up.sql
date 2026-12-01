@@ -101,10 +101,13 @@ $$;
 --    streak_count is the award snapshot (what mark-done stored and its
 --    approval pays from, never rewritten once approved); streak_run_count is
 --    the count a reject steps later completions from. Mark-done writes both
---    alike. NULL means legacy: the completion was recorded before this
---    migration (or before streaks, or is rejected or cancelled), so it has no
---    saved count. It is never reconstructed: a reject replays legacy history
---    exactly as before vacations, and never reads a legacy streak_count (an
---    approved one can be stale) as a live count.
+--    alike for the member who marked it done, and it is trusted only for that
+--    member. NULL means legacy: the completion was recorded before this
+--    migration (or before streaks), or it was handed to another member when
+--    its marker was removed (the count belonged to the leaving member). It is
+--    never reconstructed: a reject replays NULL rows exactly as before
+--    vacations, and never reads a legacy streak_count (an approved one can be
+--    stale) as a live count. A rejected or cancelled completion keeps the
+--    value it had; no query reads it.
 ALTER TABLE quest_completions
     ADD COLUMN streak_run_count INT CHECK (streak_run_count >= 1);

@@ -444,8 +444,11 @@ FOR UPDATE OF c;
 -- waiting for approval. Their quest_completion_members row goes. Where they
 -- marked it done, the marker moves first to the earliest remaining recorded
 -- member (added_at, then member_id), so the item stays listed and
--- approvable and the marker key is never nulled under it; the rest are paid
--- as the remaining n at approval. A completion with no recorded member left
+-- approvable and the marker key is never nulled under it (its
+-- streak_run_count is cleared: the saved count was the leaving member's
+-- place in their streak, not the new owner's, so a later reject replays the
+-- row like legacy history; its streak_count award snapshot stays); the rest
+-- are paid as the remaining n at approval. A completion with no recorded member left
 -- (a lone member's, or one recorded before quest sharing) is cancelled. No
 -- points move. As on reject, a quest whose running cooldown a cancelled
 -- completion started (the quest's completed_at is its done_at, available_at
@@ -477,7 +480,7 @@ WITH mine AS (
     RETURNING cm.completion_id
 ), handed_over AS (
     UPDATE quest_completions hc
-    SET member_id = m.next_member
+    SET member_id = m.next_member, streak_run_count = NULL
     FROM mine m
     WHERE hc.id = m.id AND m.marker AND m.next_member IS NOT NULL
     RETURNING hc.id
@@ -744,7 +747,10 @@ FROM rejected r;
 -- streak_run_count is its saved live position in the member's running
 -- streak: mark-done writes both alike, and this statement steps the saved one
 -- for the completions that have it. NULL means legacy: marked done before
--- migration 000027, with no saved count and no vacation in its history. A
+-- migration 000027, or handed to another member when its marker left the
+-- household (CancelMemberPendingCompletions), so no saved count was recorded
+-- for the member who owns it. A saved count is trusted only for the member
+-- it was recorded for. A
 -- legacy completion's streak_count is never read as a live count (an
 -- approved one's can be stale), and its streak_run_count stays NULL.
 --

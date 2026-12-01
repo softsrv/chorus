@@ -370,3 +370,105 @@ func TestIntegration_QuestStreakVacationRejectApprovedBase(t *testing.T) {
 		w.approve("day 8 after the vacation was deleted and C rejected", d, 7, app.StreakBonus{Points: 5, Count: 3})
 	})
 }
+
+// TestIntegration_QuestStreakRejectHandedOverCompletion: a completion's saved
+// streak_run_count is the place in the marker's own streak, so a hand-over to
+// another member must not carry it into that member's recompute. A (streak of
+// 2) marks a shared quest done (C1, count 3) with B on it; B marks it done
+// alone (C2); A is removed, which hands C1 to B; the admin rejects C2. B's
+// streak is what a replay of B's own completions gives, C1 alone: 1, never A's
+// 3, and C1's pending streak_count is renumbered to 1.
+func TestIntegration_QuestStreakRejectHandedOverCompletion(t *testing.T) {
+	w := newVacWorld(t, "streakhandover")
+	family := app.NewFamilyService(w.q, w.pool, 4)
+	b, err := family.Create(w.ctx, w.admin, w.hID, app.FamilyMemberInput{Name: "Eli", PIN: "5678"}, "")
+	if err != nil {
+		t.Fatalf("create member B: %v", err)
+	}
+	v, err := w.quests.Create(w.ctx, w.admin, w.hID, app.QuestInput{
+		Name: "Shared dishes", Points: num(2), RepeatDays: num(1), StreakBonus: num(5), Shareable: true,
+	}, "")
+	if err != nil {
+		t.Fatalf("create shared quest: %v", err)
+	}
+	quest := v.ID
+	actA := app.MemberAction{MemberID: w.memberID, PIN: "1234"}
+	actB := app.MemberAction{MemberID: b.ID, PIN: "5678"}
+	available := func() {
+		t.Helper()
+		if _, err := w.pool.Exec(w.ctx, `UPDATE household_quests SET available_at = NOW() - interval '1 minute' WHERE id = $1`, quest); err != nil {
+			t.Fatalf("make quest available: %v", err)
+		}
+	}
+	latest := func(member uuid.UUID) uuid.UUID {
+		t.Helper()
+		var id uuid.UUID
+		if err := w.pool.QueryRow(w.ctx, `SELECT id FROM quest_completions WHERE quest_id = $1 AND status = 'pending'
+			AND (member_id = $2 OR id IN (SELECT completion_id FROM quest_completion_members WHERE member_id = $2))
+			ORDER BY done_at DESC, id DESC LIMIT 1`, quest, member).Scan(&id); err != nil {
+			t.Fatalf("read completion: %v", err)
+		}
+		return id
+	}
+
+	// A builds a streak of 2, then marks the quest done with B on it: C1 is 3.
+	w.markDone(quest)
+	w.markDone(quest)
+	available()
+	if _, err := w.quests.Accept(w.ctx, w.admin, w.hID, quest, actA); err != nil {
+		t.Fatalf("A accepts: %v", err)
+	}
+	if _, err := w.quests.Share(w.ctx, w.admin, w.hID, quest, actA, actB); err != nil {
+		t.Fatalf("A shares with B: %v", err)
+	}
+	if _, err := w.quests.MarkDone(w.ctx, w.admin, w.hID, quest, actA); err != nil {
+		t.Fatalf("A marks done: %v", err)
+	}
+	c1 := latest(w.memberID)
+	if n := w.completionStreak(c1); n != 3 {
+		t.Fatalf("C1 count: %d, want 3", n)
+	}
+	// B marks it done alone: C2.
+	available()
+	if _, err := w.quests.Accept(w.ctx, w.admin, w.hID, quest, actB); err != nil {
+		t.Fatalf("B accepts: %v", err)
+	}
+	if _, err := w.quests.MarkDone(w.ctx, w.admin, w.hID, quest, actB); err != nil {
+		t.Fatalf("B marks done: %v", err)
+	}
+	var c2 uuid.UUID
+	if err := w.pool.QueryRow(w.ctx, `SELECT id FROM quest_completions WHERE quest_id = $1 AND member_id = $2 AND status = 'pending'
+		ORDER BY done_at DESC, id DESC LIMIT 1`, quest, b.ID).Scan(&c2); err != nil {
+		t.Fatalf("read C2: %v", err)
+	}
+	if c2 == c1 {
+		t.Fatalf("C2 is C1")
+	}
+
+	// A leaves: C1 is handed to B. Its saved count was A's, so it is cleared.
+	if err := family.Remove(w.ctx, w.admin, w.hID, w.memberID, ""); err != nil {
+		t.Fatalf("remove A: %v", err)
+	}
+	var owner uuid.UUID
+	var run *int32
+	if err := w.pool.QueryRow(w.ctx, `SELECT member_id, streak_run_count FROM quest_completions WHERE id = $1`, c1).Scan(&owner, &run); err != nil {
+		t.Fatalf("read C1: %v", err)
+	}
+	if owner != b.ID || run != nil {
+		t.Fatalf("C1 after the hand-over: owner %s (want B), streak_run_count %v (want NULL)", owner, run)
+	}
+
+	if _, err := w.quests.Reject(w.ctx, w.admin, w.hID, c2, ""); err != nil {
+		t.Fatalf("reject C2: %v", err)
+	}
+	var streakRow int32
+	if err := w.pool.QueryRow(w.ctx, `SELECT count FROM member_quest_streaks WHERE member_id = $1 AND quest_id = $2`, b.ID, quest).Scan(&streakRow); err != nil {
+		t.Fatalf("read B's streak: %v", err)
+	}
+	if streakRow != 1 {
+		t.Errorf("B's streak row after rejecting C2: %d, want 1 (a replay of B's own completions)", streakRow)
+	}
+	if n := w.completionStreak(c1); n != 1 {
+		t.Errorf("C1's pending streak_count after rejecting C2: %d, want 1", n)
+	}
+}
