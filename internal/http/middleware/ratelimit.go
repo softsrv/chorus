@@ -130,15 +130,19 @@ func (rl *RateLimiter) sweep(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			now := time.Now()
-			rl.store.Range(func(k, v any) bool {
-				if e, ok := v.(*entry); ok && e != nil && now.After(e.expiresAt) {
-					rl.store.Delete(k)
-				}
-				return true
-			})
+			rl.sweepOnce(time.Now())
 		}
 	}
+}
+
+func (rl *RateLimiter) sweepOnce(now time.Time) {
+	// Keep corrupt slots refused instead of silently granting a fresh budget.
+	rl.store.Range(func(k, v any) bool {
+		if e, ok := v.(*entry); ok && e != nil && now.After(e.expiresAt) {
+			rl.store.Delete(k)
+		}
+		return true
+	})
 }
 
 // IPKeyFunc returns a rate-limit key for the client IP.

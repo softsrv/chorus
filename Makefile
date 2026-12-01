@@ -84,6 +84,11 @@ vet:
 
 lint:
 	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --config .golangci.yml
+	@output=$$(go test -count=1 -v -run '^TestNoUncheckedTypeAssertions$$' ./internal/archtest/) || { printf '%s\n' "$$output"; exit 1; }; \
+	case "$$output" in \
+	  *'--- PASS: TestNoUncheckedTypeAssertions ('*) ;; \
+	  *) printf 'assertion guard did not run\n%s\n' "$$output"; exit 1 ;; \
+	esac
 
 lint-fixtures:
 	bash scripts/test-go-error-lint.sh

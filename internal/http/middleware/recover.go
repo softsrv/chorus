@@ -19,7 +19,7 @@ func Recover(next http.Handler) http.Handler {
 				return
 			}
 			if rec == http.ErrAbortHandler { // net/http recognizes this sentinel by identity.
-				panic(rec)
+				panic(rec) //nolint:forbidigo // net/http must receive the exact abort sentinel.
 			}
 			slog.ErrorContext(r.Context(), "panic in handler",
 				"request_id", GetRequestID(r.Context()),
