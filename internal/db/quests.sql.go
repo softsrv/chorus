@@ -1148,7 +1148,10 @@ WITH done AS (
     FROM done d
     ON CONFLICT (member_id, quest_id) DO UPDATE
     SET count = CASE
-            WHEN NOW() <= member_quest_streaks.expires_at THEN member_quest_streaks.count + 1
+            WHEN NOW() <= quest_streak_effective_expiry(
+                member_quest_streaks.household_id, member_quest_streaks.member_id,
+                member_quest_streaks.quest_id, member_quest_streaks.expires_at
+            ) THEN member_quest_streaks.count + 1
             ELSE 1
         END,
         prev_count = member_quest_streaks.count,
@@ -1244,8 +1247,15 @@ type MarkQuestDoneRow struct {
 // and cleared here are the committed ones.
 //
 // The same statement moves the member's streak for the quest (streaked):
-// the marker's count+1 when marked done by its expires_at, else 1, with a new expires_at
-// of local midnight starting the day after 2 x repeat_days days from today.
+// the marker's count+1 when marked done by the streak's effective expiry,
+// else 1, with a new expires_at of local midnight starting the day after
+// 2 x repeat_days days from today. The effective expiry is the stored
+// expires_at, or later when a vacation of the member extends it
+// (quest_streak_effective_expiry: a vacation that starts on or before the
+// local date of expires_at gives a fresh window counted from the day after
+// its end date). It is read now and stored nowhere, so deleting a vacation
+// takes its protection away at once. The stored expires_at written is
+// always the plain one.
 // (prev_* still records the step it replaces; a reject no longer reads it
 // but recomputes the streak: RecomputeMemberQuestStreak.) The completion
 // stores the resulting count (streak_count), so its approval,
@@ -1359,7 +1369,11 @@ func (q *Queries) QuestMemberAgeEligible(ctx context.Context, arg QuestMemberAge
 const recomputeMemberQuestStreak = `-- name: RecomputeMemberQuestStreak :exec
 WITH chain AS (
     SELECT c.id, c.status, c.done_at,
-           quest_streak_expires_at(c.done_at, h.timezone, q.repeat_days) AS expires_at
+           quest_streak_expires_at(c.done_at, h.timezone, q.repeat_days) AS expires_at,
+           quest_streak_effective_expiry(
+               c.household_id, c.member_id, c.quest_id,
+               quest_streak_expires_at(c.done_at, h.timezone, q.repeat_days)
+           ) AS effective_expires_at
     FROM quest_completions c
     JOIN household_quests q ON q.household_id = c.household_id AND q.id = c.quest_id
     JOIN households h ON h.id = c.household_id
@@ -1368,7 +1382,7 @@ WITH chain AS (
       AND c.status IN ('pending', 'approved') AND c.streak_count IS NOT NULL
 ), stepped AS (
     SELECT ch.id, ch.status, ch.done_at, ch.expires_at,
-           CASE WHEN ch.done_at <= LAG(ch.expires_at) OVER (ORDER BY ch.done_at, ch.id) THEN 0 ELSE 1 END AS starts
+           CASE WHEN ch.done_at <= LAG(ch.effective_expires_at) OVER (ORDER BY ch.done_at, ch.id) THEN 0 ELSE 1 END AS starts
     FROM chain ch
 ), runs AS (
     SELECT st.id, st.status, st.done_at, st.expires_at,
@@ -1425,10 +1439,14 @@ type RecomputeMemberQuestStreakParams struct {
 // (streak_count set), in done_at order. It replaces undoing one stored step,
 // so a reject undoes its completion's step even when a later mark-done came
 // after it. The mark-done rule is replayed: a completion continues the
-// streak (count+1) when marked done by the previous one's expires_at, else
-// starts it again at 1; each expires_at is quest_streak_expires_at(done_at,
-// household timezone, repeat_days). member_quest_streaks gets the last
-// completion's count, done_at and expiry, or the row is deleted when no
+// streak (count+1) when marked done by the previous one's effective expiry,
+// else starts it again at 1. Each stored expires_at is
+// quest_streak_expires_at(done_at, household timezone, repeat_days); its
+// effective expiry is that, or later when a vacation of the member extends
+// it (quest_streak_effective_expiry, the same function mark-done uses, so a
+// reject never resets a streak that a vacation kept alive).
+// member_quest_streaks gets the last completion's count, done_at and plain
+// expiry, or the row is deleted when no
 // completion counts. Pending completions get their replayed streak_count;
 // approved ones keep theirs, so bonuses already paid stay paid. Writes only
 // member_quest_streaks and quest_completions.streak_count: never the quest

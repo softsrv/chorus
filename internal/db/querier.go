@@ -28,6 +28,9 @@ type Querier interface {
 	AbandonQuest(ctx context.Context, arg AbandonQuestParams) (HouseholdQuest, error)
 	AddHouseholdMember(ctx context.Context, arg AddHouseholdMemberParams) error
 	AddMemberPoints(ctx context.Context, arg AddMemberPointsParams) (FamilyMember, error)
+	// Puts one member on a vacation. A vacation or member of another household
+	// (or none) breaks a composite foreign key and nothing is written.
+	AddVacationMember(ctx context.Context, arg AddVacationMemberParams) error
 	// Approves one pending completion. The completion is locked first and its
 	// status re-read under the lock, so of two concurrent approvals exactly one
 	// gets a row. The quest is not touched: its cooldown already started at
@@ -118,6 +121,13 @@ type Querier interface {
 	// unique index); the caller then reads the existing request.
 	CreateRewardRedemption(ctx context.Context, arg CreateRewardRedemptionParams) (RewardRedemption, error)
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
+	// Vacations: the admin's household-local date ranges and the members on each.
+	// A vacation extends the streak of the members it names (the function
+	// quest_streak_effective_expiry, read by MarkQuestDone and
+	// RecomputeMemberQuestStreak). Every statement is keyed by household_id.
+	// Stores a vacation of the household. start_date and end_date are local
+	// dates in the household's timezone, both included.
+	CreateVacation(ctx context.Context, arg CreateVacationParams) (HouseholdVacation, error)
 	DeleteAdminPin(ctx context.Context, householdID uuid.UUID) (int64, error)
 	DeleteComboQuests(ctx context.Context, arg DeleteComboQuestsParams) error
 	DeleteEvent(ctx context.Context, arg DeleteEventParams) (int64, error)
@@ -144,6 +154,7 @@ type Querier interface {
 	DeleteStalePasswordResetTokens(ctx context.Context) (int64, error)
 	DeleteStaleVerificationCodes(ctx context.Context) (int64, error)
 	DeleteUserByID(ctx context.Context, id uuid.UUID) error
+	DeleteVacation(ctx context.Context, arg DeleteVacationParams) (int64, error)
 	// The household's part of the end-of-day rule (INT-0176), at now: every held
 	// quest of the household whose claim has run out (claim_expires_at at or
 	// before now) goes back to the pool exactly as ExpireQuestClaim leaves it:
@@ -331,6 +342,9 @@ type Querier interface {
 	// family_members: a redemption's points move only on approval, through
 	// creditPoints in the service layer.
 	ListRewardLibrary(ctx context.Context) ([]RewardLibrary, error)
+	// The household's vacations, earliest start first, with the ids of the
+	// members on each (an empty array when none).
+	ListVacations(ctx context.Context, householdID uuid.UUID) ([]ListVacationsRow, error)
 	LockAccount(ctx context.Context, arg LockAccountParams) error
 	// Locks, in one statement and in id order, every combo of the household that
 	// contains the quest. Concurrent approvals touching the same combo serialize
@@ -396,8 +410,15 @@ type Querier interface {
 	// and cleared here are the committed ones.
 	//
 	// The same statement moves the member's streak for the quest (streaked):
-	// the marker's count+1 when marked done by its expires_at, else 1, with a new expires_at
-	// of local midnight starting the day after 2 x repeat_days days from today.
+	// the marker's count+1 when marked done by the streak's effective expiry,
+	// else 1, with a new expires_at of local midnight starting the day after
+	// 2 x repeat_days days from today. The effective expiry is the stored
+	// expires_at, or later when a vacation of the member extends it
+	// (quest_streak_effective_expiry: a vacation that starts on or before the
+	// local date of expires_at gives a fresh window counted from the day after
+	// its end date). It is read now and stored nowhere, so deleting a vacation
+	// takes its protection away at once. The stored expires_at written is
+	// always the plain one.
 	// (prev_* still records the step it replaces; a reject no longer reads it
 	// but recomputes the streak: RecomputeMemberQuestStreak.) The completion
 	// stores the resulting count (streak_count), so its approval,
@@ -423,10 +444,14 @@ type Querier interface {
 	// (streak_count set), in done_at order. It replaces undoing one stored step,
 	// so a reject undoes its completion's step even when a later mark-done came
 	// after it. The mark-done rule is replayed: a completion continues the
-	// streak (count+1) when marked done by the previous one's expires_at, else
-	// starts it again at 1; each expires_at is quest_streak_expires_at(done_at,
-	// household timezone, repeat_days). member_quest_streaks gets the last
-	// completion's count, done_at and expiry, or the row is deleted when no
+	// streak (count+1) when marked done by the previous one's effective expiry,
+	// else starts it again at 1. Each stored expires_at is
+	// quest_streak_expires_at(done_at, household timezone, repeat_days); its
+	// effective expiry is that, or later when a vacation of the member extends
+	// it (quest_streak_effective_expiry, the same function mark-done uses, so a
+	// reject never resets a streak that a vacation kept alive).
+	// member_quest_streaks gets the last completion's count, done_at and plain
+	// expiry, or the row is deleted when no
 	// completion counts. Pending completions get their replayed streak_count;
 	// approved ones keep theirs, so bonuses already paid stay paid. Writes only
 	// member_quest_streaks and quest_completions.streak_count: never the quest

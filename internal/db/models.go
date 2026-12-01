@@ -167,6 +167,20 @@ type HouseholdReward struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type HouseholdVacation struct {
+	ID          uuid.UUID          `json:"id"`
+	HouseholdID uuid.UUID          `json:"household_id"`
+	StartDate   pgtype.Date        `json:"start_date"`
+	EndDate     pgtype.Date        `json:"end_date"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type HouseholdVacationMember struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	VacationID  uuid.UUID `json:"vacation_id"`
+	MemberID    uuid.UUID `json:"member_id"`
+}
+
 type MemberQuestStreak struct {
 	HouseholdID    uuid.UUID          `json:"household_id"`
 	MemberID       uuid.UUID          `json:"member_id"`
