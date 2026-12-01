@@ -14,6 +14,8 @@ cp .env.example .env
 make dev
 ```
 
+The app reads `.env` itself (or the file named by `ENV_FILE`); real environment variables override it. The Makefile and docker compose don't load it: `make migrate-*` and the test targets default to the local compose databases, and take `DATABASE_URL`/`TEST_DATABASE_URL` from the environment to target anything else.
+
 Then open http://localhost:8080. Register, then open the verification email in smtp4dev at http://localhost:5080. The right-hand panel logs every API request and response.
 
 ## What's here

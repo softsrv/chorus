@@ -222,7 +222,12 @@ type config struct {
 }
 
 func mustLoadConfig() config {
-	cfg, err := loadConfig(os.Getenv, slog.Default())
+	getenv, err := withEnvFile(os.LookupEnv)
+	if err != nil {
+		slog.Error("configuration error", "error", err)
+		os.Exit(1)
+	}
+	cfg, err := loadConfig(getenv, slog.Default())
 	if err != nil {
 		slog.Error("configuration error", "error", err)
 		os.Exit(1)

@@ -35,11 +35,11 @@ make prod             # Multi-stage, distroless, non-root image
 
 Test fixtures and configuration must use obviously fake values or be allowlisted in `.gitleaks.toml` on purpose.
 
-Single test: `go test -tags integration -run TestAPI_EndToEnd ./internal/http/` (needs `TEST_DATABASE_URL`; `set -a; . ./.env; set +a` loads it).
+Single test: `go test -tags integration -run TestAPI_EndToEnd ./internal/http/` (needs `TEST_DATABASE_URL` in the environment, e.g. `TEST_DATABASE_URL=postgres://chorus:chorus@localhost:5433/chorus_test?sslmode=disable`; the Makefile defaults it to that).
 
 Tests are hermetic: in the internal/http and internal/app test binaries, internal/testnet.RefuseExternal makes http.DefaultTransport refuse non-loopback hosts; it does not cover non-HTTP dials (SMTP, the database) or http.Clients given their own Transport; and a new outbound client must take its endpoint from config and be pointed at an httptest fake (or a capture mailer) in tests. System tests (`systest`) exec the real binary (or Docker image) over loopback HTTP, real SMTP to an in-test capture server and real Postgres, with no external network and no Google. CI runs system tests before any image build or push. Image mode is Linux-only (host networking).
 
-Local stack (`docker-compose.yml`): the app runs in the `app` container (dev image `deploy/dev.Dockerfile`, Go + air, repo bind-mounted at `/src`) on http://localhost:8080 (`PORT` in `.env` sets both the listen and published port; keep `APP_BASE_URL` in step). It reaches `postgres` and `smtp4dev` by service name over the internal `backend` network; compose overrides `DATABASE_URL`/`SMTP_HOST`/`SMTP_PORT` for it, so `.env` keeps host-side values. Published to the host (127.0.0.1 only): Postgres on `:5433` (databases `chorus` and `chorus_test`, used by host-side migrate and integration tests) and the smtp4dev web UI at http://localhost:5080, where verification and reset emails land. smtp4dev's SMTP port is not published.
+Local stack (`docker-compose.yml`): the app runs in the `app` container (dev image `deploy/dev.Dockerfile`, Go + air, repo bind-mounted at `/src`) on http://localhost:8080 (compose fixes `PORT=8080` and publishes that port). The app reads the bind-mounted `.env` itself (`ENV_FILE=/src/.env`); compose has no `env_file`. It reaches `postgres` and `smtp4dev` by service name over the internal `backend` network; compose overrides `DATABASE_URL`/`SMTP_HOST`/`SMTP_PORT` for it, so `.env` keeps host-side values. Published to the host (127.0.0.1 only): Postgres on `:5433` (databases `chorus` and `chorus_test`, used by host-side migrate and integration tests) and the smtp4dev web UI at http://localhost:5080, where verification and reset emails land. smtp4dev's SMTP port is not published.
 
 ## Architecture
 
@@ -113,7 +113,7 @@ Migrations run manually (`make migrate-up`), never on startup. Exception: `00002
 
 ## Environment
 
-Copy `.env.example` → `.env`. Required: `DATABASE_URL`, `JWT_SECRET` (≥32 bytes), `APP_BASE_URL`, `SMTP_*`. `APP_ENV=production` enables JSON logs, HSTS, and serving web assets from the embedded copy (development serves `web/static` from disk). Set `TRUSTED_PROXY_COUNT` when behind a reverse proxy, or rate limits key on the proxy's IP.
+Copy `.env.example` → `.env`. The app loads it itself with `github.com/joho/godotenv` (`cmd/app/envfile.go`): from `ENV_FILE` if set (must exist), else `./.env` if present; real environment variables always win over the file, and the process environment is not modified. Neither the Makefile nor docker compose reads `.env`; the Makefile defaults `DATABASE_URL`/`TEST_DATABASE_URL` to the local compose stack and takes overrides from the environment. Required: `DATABASE_URL`, `JWT_SECRET` (≥32 bytes), `APP_BASE_URL`, `SMTP_*`. `APP_ENV=production` enables JSON logs, HSTS, and serving web assets from the embedded copy (development serves `web/static` from disk). Set `TRUSTED_PROXY_COUNT` when behind a reverse proxy, or rate limits key on the proxy's IP.
 
 ## Web test client
 

@@ -13,18 +13,18 @@ services:
     build:
       context: ./deploy
       dockerfile: dev.Dockerfile
-    env_file: .env
     environment:
-      # Container-network addresses override the host-side values in .env
-      # (which migrate and the integration tests still use).
+      # The app reads the bind-mounted .env itself (ENV_FILE); compose does not
+      # load it. Values set here are real environment variables, which win
+      # over the file, so the container-network addresses below override the
+      # host-side values in .env (used when the app runs on the host).
+      ENV_FILE: /src/.env
       DATABASE_URL: postgres://chorus:chorus@postgres:5432/chorus?sslmode=disable
       SMTP_HOST: smtp4dev
       SMTP_PORT: "25"
-      PORT: ${PORT:-8080}
+      PORT: "8080"
     ports:
-      # PORT comes from .env (compose reads it for interpolation), so the
-      # listen port and the published host port always match.
-      - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
+      - "127.0.0.1:8080:8080"
     volumes:
       - .:/src                            # hot reload: air watches the mounted source
       - gomod:/go/pkg/mod                 # keep module + build caches across restarts
