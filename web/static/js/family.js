@@ -42,6 +42,19 @@ export async function familyTab(h, $root) {
     birthdaysError = 'Could not load birthdays. Reload to try again.';
   }
 
+  // Vacations come from the admin-PIN-gated list, read the same way: a refused
+  // admin PIN re-renders to the unlock form; any other failure is the card's
+  // alone and the rest of the tab still renders.
+  let vacations = [];
+  let vacationsError = null;
+  try {
+    vacations = (await adminRequest('GET', `/households/${h.id}/vacations`)).items || [];
+  } catch (err) {
+    if (isAdminPinError(err)) { state.adminPinState.set = true; rerender(); return; }
+    console.error('vacations', err);
+    vacationsError = 'Could not load vacations. Reload to try again.';
+  }
+
   // birthdayRow is one member's birthday controls: the date input, the
   // server's age, Save birthday and (when one is set) Clear. A save or clear
   // re-renders the row from the reply; a refusal shows its message on the
@@ -376,7 +389,104 @@ export async function familyTab(h, $root) {
       el('div', { class: 'divider my-0' }),
       addForm),
     el('div', { class: 'h-4' }),
+    vacationsCard(h, members, vacations, vacationsError, rerender),
+    el('div', { class: 'h-4' }),
     adminPinCard(h, rerender));
+}
+
+// vacationsCard lists the household's vacations (start – end and the members'
+// names) with a Remove each, and a form to add one: Start date, End date and a
+// checkbox per family member. The server owns every rule (dates, limits, the
+// member list), so a refusal shows inline and keeps what was entered. A refused
+// admin PIN re-renders the tab, which shows its unlock form. loadError is the
+// message when the list could not be read; the card then shows it instead.
+function vacationsCard(h, members, vacations, loadError, rerender) {
+  const path = `/households/${h.id}/vacations`;
+  const names = (ids) => (ids || []).map((id) => members.find((m) => m.id === id)?.name).filter(Boolean).join(', ');
+  // pinRefused re-renders the tab when the admin PIN was refused (adminRequest
+  // forgot it). Returns true when it handled the error.
+  const pinRefused = (err) => {
+    if (!isAdminPinError(err)) return false;
+    rerender();
+    return true;
+  };
+  const failure = (err) => {
+    if (!(err instanceof ApiError)) console.error('vacations', err);
+    const fields = err instanceof ApiError ? Object.values(err.fields || {}) : [];
+    return fields.length ? fields.join(' ') : (err.message || String(err));
+  };
+
+  const list = () => {
+    if (loadError) return el('p', { class: 'text-error text-xs', text: loadError });
+    if (vacations.length === 0) return el('p', { class: 'text-sm opacity-70', text: 'No vacations yet.' });
+    return el('ul', { class: 'space-y-1' }, vacations.map((v) => {
+      const $err = el('div', { class: 'text-error text-xs w-full' });
+      return el('li', { class: 'flex flex-wrap items-center gap-2 text-sm' },
+        el('span', { text: `${v.start_date} \u2013 ${v.end_date}` }),
+        el('span', { class: 'opacity-70', text: names(v.member_ids) }),
+        el('button', {
+          class: 'btn btn-ghost btn-xs', text: 'Remove',
+          onclick: confirmClick('Sure?', async () => {
+            $err.textContent = '';
+            try {
+              await adminRequest('DELETE', `${path}/${v.id}`);
+            } catch (err) {
+              if (pinRefused(err)) return;
+              // Already gone (removed elsewhere): reopen to show the list as it is.
+              if (!(err instanceof ApiError) || err.status !== 404) {
+                $err.textContent = failure(err);
+                return;
+              }
+            }
+            rerender();
+          }),
+        }),
+        $err);
+    }));
+  };
+
+  const addForm = () => {
+    if (members.length === 0) return el('p', { class: 'text-sm opacity-70', text: 'Add a family member first.' });
+    const $start = el('input', { type: 'date', name: 'start_date', class: 'input input-bordered input-sm' });
+    const $end = el('input', { type: 'date', name: 'end_date', class: 'input input-bordered input-sm' });
+    const boxes = members.map((m) => ({ m, $box: el('input', { type: 'checkbox', name: 'member_ids', value: m.id, class: 'checkbox checkbox-sm' }) }));
+    const $alert = el('div');
+    const $submit = el('button', { type: 'submit', class: 'btn btn-primary btn-sm', text: 'Add vacation' });
+    return el('form', {
+      class: 'space-y-2',
+      onsubmit: async (e) => {
+        e.preventDefault();
+        $alert.replaceChildren();
+        $submit.disabled = true;
+        try {
+          await adminRequest('POST', path, {
+            start_date: $start.value,
+            end_date: $end.value,
+            member_ids: boxes.filter((b) => b.$box.checked).map((b) => b.m.id),
+          });
+          rerender();
+        } catch (err) {
+          if (pinRefused(err)) return;
+          $alert.replaceChildren(el('p', { role: 'alert', class: 'text-error text-xs', text: failure(err) }));
+        } finally {
+          $submit.disabled = false;
+        }
+      },
+    },
+    el('div', { class: 'flex flex-wrap items-center gap-3' },
+      el('label', { class: 'flex items-center gap-2' }, el('span', { class: 'text-sm', text: 'Start date' }), $start),
+      el('label', { class: 'flex items-center gap-2' }, el('span', { class: 'text-sm', text: 'End date' }), $end)),
+    el('div', { class: 'flex flex-wrap items-center gap-3' },
+      boxes.map(({ m, $box }) => el('label', { class: 'flex items-center gap-2 cursor-pointer' }, $box, el('span', { class: 'text-sm', text: m.name })))),
+    $alert,
+    $submit);
+  };
+
+  return card(null,
+    el('h3', { class: 'font-semibold', text: 'Vacations' }),
+    list(),
+    el('div', { class: 'divider my-0' }),
+    addForm());
 }
 
 // adminPinCard sets, changes or removes the admin PIN. The PIN itself is never
