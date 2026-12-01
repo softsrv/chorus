@@ -431,7 +431,7 @@ func TestWebClientImportsStayInWeb(t *testing.T) {
 
 	root, _ := moduleRoot(t)
 	var files []string
-	for _, pattern := range []string{"web/static/js/*.js", "web/jstest/*.mjs"} {
+	for _, pattern := range []string{"web/static/js/*.js", "web/app/js/*.js", "web/jstest/*.mjs"} {
 		m, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(pattern)))
 		if err != nil {
 			t.Fatal(err)

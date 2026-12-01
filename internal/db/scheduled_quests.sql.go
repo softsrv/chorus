@@ -141,6 +141,50 @@ func (q *Queries) DeleteQuestSchedule(ctx context.Context, arg DeleteQuestSchedu
 	return result.RowsAffected(), nil
 }
 
+const getHouseholdCatchUp = `-- name: GetHouseholdCatchUp :one
+SELECT EXISTS (
+           SELECT 1 FROM quest_schedules s
+           WHERE s.household_id = h.id
+             AND s.start_date <= ($1::timestamptz AT TIME ZONE h.timezone)::date
+             AND (r.last_rollover_date IS NULL
+                  OR (NOT s.repeat AND s.start_date > r.last_rollover_date)
+                  OR (s.repeat AND r.last_rollover_date < ($1::timestamptz AT TIME ZONE h.timezone)::date))
+       ) AS rollover_due,
+       EXISTS (
+           SELECT 1 FROM household_quests q
+           WHERE q.household_id = h.id
+             AND q.claimed_by IS NOT NULL AND q.claim_expires_at <= $1::timestamptz
+       ) AS claims_lapsed
+FROM households h
+LEFT JOIN household_quest_rollovers r ON r.household_id = h.id
+WHERE h.id = $2
+`
+
+type GetHouseholdCatchUpParams struct {
+	Now         pgtype.Timestamptz `json:"now"`
+	HouseholdID uuid.UUID          `json:"household_id"`
+}
+
+type GetHouseholdCatchUpRow struct {
+	RolloverDue  bool `json:"rollover_due"`
+	ClaimsLapsed bool `json:"claims_lapsed"`
+}
+
+// What one household needs before a request reads its quests, at now:
+// rollover_due when it has a schedule due under the rule of
+// ListHouseholdsDueForRollover (same predicate, scoped to this household),
+// and claims_lapsed when it holds a quest past its claim deadline
+// (claim_expires_at at or before now). Both are read without locks, so the
+// common case, nothing due, costs one indexed read and writes nothing; the
+// writes that follow re-check under their own locks. A household that does
+// not exist gets no row.
+func (q *Queries) GetHouseholdCatchUp(ctx context.Context, arg GetHouseholdCatchUpParams) (GetHouseholdCatchUpRow, error) {
+	row := q.db.QueryRow(ctx, getHouseholdCatchUp, arg.Now, arg.HouseholdID)
+	var i GetHouseholdCatchUpRow
+	err := row.Scan(&i.RolloverDue, &i.ClaimsLapsed)
+	return i, err
+}
+
 const getHouseholdRolloverState = `-- name: GetHouseholdRolloverState :one
 SELECT ($1::timestamptz AT TIME ZONE h.timezone)::date AS local_date,
        r.last_rollover_date

@@ -11,8 +11,8 @@ Chorus is structured into three main parts, plus an out-of-process system testin
 - Dependency wiring and service instantiation
 - Background workers:
   - `RunTokenCleanup`: Periodic expired token cleanup
-  - `RunQuestExpiry`: Periodic quest expiry sweeps
-  - `RunQuestRollover`: Midnight end-of-day expiry and quest rollover/assignment
+  - `RunQuestExpiry`: Hourly backstop quest expiry sweep
+  - `RunQuestRollover`: Hourly backstop midnight end-of-day expiry and quest rollover/assignment (requests catch their own household up first: `internal/app/quest_catchup.go`)
 - HTTP server configuration and graceful shutdown on `SIGINT` / `SIGTERM` signals
 
 `cmd/app` sits at the top of the dependency graph and is imported by nothing.
@@ -37,7 +37,9 @@ The core application packages implement business logic, HTTP routing, and data a
   - `internal/archtest`: Architectural boundary tests enforcing allowed import rules
 
 ### 3. `web`
-The web client (`web/static/`) is an embedded vanilla-JS web test client (HTML and vanilla JS modules, with no frontend frameworks).
+The web client (`web/static/`) is an embedded vanilla-JS web test client (HTML and vanilla JS modules, with no frontend frameworks), served at `/`.
+
+The family app (`web/app/`) is the designed, kid-friendly web UI, served at `/app/` with hash routing (`#/home`, `#/m/<member>`, `#/grownups/<tab>`). It follows the same rules as the test client: vanilla ES modules, hand-written CSS, self-hosted fonts, no build step, and the same strict CSP.
 - In development, assets are served from disk.
 - In production, assets are embedded directly into the Go application binary.
 
@@ -54,7 +56,7 @@ In prose, the dependency direction flows downward:
 - The HTTP layer (`internal/http`, `internal/http/handlers`, `internal/http/middleware`) depends on application services (`internal/app`), data models (`internal/db`), and response helpers (`internal/http/respond`).
 - Application services (`internal/app`) depend on data models (`internal/db`) and leaf utility packages (`internal/auth`, `internal/users`, `internal/email`).
 - Leaf packages (`internal/auth`, `internal/users`, `internal/email`, `internal/db`, `internal/http/respond`) import no chorus package.
-- Web client scripts (`web/static/js/`) resolve internally or use `node:`-prefixed builtins; web JS never reaches `internal/` or `cmd/`.
+- Web client scripts (`web/static/js/`, `web/app/js/`) resolve internally or use `node:`-prefixed builtins; web JS never reaches `internal/` or `cmd/`.
 
 The single enforced source of truth for these import rules is defined in `internal/archtest/boundaries_test.go` via `prodAllow` (for non-test production code) and `testExtra` (for test-specific allowances). These boundaries are continuously enforced by running:
 
