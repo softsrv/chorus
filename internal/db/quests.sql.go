@@ -289,8 +289,9 @@ type CancelMemberPendingCompletionsParams struct {
 // member (added_at, then member_id), so the item stays listed and
 // approvable and the marker key is never nulled under it (its
 // streak_run_count is cleared: the saved count was the leaving member's
-// place in their streak, not the new owner's, so a later reject replays the
-// row like legacy history; its streak_count award snapshot stays); the rest
+// place in their streak, not the new owner's, so a later reject steps the
+// row forward from the new owner's own last saved count, as it does legacy
+// history; its streak_count award snapshot stays); the rest
 // are paid as the remaining n at approval. A completion with no recorded member left
 // (a lone member's, or one recorded before quest sharing) is cancelled. No
 // points move. As on reject, a quest whose running cooldown a cancelled
@@ -1399,26 +1400,22 @@ WITH rejected AS (
            ) AS effective_expires_at
     FROM survivors s
 ), base AS (
-    SELECT b.id, b.status, b.done_at, b.expires_at, b.effective_expires_at, b.streak_run_count, b.legacy
-    FROM (
-        SELECT e.id, e.status, e.done_at, e.expires_at, e.effective_expires_at, e.streak_run_count, e.legacy
-        FROM effective e
-        WHERE e.before_rejected
-        ORDER BY e.done_at DESC, e.id DESC
-        LIMIT 1
-    ) b
-    WHERE NOT b.legacy
+    SELECT e.id, e.status, e.done_at, e.expires_at, e.effective_expires_at, e.streak_run_count, e.legacy
+    FROM effective e
+    WHERE e.before_rejected AND NOT e.legacy
+    ORDER BY e.done_at DESC, e.id DESC
+    LIMIT 1
 ), chain AS (
     SELECT b.id, b.status, b.done_at, b.expires_at, b.effective_expires_at, b.legacy, true AS is_base
     FROM base b
     UNION ALL
     SELECT e.id, e.status, e.done_at, e.expires_at, e.effective_expires_at, e.legacy, false AS is_base
     FROM effective e
-    WHERE NOT e.before_rejected
-       OR (e.legacy AND NOT EXISTS (SELECT 1 FROM base))
+    WHERE NOT EXISTS (SELECT 1 FROM base)
+       OR (e.done_at, e.id) > (SELECT b.done_at, b.id FROM base b)
 ), stepped AS (
     SELECT ch.id, ch.status, ch.done_at, ch.expires_at, ch.legacy, ch.is_base,
-           CASE WHEN ch.legacy
+           CASE WHEN ch.legacy AND NOT EXISTS (SELECT 1 FROM base)
                 THEN ch.done_at <= LAG(ch.expires_at) OVER (ORDER BY ch.done_at, ch.id)
                 ELSE ch.done_at <= LAG(ch.effective_expires_at) OVER (ORDER BY ch.done_at, ch.id)
            END AS continues
@@ -1492,12 +1489,12 @@ type RecomputeMemberQuestStreakParams struct {
 // migration 000027, or handed to another member when its marker left the
 // household (CancelMemberPendingCompletions), so no saved count was recorded
 // for the member who owns it. A saved count is trusted only for the member
-// it was recorded for. A
-// legacy completion's streak_count is never read as a live count (an
+// it was recorded for. A legacy completion's streak_count is never read as a live count (an
 // approved one's can be stale), and its streak_run_count stays NULL.
 //
-// Legacy completions are replayed exactly as before vacations: all of them,
-// from the first, each continuing the streak (count+1) when marked done by
+// With no saved count before the rejected completion (legacy history only),
+// the legacy completions are replayed exactly as before vacations: all of
+// them, from the first, each continuing the streak (count+1) when marked done by
 // the previous one's plain expiry, quest_streak_expires_at(done_at,
 // household timezone, repeat_days), else starting again at 1; a pending one
 // gets its replayed streak_count, an approved one keeps its own.
@@ -1505,17 +1502,23 @@ type RecomputeMemberQuestStreakParams struct {
 // Completions with a saved count are not re-decided when they are before the
 // rejected one: they keep their counts, so a vacation deleted or created
 // since never rewrites a step already earned. The base is the latest
-// surviving completion before the rejected one when it has a saved count,
-// and its count is its streak_run_count, read, not replayed; the completions
-// after the rejected one are stepped from it by the rule mark-done uses now:
-// one continues the streak (the base's count, +1 for each completion after
-// it) when marked done by the previous one's effective expiry, else starts
-// it again at 1. When the latest completion before the rejected one is
-// legacy (or none exists) there is no base: the legacy replay above is the
-// start, and the saved-count completions after the rejected one step from
-// its end. Each effective expiry is the plain one, or later when a vacation
-// of the member extends it (quest_streak_effective_expiry, the same function
-// mark-done uses); a legacy completion's step uses the plain expiry.
+// surviving completion before the rejected one that has a saved count (the
+// member's own: a handover clears it), however many completions without one
+// sit between it and the rejected one; its count is its streak_run_count,
+// read, not replayed. Every surviving completion after the base, those
+// without a saved count included (handed over, or legacy), is stepped from
+// it, in (done_at, id) order, by the rule mark-done uses now: one continues
+// the streak (the base's count, +1 for each completion after it) when marked
+// done by the previous one's effective expiry, else starts it again at 1.
+// A saved count that belongs to another member is never borrowed: a handed
+// over completion's is NULL, and it is replayed like any other. Completions
+// with no saved count stay NULL, only a pending one's streak_count is
+// rewritten. When no completion before the rejected one has a saved count
+// there is no base: the legacy replay above is the start and every later
+// completion steps from its end. Each effective expiry is the plain one, or
+// later when a vacation of the member extends it
+// (quest_streak_effective_expiry, the same function mark-done uses); with no
+// base a legacy completion's step uses the plain expiry.
 // member_quest_streaks gets the last surviving completion's live count,
 // done_at and plain expiry, or the row is deleted when no completion counts.
 // Writes only member_quest_streaks and those two columns of

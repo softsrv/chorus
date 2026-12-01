@@ -472,3 +472,173 @@ func TestIntegration_QuestStreakRejectHandedOverCompletion(t *testing.T) {
 		t.Errorf("C1's pending streak_count after rejecting C2: %d, want 1", n)
 	}
 }
+
+// handoverMixed builds B's mixed history on a shared daily quest (streak bonus
+// 5) in a scenario whose today is day 6: B marks it done on day 0 and, with a
+// vacation on days 2-5, on day 6 (count 2, saved). Then A marks it done with B
+// on it on each of handed local-day-7 times (A's completions), and B marks it
+// done alone on day 8. A is removed, so A's completions are handed to B with
+// their saved count cleared. It returns B's world (member B), the quest, B's
+// day-6 completion, the handed-over completions and B's day-8 completion.
+// Completions are back-dated the way the other scenarios do: mark-done ran at
+// the real wall clock, so done_at and the counts a real day-7 and day-8
+// mark-done would have written are set by hand (day 7's and 8's lie ahead).
+func handoverMixed(t *testing.T, prefix string, handed int) (bw *vacWorld, quest, day6 uuid.UUID, handedOver []uuid.UUID, day8 uuid.UUID) {
+	t.Helper()
+	w := newVacWorld(t, prefix)
+	family := app.NewFamilyService(w.q, w.pool, 4)
+	b, err := family.Create(w.ctx, w.admin, w.hID, app.FamilyMemberInput{Name: "Eli", PIN: "1234"}, "")
+	if err != nil {
+		t.Fatalf("create member B: %v", err)
+	}
+	bw = &vacWorld{streakWorld: &streakWorld{}, anchor: w.anchor}
+	*bw.streakWorld = *w.streakWorld
+	bw.memberID = b.ID
+	v, err := w.quests.Create(w.ctx, w.admin, w.hID, app.QuestInput{
+		Name: "Shared " + prefix, Points: num(2), RepeatDays: num(1), StreakBonus: num(5), Shareable: true,
+	}, "")
+	if err != nil {
+		t.Fatalf("create shared quest: %v", err)
+	}
+	quest = v.ID
+	actA := app.MemberAction{MemberID: w.memberID, PIN: "1234"}
+	actB := app.MemberAction{MemberID: b.ID, PIN: "1234"}
+	setDoneAt := func(id uuid.UUID, at time.Time) {
+		t.Helper()
+		if _, err := w.pool.Exec(w.ctx, `UPDATE quest_completions SET done_at = $2 WHERE id = $1`, id, at); err != nil {
+			t.Fatalf("set done_at: %v", err)
+		}
+	}
+	// pending is every pending completion of the member's on the quest.
+	pending := func(member uuid.UUID) map[uuid.UUID]bool {
+		t.Helper()
+		rows, err := w.pool.Query(w.ctx, `SELECT id FROM quest_completions WHERE quest_id = $1 AND member_id = $2 AND status = 'pending'`, quest, member)
+		if err != nil {
+			t.Fatalf("read completions: %v", err)
+		}
+		defer rows.Close()
+		out := map[uuid.UUID]bool{}
+		for rows.Next() {
+			var id uuid.UUID
+			if err := rows.Scan(&id); err != nil {
+				t.Fatalf("scan completion: %v", err)
+			}
+			out[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read completions: %v", err)
+		}
+		return out
+	}
+
+	day0 := bw.markDone(quest)
+	bw.backdate(quest, day0, w.dayAt(6, 0), 1)
+	w.vacation(6, 2, 5, b.ID)
+	day6 = bw.markDone(quest)
+	if n := w.completionStreak(day6); n != 2 {
+		t.Fatalf("B's day-6 completion: count %d, want 2", n)
+	}
+	bw.backdate(quest, day6, w.dayAt(6, 6), 1)
+
+	for i := 0; i < handed; i++ {
+		before := pending(w.memberID)
+		if _, err := w.pool.Exec(w.ctx, `UPDATE household_quests SET available_at = NOW() - interval '1 minute' WHERE id = $1`, quest); err != nil {
+			t.Fatalf("make quest available: %v", err)
+		}
+		if _, err := w.quests.Accept(w.ctx, w.admin, w.hID, quest, actA); err != nil {
+			t.Fatalf("A accepts: %v", err)
+		}
+		if _, err := w.quests.Share(w.ctx, w.admin, w.hID, quest, actA, actB); err != nil {
+			t.Fatalf("A shares with B: %v", err)
+		}
+		if _, err := w.quests.MarkDone(w.ctx, w.admin, w.hID, quest, actA); err != nil {
+			t.Fatalf("A marks done: %v", err)
+		}
+		var id uuid.UUID
+		for got := range pending(w.memberID) {
+			if !before[got] {
+				id = got
+			}
+		}
+		if id == uuid.Nil {
+			t.Fatalf("A's new completion not found")
+		}
+		setDoneAt(id, w.dayAt(6, 7).Add(time.Duration(i)*time.Hour))
+		handedOver = append(handedOver, id)
+	}
+	// B marks it done alone. A's completions are dated ahead of the wall clock,
+	// so B's new one is found by what it is not, not by being the latest.
+	before := pending(b.ID)
+	bw.markDone(quest)
+	for got := range pending(b.ID) {
+		if !before[got] {
+			day8 = got
+		}
+	}
+	if day8 == uuid.Nil {
+		t.Fatalf("B's day-8 completion not found")
+	}
+	setDoneAt(day8, w.dayAt(6, 8))
+
+	if err := family.Remove(w.ctx, w.admin, w.hID, w.memberID, ""); err != nil {
+		t.Fatalf("remove A: %v", err)
+	}
+	for _, id := range handedOver {
+		var owner uuid.UUID
+		var run *int32
+		if err := w.pool.QueryRow(w.ctx, `SELECT member_id, streak_run_count FROM quest_completions WHERE id = $1`, id).Scan(&owner, &run); err != nil {
+			t.Fatalf("read the handed-over completion: %v", err)
+		}
+		if owner != b.ID || run != nil {
+			t.Fatalf("after the hand-over: owner %s (want B), streak_run_count %v (want NULL)", owner, run)
+		}
+	}
+	return bw, quest, day6, handedOver, day8
+}
+
+// TestIntegration_QuestStreakRejectHandedOverAfterAnchor: a handover clears a
+// completion's saved count, and the cleared row must not hide the recipient's
+// own earlier saved anchor from a reject's replay. Daily quest, B on a
+// vacation on days 2-5: B marks done on day 0 and on day 6 (count 2, saved);
+// A marks it done with B on it on day 7 (one completion, or two); B marks it
+// done alone on day 8; A is removed (the day-7 completions go to B, saved
+// count cleared); the admin rejects B's day-8 completion. B's streak is B's
+// saved day-6 count 2 stepped through the handed-over rows (3, or 3 and 4),
+// never a reset to 1, never A's count.
+func TestIntegration_QuestStreakRejectHandedOverAfterAnchor(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		handed int
+		want   []int32
+	}{
+		{"one handed-over row", 1, []int32{3}},
+		{"two handed-over rows", 2, []int32{3, 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bw, quest, day6, handedOver, day8 := handoverMixed(t, fmt.Sprintf("streakanchor%d", tc.handed), tc.handed)
+			if _, err := bw.quests.Reject(bw.ctx, bw.admin, bw.hID, day8, ""); err != nil {
+				t.Fatalf("reject B's day-8 completion: %v", err)
+			}
+			want := tc.want[len(tc.want)-1]
+			if n := bw.count(quest); n != want {
+				t.Errorf("B's streak row after the reject: %d, want %d (the day-6 count 2 stepped through the handed-over rows)", n, want)
+			}
+			for i, id := range handedOver {
+				if n := bw.completionStreak(id); n != tc.want[i] {
+					t.Errorf("handed-over completion %d's pending streak_count: %d, want %d", i+1, n, tc.want[i])
+				}
+				var run *int32
+				if err := bw.pool.QueryRow(bw.ctx, `SELECT streak_run_count FROM quest_completions WHERE id = $1`, id).Scan(&run); err != nil || run != nil {
+					t.Errorf("handed-over completion %d's saved count after the reject: %v, %v; want NULL (no count of the recipient's was recorded)", i+1, run, err)
+				}
+			}
+			var run int32
+			if err := bw.pool.QueryRow(bw.ctx, `SELECT streak_run_count FROM quest_completions WHERE id = $1`, day6).Scan(&run); err != nil || run != 2 {
+				t.Errorf("B's own day-6 saved count after the reject: %d, %v; want 2 unchanged", run, err)
+			}
+			if n := bw.completionStreak(day6); n != 2 {
+				t.Errorf("B's day-6 streak_count after the reject: %d, want 2 unchanged", n)
+			}
+		})
+	}
+}
