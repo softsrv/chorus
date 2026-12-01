@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/softsrv/chorus/internal/db"
 )
@@ -197,18 +198,28 @@ func (s *FamilyCalendar) Set(ctx context.Context, userID, householdID uuid.UUID,
 	if err != nil {
 		return HouseholdCalendarStatus{}, fmt.Errorf("generate household calendar id: %w", err)
 	}
-	// The selection and the clearing of a record about this same calendar are
-	// one transaction (opened after the Google call, never across it): a
-	// failing clear leaves the previous selection and record as they were.
+	// The selection and the clearing of the record it supersedes are one
+	// transaction (opened after the Google call, never across it): a failing
+	// clear or refused upsert leaves the previous selection and record as
+	// they were.
 	if err := s.saveSelection(ctx, id, userID, householdID, chosen, cred); err != nil {
 		return HouseholdCalendarStatus{}, err
 	}
 	return s.Status(ctx, userID, householdID)
 }
 
-// saveSelection stores chosen as the household's family calendar and clears a
-// stale record about that same calendar on the setter's connection, in one
-// transaction.
+// saveSelection stores chosen as the household's family calendar and clears
+// the setter-scoped record on the setter's connection that the new selection
+// supersedes, in one transaction: a record about chosen itself, or about a
+// calendar the setter has selected in no other household (the one being
+// replaced no longer holds it). A record about a calendar still selected in
+// another household stays.
+//
+// The connection row is locked first (SELECT ... FOR UPDATE, the transaction's
+// first statement, so it is taken even when the clear matches no row), then
+// cleared, then the selection is upserted: Disconnect deletes the connection
+// row and, by cascade, the selection, so both orders agree and cannot
+// deadlock. A refused or failed upsert rolls the clear back with it.
 func (s *FamilyCalendar) saveSelection(ctx context.Context, id, userID, householdID uuid.UUID, chosen *GoogleCalendarInfo, cred []byte) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -216,6 +227,16 @@ func (s *FamilyCalendar) saveSelection(ctx context.Context, id, userID, househol
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck
 	qtx := s.q.WithTx(tx)
+	if _, err := qtx.LockGoogleCalendarConnection(ctx, userID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Disconnected since the calendar list was read.
+			return &ValidationError{Fields: map[string]string{"calendar_id": "connect Google Calendar on your Account page first"}}
+		}
+		return fmt.Errorf("lock connection: %w", err)
+	}
+	if err := s.gc.clearSupersededRefusal(ctx, qtx, userID, householdID, cred, pgtype.Text{String: chosen.ID, Valid: true}); err != nil {
+		return err
+	}
 	// The upsert only replaces a row set by the same member, so a concurrent
 	// set by someone else still can't be overwritten.
 	if _, err := qtx.UpsertHouseholdCalendar(ctx, db.UpsertHouseholdCalendarParams{
@@ -230,10 +251,6 @@ func (s *FamilyCalendar) saveSelection(ctx context.Context, id, userID, househol
 		}
 		return fmt.Errorf("upsert household calendar: %w", err)
 	}
-	// Choosing the calendar again fixes what a record about it was for.
-	if err := s.gc.clearRefusal(ctx, qtx, userID, cred, chosen.ID); err != nil {
-		return err
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit tx: %w", err)
 	}
@@ -241,19 +258,41 @@ func (s *FamilyCalendar) saveSelection(ctx context.Context, id, userID, househol
 }
 
 // Clear removes the household's family calendar. Only the member who set it
-// may; anyone else gets ErrForbidden. Clearing when none is set succeeds.
+// may; anyone else gets ErrForbidden. Clearing when none is set succeeds. As
+// in saveSelection, the setter's connection row is locked before the
+// selection row is deleted, and a setter-scoped record the removed selection
+// held (about a calendar the setter has selected in no other household) is
+// cleared in the same transaction.
 func (s *FamilyCalendar) Clear(ctx context.Context, userID, householdID uuid.UUID) error {
 	if _, err := getHousehold(ctx, s.q, userID, householdID); err != nil {
 		return err
 	}
-	n, err := s.q.DeleteHouseholdCalendar(ctx, db.DeleteHouseholdCalendarParams{HouseholdID: householdID, SetBy: userID})
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+	qtx := s.q.WithTx(tx)
+	// No connection row means the caller has set no calendar either (the
+	// selection's FK), so the delete below matches nothing.
+	cred, err := qtx.LockGoogleCalendarConnection(ctx, userID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("lock connection: %w", err)
+	}
+	n, err := qtx.DeleteHouseholdCalendar(ctx, db.DeleteHouseholdCalendarParams{HouseholdID: householdID, SetBy: userID})
 	if err != nil {
 		return fmt.Errorf("delete household calendar: %w", err)
 	}
 	if n > 0 {
+		if err := s.gc.clearSupersededRefusal(ctx, qtx, userID, householdID, cred, pgtype.Text{}); err != nil {
+			return err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return fmt.Errorf("commit tx: %w", err)
+		}
 		return nil
 	}
-	if _, err := s.q.GetHouseholdCalendar(ctx, householdID); err == nil {
+	if _, err := qtx.GetHouseholdCalendar(ctx, householdID); err == nil {
 		return ErrForbidden
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("get household calendar: %w", err)

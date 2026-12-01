@@ -60,6 +60,32 @@ SET failure_cause = NULL, failure_actor = NULL, failure_calendar_id = NULL, upda
 WHERE user_id = $1 AND refresh_token_enc = $2 AND broken = false
   AND failure_actor = 'family_calendar_setter' AND failure_calendar_id = $3;
 
+-- name: LockGoogleCalendarConnection :one
+-- Takes the connection row's lock and returns its credential. A transaction
+-- that changes a household_calendars row and the connection together runs
+-- this first, even when its clear then matches nothing: Disconnect deletes
+-- the connection and, by cascade, the selection, so the connection is always
+-- locked before the selection.
+SELECT refresh_token_enc FROM google_calendar_connections WHERE user_id = $1 FOR UPDATE;
+
+-- name: ClearSupersededGoogleCalendarRefusal :execrows
+-- Clears a setter-scoped record on a usable connection with the credential
+-- refresh_token_enc when a household's selection is replaced or removed: the
+-- record is about the calendar now chosen (failure_calendar_id = $3; NULL
+-- when the selection is removed), or about a calendar this member has set in
+-- no household other than household $4 (the household being changed), so the
+-- calendar being replaced no longer holds it. A record about a calendar the
+-- member still has selected in another household, a broken connection and a
+-- connecting member's record stay.
+UPDATE google_calendar_connections AS c
+SET failure_cause = NULL, failure_actor = NULL, failure_calendar_id = NULL, updated_at = NOW()
+WHERE c.user_id = $1 AND c.refresh_token_enc = $2 AND c.broken = false
+  AND c.failure_actor = 'family_calendar_setter'
+  AND (c.failure_calendar_id = $3
+       OR NOT EXISTS (SELECT 1 FROM household_calendars hc
+                      WHERE hc.set_by = c.user_id AND hc.household_id <> $4
+                        AND hc.calendar_id = c.failure_calendar_id));
+
 -- name: DeleteGoogleCalendarConnectionByUser :one
 -- Returns the deleted row so its token can be revoked at Google afterwards.
 DELETE FROM google_calendar_connections WHERE user_id = $1

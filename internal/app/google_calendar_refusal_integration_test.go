@@ -393,3 +393,138 @@ func TestIntegration_CalendarRecordWriteFailureReachesCallers(t *testing.T) {
 		fx.requireClean("after a failed mark of a calendar-list 401")
 	})
 }
+
+// Re-picking a calendar in the same household retires the record about the
+// calendar it replaces, so a later refusal of the new one is recorded (the
+// first cause wins, so a leftover record would hide it).
+func TestIntegration_CalendarRepickClearsRecordAboutReplacedCalendar(t *testing.T) {
+	fx := newRefusalFixture(t, "calrepick", false)
+	h := fx.household("Repick", "cal-a")
+	ctx := calendarCtx(t)
+
+	fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = 404 })
+	if res, err := fx.listing(h); err != nil || res.Status != app.FamilyCalendarBroken {
+		t.Fatalf("A listing = %+v, %v, want broken", res, err)
+	}
+	fx.requireRecord("after A's 404", "calendar_not_found", "cal-a")
+
+	if _, err := fx.fam.Set(ctx, fx.user.ID, h, "cal-b"); err != nil {
+		t.Fatalf("pick B: %v", err)
+	}
+	fx.requireClean("after picking B in place of A")
+
+	fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-b"] = 403 })
+	if res, err := fx.listing(h); err != nil || res.Status != app.FamilyCalendarBroken {
+		t.Fatalf("B listing = %+v, %v, want broken", res, err)
+	}
+	fx.requireRecord("after B's 403", "calendar_forbidden", "cal-b")
+}
+
+// Removing the selection retires the record about it too, with the same
+// rule as a re-pick.
+func TestIntegration_CalendarClearRetiresRecordAboutRemovedCalendar(t *testing.T) {
+	fx := newRefusalFixture(t, "calclearsel", false)
+	h := fx.household("Remove", "cal-a")
+	fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = 404 })
+	if _, err := fx.listing(h); err != nil {
+		t.Fatalf("listing: %v", err)
+	}
+	fx.requireRecord("after A's 404", "calendar_not_found", "cal-a")
+	if err := fx.fam.Clear(calendarCtx(t), fx.user.ID, h); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	fx.requireClean("after removing the selection")
+}
+
+// A record about a calendar the member also has selected in another
+// household stays when one household switches to a different calendar.
+func TestIntegration_CalendarRepickKeepsRecordStillSelectedElsewhere(t *testing.T) {
+	fx := newRefusalFixture(t, "calrepickelse", false)
+	h1 := fx.household("One", "cal-a")
+	h2 := fx.household("Two", "cal-a")
+	ctx := calendarCtx(t)
+
+	fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = 404 })
+	if _, err := fx.listing(h1); err != nil {
+		t.Fatalf("listing: %v", err)
+	}
+	fx.requireRecord("after A's 404", "calendar_not_found", "cal-a")
+
+	if _, err := fx.fam.Set(ctx, fx.user.ID, h2, "cal-b"); err != nil {
+		t.Fatalf("household 2 picks B: %v", err)
+	}
+	fx.requireRecord("after household 2 switched to B", "calendar_not_found", "cal-a")
+	if err := fx.fam.Clear(ctx, fx.user.ID, h2); err != nil {
+		t.Fatalf("household 2 Clear: %v", err)
+	}
+	fx.requireRecord("after household 2 removed its selection", "calendar_not_found", "cal-a")
+}
+
+// Set locks the connection row before it touches the selection row, the
+// order Disconnect's delete takes them in (the cascade reaches the selection
+// after the connection is locked). With the connection locked by another
+// transaction, a Set whose clear matches no row waits on it and has not yet
+// locked the selection; and Set racing Disconnect never ends in a deadlock.
+func TestIntegration_FamilyCalendarSetLocksConnectionBeforeSelection(t *testing.T) {
+	fx := newRefusalFixture(t, "calsetlock", false)
+	h := fx.household("Lock", "cal-a")
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+
+	holder, err := fx.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer holder.Rollback(ctx) //nolint:errcheck
+	if _, err := holder.Exec(ctx, `SELECT 1 FROM google_calendar_connections WHERE user_id = $1 FOR UPDATE`, fx.user.ID); err != nil {
+		t.Fatalf("lock connection: %v", err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := fx.fam.Set(ctx, fx.user.ID, h, "cal-b")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("Set finished (%v) while the connection row was locked, want it waiting", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	// Set is waiting on the connection: the selection row is still free.
+	var sel string
+	if err := fx.pool.QueryRow(ctx, `SELECT calendar_id FROM household_calendars WHERE household_id = $1 FOR UPDATE NOWAIT`, h).Scan(&sel); err != nil {
+		t.Fatalf("selection row locked by a Set waiting on the connection: %v", err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("release: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Set after release: %v", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("Set never finished after the lock was released")
+	}
+
+	// Concurrent Set and Disconnect on the same member, repeated: either
+	// order is fine, a deadlock (40P01) or any other error is not.
+	for i := 0; i < 20; i++ {
+		fx.connect("access", "refresh", false)
+		if _, err := fx.fam.Set(ctx, fx.user.ID, h, "cal-a"); err != nil {
+			t.Fatalf("round %d seed: %v", i, err)
+		}
+		var wg sync.WaitGroup
+		var setErr, discErr error
+		wg.Add(2)
+		go func() { defer wg.Done(); _, setErr = fx.fam.Set(ctx, fx.user.ID, h, "cal-b") }()
+		go func() { defer wg.Done(); discErr = fx.gc.Disconnect(ctx, fx.user.ID) }()
+		wg.Wait()
+		var ve *app.ValidationError
+		if discErr != nil {
+			t.Fatalf("round %d Disconnect: %v", i, discErr)
+		}
+		if setErr != nil && !errors.As(setErr, &ve) {
+			t.Fatalf("round %d Set: %v, want nil or the not-connected validation error", i, setErr)
+		}
+	}
+}

@@ -879,6 +879,25 @@ func (g *GoogleCalendar) clearRefusal(ctx context.Context, q *db.Queries, userID
 	return nil
 }
 
+// clearSupersededRefusal drops userID's setter-scoped record when household
+// householdID's selection is replaced by calendarID (a null calendarID: the
+// selection is removed): the record is about that calendar, or about one the
+// member has set in no other household. A record about a calendar still
+// selected in another household stays. cred guards it like clearRefusal. q is
+// the caller's, in its transaction, which has already locked the connection
+// row (LockGoogleCalendarConnection).
+func (g *GoogleCalendar) clearSupersededRefusal(ctx context.Context, q *db.Queries, userID, householdID uuid.UUID, cred []byte, calendarID pgtype.Text) error {
+	if _, err := q.ClearSupersededGoogleCalendarRefusal(ctx, db.ClearSupersededGoogleCalendarRefusalParams{
+		UserID:            userID,
+		RefreshTokenEnc:   cred,
+		FailureCalendarID: calendarID,
+		HouseholdID:       householdID,
+	}); err != nil {
+		return fmt.Errorf("clear superseded refusal: %w", err)
+	}
+	return nil
+}
+
 // calendarLookupError is an error from the family calendar's own entry on
 // the setter's calendar list. It keeps the *googleAPIError reachable, so the
 // mapping of the answer is the same, and lets a caller tell this lookup

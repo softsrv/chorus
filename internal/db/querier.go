@@ -100,6 +100,15 @@ type Querier interface {
 	// record about another household's calendar, a broken connection and a
 	// connecting member's record stay until a reconnect.
 	ClearGoogleCalendarRefusal(ctx context.Context, arg ClearGoogleCalendarRefusalParams) (int64, error)
+	// Clears a setter-scoped record on a usable connection with the credential
+	// refresh_token_enc when a household's selection is replaced or removed: the
+	// record is about the calendar now chosen (failure_calendar_id = $3; NULL
+	// when the selection is removed), or about a calendar this member has set in
+	// no household other than household $4 (the household being changed), so the
+	// calendar being replaced no longer holds it. A record about a calendar the
+	// member still has selected in another household, a broken connection and a
+	// connecting member's record stay.
+	ClearSupersededGoogleCalendarRefusal(ctx context.Context, arg ClearSupersededGoogleCalendarRefusalParams) (int64, error)
 	CountHouseholdQuestsByIDs(ctx context.Context, arg CountHouseholdQuestsByIDsParams) (int64, error)
 	CountRecentPasswordResetsByEmail(ctx context.Context, email string) (int64, error)
 	CountRecentVerificationCodesByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -363,6 +372,12 @@ type Querier interface {
 	// with the key-share lock a foreign-key check takes, so rows that would point
 	// at this member wait until the transaction ends.
 	LockFamilyMember(ctx context.Context, arg LockFamilyMemberParams) (uuid.UUID, error)
+	// Takes the connection row's lock and returns its credential. A transaction
+	// that changes a household_calendars row and the connection together runs
+	// this first, even when its clear then matches nothing: Disconnect deletes
+	// the connection and, by cascade, the selection, so the connection is always
+	// locked before the selection.
+	LockGoogleCalendarConnection(ctx context.Context, userID uuid.UUID) ([]byte, error)
 	// Locks the household row for the rest of the transaction, so one rollover
 	// (or one schedule created for today) of a household runs at a time. FOR NO
 	// KEY UPDATE leaves foreign-key checks against the household unblocked.

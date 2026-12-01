@@ -37,6 +37,45 @@ func (q *Queries) ClearGoogleCalendarRefusal(ctx context.Context, arg ClearGoogl
 	return result.RowsAffected(), nil
 }
 
+const clearSupersededGoogleCalendarRefusal = `-- name: ClearSupersededGoogleCalendarRefusal :execrows
+UPDATE google_calendar_connections AS c
+SET failure_cause = NULL, failure_actor = NULL, failure_calendar_id = NULL, updated_at = NOW()
+WHERE c.user_id = $1 AND c.refresh_token_enc = $2 AND c.broken = false
+  AND c.failure_actor = 'family_calendar_setter'
+  AND (c.failure_calendar_id = $3
+       OR NOT EXISTS (SELECT 1 FROM household_calendars hc
+                      WHERE hc.set_by = c.user_id AND hc.household_id <> $4
+                        AND hc.calendar_id = c.failure_calendar_id))
+`
+
+type ClearSupersededGoogleCalendarRefusalParams struct {
+	UserID            uuid.UUID   `json:"user_id"`
+	RefreshTokenEnc   []byte      `json:"refresh_token_enc"`
+	FailureCalendarID pgtype.Text `json:"failure_calendar_id"`
+	HouseholdID       uuid.UUID   `json:"household_id"`
+}
+
+// Clears a setter-scoped record on a usable connection with the credential
+// refresh_token_enc when a household's selection is replaced or removed: the
+// record is about the calendar now chosen (failure_calendar_id = $3; NULL
+// when the selection is removed), or about a calendar this member has set in
+// no household other than household $4 (the household being changed), so the
+// calendar being replaced no longer holds it. A record about a calendar the
+// member still has selected in another household, a broken connection and a
+// connecting member's record stay.
+func (q *Queries) ClearSupersededGoogleCalendarRefusal(ctx context.Context, arg ClearSupersededGoogleCalendarRefusalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearSupersededGoogleCalendarRefusal,
+		arg.UserID,
+		arg.RefreshTokenEnc,
+		arg.FailureCalendarID,
+		arg.HouseholdID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteGoogleCalendarConnectionByUser = `-- name: DeleteGoogleCalendarConnectionByUser :one
 DELETE FROM google_calendar_connections WHERE user_id = $1
 RETURNING id, user_id, access_token_enc, refresh_token_enc, token_expiry, access_level, broken, created_at, updated_at, failure_cause, failure_actor, failure_calendar_id
@@ -85,6 +124,22 @@ func (q *Queries) GetGoogleCalendarConnectionByUser(ctx context.Context, userID 
 		&i.FailureCalendarID,
 	)
 	return i, err
+}
+
+const lockGoogleCalendarConnection = `-- name: LockGoogleCalendarConnection :one
+SELECT refresh_token_enc FROM google_calendar_connections WHERE user_id = $1 FOR UPDATE
+`
+
+// Takes the connection row's lock and returns its credential. A transaction
+// that changes a household_calendars row and the connection together runs
+// this first, even when its clear then matches nothing: Disconnect deletes
+// the connection and, by cascade, the selection, so the connection is always
+// locked before the selection.
+func (q *Queries) LockGoogleCalendarConnection(ctx context.Context, userID uuid.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, lockGoogleCalendarConnection, userID)
+	var refresh_token_enc []byte
+	err := row.Scan(&refresh_token_enc)
+	return refresh_token_enc, err
 }
 
 const markGoogleCalendarConnectionBroken = `-- name: MarkGoogleCalendarConnectionBroken :execrows
