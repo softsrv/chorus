@@ -33,3 +33,7 @@ Automated migrations on application startup can cause race conditions in cluster
 - `internal/app/migrations_roundtrip_integration_test.go`: `TestIntegration_MigrationsRoundTrip`
 - `.github/workflows/ci.yml`: `Migrate round-trip` step
 - `Makefile`: `sqlc-check`, `migrate-roundtrip-test`
+
+## Note (migration 000027, dated 2026-12-01)
+
+Migration `000027_household_vacations` is a written exception to running migrations before upgrading the app: it is deployed with no overlap (stop the old app, run the migration, start the new app), because the old binary does not maintain `quest_completions.streak_run_count`, which the new code reads. The decision above is unchanged. See the README "Migrations" section.

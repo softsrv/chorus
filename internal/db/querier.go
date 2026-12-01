@@ -424,7 +424,8 @@ type Querier interface {
 	// but recomputes the streak: RecomputeMemberQuestStreak.) The completion
 	// stores the resulting count twice: streak_count, the snapshot its approval,
 	// however late, pays the streak from, and streak_run_count, its live place in
-	// the running streak, which a reject steps from (RecomputeMemberQuestStreak). The streak write
+	// the running streak, which a reject steps from (RecomputeMemberQuestStreak;
+	// NULL on a completion recorded before migration 000027). The streak write
 	// touches only member_quest_streaks: never available_at or the cooldown.
 	MarkQuestDone(ctx context.Context, arg MarkQuestDoneParams) (MarkQuestDoneRow, error)
 	// Conditional on used_at IS NULL so two concurrent redemptions can't both succeed.
@@ -444,36 +445,43 @@ type Querier interface {
 	// Brings the member's streak for the quest up to date after the completion
 	// id (completion_id, already rejected) left it. The member's completions
 	// that still count are theirs, pending or approved, marked done since
-	// streaks existed (streak_run_count or, while it is NULL, streak_count set: a
-	// row an old binary wrote during a rolling deploy), in (done_at, id) order.
+	// streaks existed (streak_count set), in (done_at, id) order.
 	//
 	// A completion keeps two counts. streak_count is the award snapshot: what
 	// mark-done stored and what its approval pays from; only a pending
-	// completion's is ever rewritten here, an approved one's never. streak_run_count
-	// is its live position in the member's running streak: mark-done writes both
-	// alike, and this statement steps the live one. Nothing is re-derived from the
-	// snapshot or from the vacations that exist now.
+	// completion's is ever rewritten here, an approved one's never.
+	// streak_run_count is its saved live position in the member's running
+	// streak: mark-done writes both alike, and this statement steps the saved one
+	// for the completions that have it. NULL means legacy: marked done before
+	// migration 000027, with no saved count and no vacation in its history. A
+	// legacy completion's streak_count is never read as a live count (an
+	// approved one's can be stale), and its streak_run_count stays NULL.
 	//
-	// Those before the rejected one are not re-decided: they keep their counts,
-	// so a vacation deleted or created since never rewrites a step already
-	// earned. The base is the latest of them (the last surviving completion
-	// before the rejected one) and its count is its streak_run_count, read, not
-	// replayed. Those after the rejected one are stepped from the base by the
-	// rule mark-done uses now: a completion continues the streak (the base's
-	// count, +1 for each completion after it) when marked done by the previous
-	// one's effective expiry, else starts it again at 1; with no base the first
-	// later one starts at 1. Deleting a vacation therefore changes future expiry
-	// checks and the steps after the rejected completion, never a step earned.
-	// Each plain expiry is quest_streak_expires_at(done_at, household timezone,
-	// repeat_days); its effective expiry is that, or later when a vacation of
-	// the member extends it (quest_streak_effective_expiry, the same function
-	// mark-done uses).
+	// Legacy completions are replayed exactly as before vacations: all of them,
+	// from the first, each continuing the streak (count+1) when marked done by
+	// the previous one's plain expiry, quest_streak_expires_at(done_at,
+	// household timezone, repeat_days), else starting again at 1; a pending one
+	// gets its replayed streak_count, an approved one keeps its own.
+	//
+	// Completions with a saved count are not re-decided when they are before the
+	// rejected one: they keep their counts, so a vacation deleted or created
+	// since never rewrites a step already earned. The base is the latest
+	// surviving completion before the rejected one when it has a saved count,
+	// and its count is its streak_run_count, read, not replayed; the completions
+	// after the rejected one are stepped from it by the rule mark-done uses now:
+	// one continues the streak (the base's count, +1 for each completion after
+	// it) when marked done by the previous one's effective expiry, else starts
+	// it again at 1. When the latest completion before the rejected one is
+	// legacy (or none exists) there is no base: the legacy replay above is the
+	// start, and the saved-count completions after the rejected one step from
+	// its end. Each effective expiry is the plain one, or later when a vacation
+	// of the member extends it (quest_streak_effective_expiry, the same function
+	// mark-done uses); a legacy completion's step uses the plain expiry.
 	// member_quest_streaks gets the last surviving completion's live count,
 	// done_at and plain expiry, or the row is deleted when no completion counts.
-	// Every stepped completion gets its re-stepped streak_run_count; a pending
-	// one also its streak_count. Writes only member_quest_streaks and those two
-	// columns of quest_completions: never the quest or its cooldown. The caller
-	// holds the member row's lock.
+	// Writes only member_quest_streaks and those two columns of
+	// quest_completions: never the quest or its cooldown. The caller holds the
+	// member row's lock.
 	RecomputeMemberQuestStreak(ctx context.Context, arg RecomputeMemberQuestStreakParams) error
 	// Rejects one pending completion: no points. If it started the quest's
 	// running cooldown (the quest's completed_at is its done_at) and that
