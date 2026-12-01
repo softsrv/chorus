@@ -81,6 +81,14 @@ In `db/queries`, each `UPDATE`, explicit-column `INSERT … VALUES` row, or `ON 
 
 This is a source check, not a PostgreSQL execution test. It does not validate values bound at runtime, the meaning of a cause or owner, historical migration writes, ad hoc Go SQL, free-form status enums, or logging.
 
+## Actors on SQL status changes
+
+The existing `ci` Go unit step (`go test -race ./...`) runs `TestStateChangesNameTheirActor`. In the final schema built from versioned up migrations, `status`, `state`, and columns ending in `_status` or `_state` must have an exact same-table `<column>_by` companion. In `db/queries` and forward migrations, each direct, CTE-wrapped, or conflict `UPDATE` of a tracked column must assign its companion in the same target's `SET` list. Migration writes are checked against the schema at the time of the write. References in another write, comments, or predicates do not count; neither do obvious `NULL`, `DEFAULT`, or self-assignments. Unsupported write forms that may update tracked state (such as tuple assignments or `MERGE`) fail with a source location.
+
+The sole exception is the historical cancellation in `db/migrations/000015_quest_sharing.up.sql:84–90` (the inner `UPDATE` starts at line 87). It predates `status_by` and cancels pending completions whose marker was already removed, so it does not invent a human actor. The exact normalized inner `UPDATE` and file must match one otherwise failing write, with a nonblank reason; line numbers are not part of the match.
+
+This is a source convention, not a guarantee of actor identity or runtime parameter values. Initial inserts, deletes, lifecycle timestamps, failure flags, and SQL outside these files are not checked by this guard. Nullable actor columns and `ON DELETE SET NULL` remain allowed.
+
 ## Structured Go logs
 
 Use `slog.LogAttrs(ctx, level, "stable event name", slog.String("some_key", value))` with the operation context and typed, snake_case attributes. Use an explicit non-request context for startup and independent workers; detached work tied to a request can preserve its values with `context.WithoutCancel`. Keep error causes useful without putting credentials or payloads in logs. Pass the request context to `respond.JSON`, `respond.Error`, and `respond.ValidationError` so a failed response write can be correlated too.
