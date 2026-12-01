@@ -7,7 +7,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, loadApp, walk, buttons, buttonStarting, click, submit,
+  installBrowser, installFetch, loadApp, walk, buttons, buttonStarting, click, submit, unavailableStorage,
 } from './harness.mjs';
 
 const H = 'h1';
@@ -106,4 +106,29 @@ test('CLM-7: a member picked after a re-load is the only one shown; the previous
   // Ben's history is read for Ben, with Ben's PIN, after the re-load.
   const reads = calls.filter((c) => c.path.endsWith('/points-history'));
   assert.deepEqual(reads.map((c) => [c.path, c.headers['X-Member-PIN']]), [[`${HP}/family-members/m-b/points-history`, '1234']]);
+});
+
+
+test('blocked household storage uses the first household and still permits selection, with safe panel diagnostics', async () => {
+  globalThis.localStorage = unavailableStorage('private household storage exception');
+  const first = { id: H, name: 'Home', timezone: 'UTC', role: 'admin' };
+  const second = { ...first, id: 'h2', name: 'Other household' };
+  installFetch({
+    ...routes,
+    'GET /households': () => [200, { items: [first, second] }],
+    [`GET /households/${second.id}/admin-pin`]: () => [200, { set: true }],
+    [`GET /households/${second.id}/quests`]: () => [200, { items: [], next_offset: null }],
+    [`GET /households/${second.id}/combos`]: () => [200, { items: [] }],
+  });
+  await loadApp();
+  const household = (name) => walk(env.$app).find((node) => node.tagName === 'A' && node.textContent === `${name}admin`);
+  const log = env.document.getElementById('log');
+  assert.equal(household('Home').className, 'menu-active');
+  assert.ok(log.children.some((entry) => entry.textContent === 'local-storage-read-failed'));
+
+  await click(household('Other household'));
+  assert.equal(household('Other household').className, 'menu-active');
+  assert.equal(household('Home').className, '');
+  assert.ok(log.children.some((entry) => entry.textContent === 'local-storage-write-failed'));
+  assert.doesNotMatch(log.textContent, /private household storage exception/);
 });

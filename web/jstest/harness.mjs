@@ -77,6 +77,12 @@ class Element extends Node {
   reset() {}
 }
 
+// Simulates browsers refusing storage access, e.g. when storage is disabled.
+export function unavailableStorage(message) {
+  const refuse = () => { throw new DOMException(message, 'SecurityError'); };
+  return { getItem: refuse, setItem: refuse, removeItem: refuse };
+}
+
 export function installBrowser() {
   const store = () => {
     const m = new Map();
@@ -165,4 +171,13 @@ export async function loadApp() {
   importCount += 1;
   await import(`../static/js/app.js?run=${importCount}`);
   await settle();
+}
+
+// Use only in nonconcurrent tests: this replaces the process-wide sink.
+export function captureConsoleErrors(t) {
+  const original = console.error;
+  const calls = [];
+  t.after(() => { console.error = original; });
+  console.error = (...args) => { calls.push(args); };
+  return calls;
 }

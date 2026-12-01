@@ -45,10 +45,11 @@ type codeExchange struct {
 // fakeCalendarGoogle serves Google's token endpoint (code exchange and
 // refresh) and revoke endpoint, counting hits on each.
 type fakeCalendarGoogle struct {
-	srv         *httptest.Server
-	codeHits    atomic.Int64
-	refreshHits atomic.Int64
-	revokeHits  atomic.Int64
+	refreshPause *calendarRefreshPause // immutable; only set before starting the fake
+	srv          *httptest.Server
+	codeHits     atomic.Int64
+	refreshHits  atomic.Int64
+	revokeHits   atomic.Int64
 
 	mu            sync.Mutex
 	tokenStatus   int    // code exchange: 0 = 200
@@ -70,17 +71,45 @@ type fakeCalendarGoogle struct {
 	accessSubs  map[string]string // access token -> sub, filled as issued
 }
 
+type calendarRefreshPause struct {
+	entered, release chan struct{}
+	onEntry          sync.Once
+	timedOut         atomic.Bool
+}
+
+func (p *calendarRefreshPause) wait(ctx context.Context) bool {
+	p.onEntry.Do(func() { close(p.entered) })
+	select {
+	case <-p.release:
+		return true
+	case <-ctx.Done():
+	case <-time.After(3 * time.Second):
+	}
+	p.timedOut.Store(true)
+	return false
+}
+
 func newFakeCalendarGoogle(t *testing.T) *fakeCalendarGoogle {
 	t.Helper()
-	f := &fakeCalendarGoogle{grantedScope: calBothScopes, refreshToken: "refresh-" + uuid.NewString(),
+	return newFakeCalendarGoogleWithPause(t, nil)
+}
+
+func newFakeCalendarGoogleWithPause(t *testing.T, pause *calendarRefreshPause) *fakeCalendarGoogle {
+	t.Helper()
+	f := &fakeCalendarGoogle{refreshPause: pause, grantedScope: calBothScopes, refreshToken: "refresh-" + uuid.NewString(),
 		codeSub: "google-sub-A", refreshSubs: map[string]string{}, accessSubs: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
+		grant := r.Form.Get("grant_type")
+		if grant == "refresh_token" && f.refreshPause != nil && !f.refreshPause.wait(r.Context()) {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		switch r.Form.Get("grant_type") {
+		switch grant {
 		case "authorization_code":
 			f.codeHits.Add(1)
 			clientID, clientSecret, _ := r.BasicAuth()
@@ -386,15 +415,20 @@ func (s *calendarServer) seedConnection(userID uuid.UUID, access, refresh, level
 	ae, _ := s.cipher.Encrypt(access)
 	re, _ := s.cipher.Encrypt(refresh)
 	q := db.New(s.pool)
-	if _, err := q.UpsertGoogleCalendarConnection(ctx, db.UpsertGoogleCalendarConnectionParams{
+	conn, err := q.UpsertGoogleCalendarConnection(ctx, db.UpsertGoogleCalendarConnectionParams{
 		ID: uuid.Must(uuid.NewV7()), UserID: userID, AccessTokenEnc: ae, RefreshTokenEnc: re,
 		TokenExpiry: pgtype.Timestamptz{Time: expiry, Valid: true}, AccessLevel: level,
-	}); err != nil {
+	})
+	if err != nil {
 		s.t.Fatalf("seed connection: %v", err)
 	}
 	if broken {
-		if _, err := q.MarkGoogleCalendarConnectionBroken(ctx, userID); err != nil {
-			s.t.Fatalf("mark broken: %v", err)
+		n, err := q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
+			UserID: userID, ID: conn.ID, AccessTokenEnc: conn.AccessTokenEnc, RefreshTokenEnc: conn.RefreshTokenEnc,
+			BrokenCause: pgtype.Text{String: "refresh_grant_rejected", Valid: true},
+		})
+		if err != nil || n != 1 {
+			s.t.Fatalf("mark broken: rows=%d, error=%v", n, err)
 		}
 	}
 }

@@ -399,7 +399,8 @@ func TestAPI_VacationStranger(t *testing.T) {
 // JSON, wrong types, unknown fields, a wrong content type, a member id that is
 // not UUID syntax. No row changes. An authorized admin gets the body's own
 // error: a malformed member id is 422 naming member_ids, an empty list is 422
-// naming member_ids, and a well-formed unknown id is 404.
+// naming member_ids, an impossible date is 422 naming start_date, and a
+// well-formed unknown id is 404.
 func TestAPI_VacationCreateBodyAfterGate(t *testing.T) {
 	s := newTestServer(t)
 	owner, outsider := s.signUp("vacgate"), s.signUp("vacgateout")
@@ -466,6 +467,7 @@ func TestAPI_VacationCreateBodyAfterGate(t *testing.T) {
 	}{
 		{"malformed member id", `{` + dates + `,"member_ids":["not-a-uuid"]}`, http.StatusUnprocessableEntity, "validation_failed", "member_ids"},
 		{"valid id next to a malformed one", fmt.Sprintf(`{`+dates+`,"member_ids":[%q,"123"]}`, m[0]), http.StatusUnprocessableEntity, "validation_failed", "member_ids"},
+		{"impossible start date", fmt.Sprintf(`{"start_date":"2028-02-30","end_date":%q,"member_ids":[%q]}`, day(3), m[0]), http.StatusUnprocessableEntity, "validation_failed", "start_date"},
 		{"empty member list", `{` + dates + `,"member_ids":[]}`, http.StatusUnprocessableEntity, "validation_failed", "member_ids"},
 		{"well-formed unknown member id", fmt.Sprintf(`{`+dates+`,"member_ids":[%q]}`, uuid.New()), http.StatusNotFound, "not_found", ""},
 	} {

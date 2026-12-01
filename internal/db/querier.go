@@ -398,7 +398,8 @@ type Querier interface {
 	// row. A request decided or cancelled meanwhile returns no row.
 	LockPendingRedemption(ctx context.Context, arg LockPendingRedemptionParams) (RewardRedemption, error)
 	LockUserProvisioning(ctx context.Context, id uuid.UUID) (pgtype.Timestamptz, error)
-	MarkGoogleCalendarConnectionBroken(ctx context.Context, userID uuid.UUID) (int64, error)
+	// A reconnect can retain the row ID while replacing its credentials.
+	MarkGoogleCalendarConnectionBroken(ctx context.Context, arg MarkGoogleCalendarConnectionBrokenParams) (int64, error)
 	// Records that the household's schedules up to rollover_date are done. It
 	// never moves the date back.
 	MarkHouseholdRolledOver(ctx context.Context, arg MarkHouseholdRolledOverParams) error
@@ -573,7 +574,7 @@ type Querier interface {
 	UpdateRefreshTokenLastUsed(ctx context.Context, arg UpdateRefreshTokenLastUsedParams) error
 	UpsertAdminPin(ctx context.Context, arg UpsertAdminPinParams) error
 	// One connection per user: a reconnect replaces the tokens and access level
-	// and clears the broken flag.
+	// and clears the broken flag and diagnosis.
 	UpsertGoogleCalendarConnection(ctx context.Context, arg UpsertGoogleCalendarConnectionParams) (GoogleCalendarConnection, error)
 	// Sets the household's family calendar. An existing one is only replaced when
 	// it was set by the same member: for anyone else the guarded DO UPDATE

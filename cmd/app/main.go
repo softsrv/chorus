@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,25 +21,29 @@ import (
 	"github.com/softsrv/chorus/internal/email"
 	internalhttp "github.com/softsrv/chorus/internal/http"
 	"github.com/softsrv/chorus/internal/http/handlers"
+	"github.com/softsrv/chorus/internal/http/middleware"
 )
 
 func main() {
 	cfg := mustLoadConfig()
-	setupLogger(cfg.AppEnv)
+	setupLogger(cfg.AppEnv, os.Stdout)
+	ctx := context.Background()
 
-	slog.Info("starting", "env", cfg.AppEnv, "port", cfg.Port)
+	slog.LogAttrs(ctx, slog.LevelInfo, "starting", slog.String("env", cfg.AppEnv), slog.String("port", cfg.Port))
 
 	// ── Database ──────────────────────────────────────────────────────────────
 	if cfg.DBMinConns > cfg.DBMaxConns {
-		slog.Error("DB_MIN_CONNS must not exceed DB_MAX_CONNS",
-			"min", cfg.DBMinConns, "max", cfg.DBMaxConns)
-		os.Exit(1)
+		slog.LogAttrs(ctx, slog.LevelError, "DB_MIN_CONNS must not exceed DB_MAX_CONNS",
+			slog.Int("min", cfg.DBMinConns),
+			slog.Int("max", cfg.DBMaxConns),
+		)
+		os.Exit(1) //nolint:forbidigo // Invalid connection limits prevent startup.
 	}
 
 	poolCfg, err := pgxpool.ParseConfig(cfg.DatabaseURL)
 	if err != nil {
-		slog.Error("parse database url", "error", err)
-		os.Exit(1)
+		slog.LogAttrs(ctx, slog.LevelError, "parse database url", slog.Any("error", err))
+		os.Exit(1) //nolint:forbidigo // Invalid database configuration prevents startup.
 	}
 	poolCfg.MaxConns = int32(cfg.DBMaxConns)
 	poolCfg.MinConns = int32(cfg.DBMinConns)
@@ -46,10 +51,10 @@ func main() {
 	poolCfg.MaxConnIdleTime = 10 * time.Minute
 	poolCfg.HealthCheckPeriod = time.Minute
 
-	pool, err := pgxpool.NewWithConfig(context.Background(), poolCfg)
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
-		slog.Error("connect to database", "error", err)
-		os.Exit(1)
+		slog.LogAttrs(ctx, slog.LevelError, "connect to database", slog.Any("error", err))
+		os.Exit(1) //nolint:forbidigo // Database pool initialization failed before serving requests.
 	}
 
 	queries := db.New(pool)
@@ -94,15 +99,15 @@ func main() {
 	if cfg.Google.CalendarEnabled {
 		cipher, err := app.NewTokenCipher(cfg.Google.TokenKeyBytes)
 		if err != nil {
-			slog.Error("failed to initialize token cipher", "error", err)
-			os.Exit(1)
+			slog.LogAttrs(ctx, slog.LevelError, "failed to initialize token cipher", slog.Any("error", err))
+			os.Exit(1) //nolint:forbidigo // Calendar encryption configuration is unusable at startup.
 		}
 		googleCalendar = app.NewGoogleCalendar(queries, cipher, app.GoogleCalendarConfig{
 			ClientID:     cfg.Google.ClientID,
 			ClientSecret: cfg.Google.ClientSecret,
 		})
 	} else if cfg.Google.Enabled && cfg.Google.TokenKey == "" {
-		slog.Warn("Google Calendar is disabled: GOOGLE_TOKEN_KEY is not set")
+		slog.LogAttrs(ctx, slog.LevelWarn, "Google Calendar is disabled: GOOGLE_TOKEN_KEY is not set")
 	}
 
 	// The family calendar reads a household's chosen Google calendar; with
@@ -158,21 +163,21 @@ func main() {
 	defer stop()
 
 	go func() {
-		slog.Info("listening", "addr", srv.Addr)
+		slog.LogAttrs(cleanupCtx, slog.LevelInfo, "listening", slog.String("addr", srv.Addr))
 		if listenErr := srv.ListenAndServe(); listenErr != nil && !errors.Is(listenErr, http.ErrServerClosed) {
-			slog.Error("listen", "error", listenErr)
-			os.Exit(1)
+			slog.LogAttrs(cleanupCtx, slog.LevelError, "listen", slog.Any("error", listenErr))
+			os.Exit(1) //nolint:forbidigo // An unexpected listener failure leaves the process unable to serve.
 		}
 	}()
 
 	<-sigCtx.Done()
-	slog.Info("shutdown signal received")
+	slog.LogAttrs(sigCtx, slog.LevelInfo, "shutdown signal received")
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		slog.Error("graceful shutdown", "error", err)
+		slog.LogAttrs(shutdownCtx, slog.LevelError, "graceful shutdown", slog.Any("error", err))
 	}
 
 	// Stop background goroutines (token cleanup, rate-limiter sweepers).
@@ -182,7 +187,7 @@ func main() {
 	authSvc.Shutdown()
 
 	pool.Close()
-	slog.Info("shutdown complete")
+	slog.LogAttrs(sigCtx, slog.LevelInfo, "shutdown complete")
 }
 
 // ── Config ────────────────────────────────────────────────────────────────────
@@ -224,8 +229,8 @@ type config struct {
 func mustLoadConfig() config {
 	cfg, err := loadConfig(os.Getenv, slog.Default())
 	if err != nil {
-		slog.Error("configuration error", "error", err)
-		os.Exit(1)
+		slog.LogAttrs(context.Background(), slog.LevelError, "configuration error", slog.Any("error", err))
+		os.Exit(1) //nolint:forbidigo // The process cannot start with invalid application configuration.
 	}
 	return cfg
 }
@@ -318,7 +323,7 @@ func loadConfig(getenv func(string) string, logger *slog.Logger) (config, error)
 	if hasID && hasSecret {
 		cfg.Google.Enabled = true
 	} else if hasID || hasSecret {
-		logger.Warn("Google sign-in is disabled: both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set")
+		logger.LogAttrs(context.Background(), slog.LevelWarn, "Google sign-in is disabled: both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set")
 	}
 
 	if cfg.Google.TokenKey != "" {
@@ -371,14 +376,14 @@ func loadConfig(getenv func(string) string, logger *slog.Logger) (config, error)
 	return cfg, nil
 }
 
-func setupLogger(env string) {
+func setupLogger(env string, output io.Writer) {
 	var handler slog.Handler
 	if env == "production" {
-		handler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
+		handler = slog.NewJSONHandler(output, &slog.HandlerOptions{Level: slog.LevelInfo})
 	} else {
-		handler = slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})
+		handler = slog.NewTextHandler(output, &slog.HandlerOptions{Level: slog.LevelDebug})
 	}
-	slog.SetDefault(slog.New(handler))
+	slog.SetDefault(slog.New(middleware.RequestIDLogHandler(handler)))
 }
 
 // Compile-time checks.

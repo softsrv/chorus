@@ -25,3 +25,4 @@ Each record follows this structure:
 - [0002](0002-sqlc-and-manual-migrations-with-down-steps.md): sqlc queries and manual golang-migrate migrations, each with a down step
 - [0003](0003-strict-csp-vanilla-web-client.md): Strict-CSP, framework-free web test client
 - [0004](0004-ci-and-image-pipeline.md): CI gates every change; images are pushed only after tests pass
+- [0005](0005-structured-go-logs.md): Structured Go logs with request correlation

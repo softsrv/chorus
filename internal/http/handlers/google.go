@@ -53,7 +53,7 @@ func (h *GoogleHandler) AuthConfig(w http.ResponseWriter, r *http.Request) {
 	if h.Enabled() {
 		body.GoogleClientID = h.svc.WebClientID()
 	}
-	respond.JSON(w, http.StatusOK, body)
+	respond.JSON(r.Context(), w, http.StatusOK, body)
 }
 
 // GoogleSignIn exchanges a Google ID token from any configured app (web, iOS,
@@ -61,7 +61,7 @@ func (h *GoogleHandler) AuthConfig(w http.ResponseWriter, r *http.Request) {
 // the identity gets one generic error; the cause is only logged.
 func (h *GoogleHandler) GoogleSignIn(w http.ResponseWriter, r *http.Request) {
 	if !h.Enabled() {
-		notFound(w)
+		notFound(w, r)
 		return
 	}
 	var req struct {
@@ -73,21 +73,21 @@ func (h *GoogleHandler) GoogleSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	idToken := strings.TrimSpace(req.IDToken)
 	if idToken == "" {
-		respond.ValidationError(w, map[string]string{"id_token": "is required"})
+		respond.ValidationError(r.Context(), w, map[string]string{"id_token": "is required"})
 		return
 	}
 	result, err := h.svc.SignIn(r.Context(), idToken, h.meta.deviceMeta(r, req.DeviceName))
 	if err != nil {
 		if errors.Is(err, app.ErrGoogleSignInFailed) {
-			respond.Error(w, http.StatusUnauthorized, "google_sign_in_failed", "Google sign-in could not be completed. Try again.")
+			respond.Error(r.Context(), w, http.StatusUnauthorized, "google_sign_in_failed", "Google sign-in could not be completed. Try again.")
 			return
 		}
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toTokens(result))
+	respond.JSON(r.Context(), w, http.StatusOK, toTokens(result))
 }
 
-func notFound(w http.ResponseWriter) {
-	respond.Error(w, http.StatusNotFound, "not_found", "No such endpoint.")
+func notFound(w http.ResponseWriter, r *http.Request) {
+	respond.Error(r.Context(), w, http.StatusNotFound, "not_found", "No such endpoint.")
 }

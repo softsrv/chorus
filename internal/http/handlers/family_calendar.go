@@ -119,7 +119,7 @@ func (h *FamilyCalendarHandler) MyCalendars(w http.ResponseWriter, r *http.Reque
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, myCalendarsResponse{
+	respond.JSON(r.Context(), w, http.StatusOK, myCalendarsResponse{
 		Status: res.Status,
 		Items: mapSlice(res.Calendars, func(c app.GoogleCalendarInfo) googleCalendarJSON {
 			return googleCalendarJSON{ID: c.ID, Name: c.Name, Primary: c.Primary}
@@ -138,7 +138,7 @@ func (h *FamilyCalendarHandler) Status(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toHouseholdCalendar(st))
+	respond.JSON(r.Context(), w, http.StatusOK, toHouseholdCalendar(st))
 }
 
 // Set makes one of the caller's calendars the household's family calendar.
@@ -156,7 +156,7 @@ func (h *FamilyCalendarHandler) Set(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toHouseholdCalendar(st))
+	respond.JSON(r.Context(), w, http.StatusOK, toHouseholdCalendar(st))
 }
 
 // Clear removes the household's family calendar (setter only).
@@ -194,7 +194,7 @@ func (h *FamilyCalendarHandler) Events(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, householdEntriesResponse{
+	respond.JSON(r.Context(), w, http.StatusOK, householdEntriesResponse{
 		Status: res.Status,
 		Items: mapSlice(res.Entries, func(e app.FamilyEntry) familyEntryJSON {
 			return familyEntryJSON{ID: e.ID, Title: e.Title, Start: e.Start, End: e.End, AllDay: e.AllDay, Location: e.Location,
@@ -223,5 +223,5 @@ func (h *FamilyCalendarHandler) SetTags(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, taggedEntryJSON{ID: res.ID, Title: res.Title, Tags: nonNilIDs(res.Tags), CanTag: res.CanTag})
+	respond.JSON(r.Context(), w, http.StatusOK, taggedEntryJSON{ID: res.ID, Title: res.Title, Tags: nonNilIDs(res.Tags), CanTag: res.CanTag})
 }

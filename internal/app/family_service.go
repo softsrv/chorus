@@ -220,7 +220,7 @@ func (s *FamilyService) AdjustPoints(ctx context.Context, userID, householdID, m
 	if err != nil {
 		return Member{}, fmt.Errorf("begin adjust points: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 
 	ids := db.LockFamilyMemberParams{HouseholdID: householdID, ID: memberID}
@@ -340,7 +340,7 @@ func (s *FamilyService) Remove(ctx context.Context, userID, householdID, memberI
 	if err != nil {
 		return fmt.Errorf("begin remove member: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 
 	ids := db.LockFamilyMemberParams{HouseholdID: householdID, ID: memberID}

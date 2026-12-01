@@ -55,7 +55,7 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusAccepted, map[string]string{
+	respond.JSON(r.Context(), w, http.StatusAccepted, map[string]string{
 		"message": "Check your email to verify your address, then sign in.",
 	})
 }
@@ -74,7 +74,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toTokens(result))
+	respond.JSON(r.Context(), w, http.StatusOK, toTokens(result))
 }
 
 // Logout revokes the session behind the caller's access token. Both the access
@@ -82,7 +82,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	sessionID, ok := middleware.SessionIDFromContext(r.Context())
 	if !ok {
-		respond.Error(w, http.StatusUnauthorized, "unauthenticated", "Not signed in.")
+		respond.Error(r.Context(), w, http.StatusUnauthorized, "unauthenticated", "Not signed in.")
 		return
 	}
 	if err := h.auth.Logout(r.Context(), sessionID); err != nil {
@@ -102,11 +102,11 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := h.auth.Refresh(r.Context(), req.RefreshToken, h.deviceMeta(r, req.DeviceName))
 	if err != nil {
-		slog.InfoContext(r.Context(), "token refresh failed", "error", err)
-		respond.Error(w, http.StatusUnauthorized, "invalid_refresh_token", "Refresh token is invalid or expired. Sign in again.")
+		slog.LogAttrs(r.Context(), slog.LevelInfo, "token refresh failed", slog.Any("error", err))
+		respond.Error(r.Context(), w, http.StatusUnauthorized, "invalid_refresh_token", "Refresh token is invalid or expired. Sign in again.")
 		return
 	}
-	respond.JSON(w, http.StatusOK, toTokens(result))
+	respond.JSON(r.Context(), w, http.StatusOK, toTokens(result))
 }
 
 func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
@@ -122,7 +122,7 @@ func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toTokens(result))
+	respond.JSON(r.Context(), w, http.StatusOK, toTokens(result))
 }
 
 // ForgotPassword always responds 202 so it can't be used to discover which
@@ -137,9 +137,9 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	// Error is intentionally not returned to the caller (prevents email enumeration),
 	// but we log it so server-side failures don't go unnoticed.
 	if err := h.auth.RequestPasswordReset(r.Context(), req.Email); err != nil {
-		slog.ErrorContext(r.Context(), "request password reset", "error", err)
+		slog.LogAttrs(r.Context(), slog.LevelError, "request password reset", slog.Any("error", err))
 	}
-	respond.JSON(w, http.StatusAccepted, map[string]string{
+	respond.JSON(r.Context(), w, http.StatusAccepted, map[string]string{
 		"message": "If that email is registered, a reset link has been sent.",
 	})
 }

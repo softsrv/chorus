@@ -35,7 +35,7 @@ func Authenticate(queries UserFetcher, jwtSecret string) func(http.Handler) http
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			tokenStr := bearerToken(r)
 			if tokenStr == "" {
-				unauthorized(w, "unauthenticated", "Missing bearer token.")
+				unauthorized(r.Context(), w, "unauthenticated", "Missing bearer token.")
 				return
 			}
 
@@ -43,18 +43,18 @@ func Authenticate(queries UserFetcher, jwtSecret string) func(http.Handler) http
 			if err != nil {
 				if errors.Is(err, auth.ErrTokenExpired) {
 					// Distinct code so clients know to refresh rather than re-login.
-					unauthorized(w, "token_expired", "Access token has expired.")
+					unauthorized(r.Context(), w, "token_expired", "Access token has expired.")
 					return
 				}
-				unauthorized(w, "unauthenticated", "Invalid access token.")
+				unauthorized(r.Context(), w, "unauthenticated", "Invalid access token.")
 				return
 			}
 
 			userID, uErr := uuid.Parse(claims.Subject)
 			sessionID, sErr := uuid.Parse(claims.SessionID)
 			if uErr != nil || sErr != nil {
-				slog.WarnContext(r.Context(), "auth: malformed token claims", "subject", claims.Subject, "sid", claims.SessionID)
-				unauthorized(w, "unauthenticated", "Invalid access token.")
+				slog.LogAttrs(r.Context(), slog.LevelWarn, "auth: malformed token claims", slog.String("subject", claims.Subject), slog.String("sid", claims.SessionID))
+				unauthorized(r.Context(), w, "unauthenticated", "Invalid access token.")
 				return
 			}
 
@@ -64,8 +64,8 @@ func Authenticate(queries UserFetcher, jwtSecret string) func(http.Handler) http
 			})
 			if err != nil {
 				// No row: user deleted or session revoked/expired.
-				slog.InfoContext(r.Context(), "auth: session not active", "user_id", userID, "session_id", sessionID, "error", err)
-				unauthorized(w, "unauthenticated", "Session is no longer valid.")
+				slog.LogAttrs(r.Context(), slog.LevelInfo, "auth: session not active", slog.Any("user_id", userID), slog.Any("session_id", sessionID), slog.Any("error", err))
+				unauthorized(r.Context(), w, "unauthenticated", "Session is no longer valid.")
 				return
 			}
 
@@ -94,7 +94,7 @@ func RequireEmailVerified(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, ok := UserFromContext(r.Context())
 		if !ok || !user.EmailVerified {
-			respond.Error(w, http.StatusForbidden, "email_not_verified", "Verify your email address to continue.")
+			respond.Error(r.Context(), w, http.StatusForbidden, "email_not_verified", "Verify your email address to continue.")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -109,7 +109,7 @@ func bearerToken(r *http.Request) string {
 	return strings.TrimSpace(token)
 }
 
-func unauthorized(w http.ResponseWriter, code, message string) {
+func unauthorized(ctx context.Context, w http.ResponseWriter, code, message string) {
 	w.Header().Set("WWW-Authenticate", `Bearer realm="chorus"`)
-	respond.Error(w, http.StatusUnauthorized, code, message)
+	respond.Error(ctx, w, http.StatusUnauthorized, code, message)
 }

@@ -147,7 +147,7 @@ func (h *FamilyMemberHandler) List(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []memberResponse{}
 	}
-	respond.JSON(w, http.StatusOK, listResponse[memberResponse]{
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[memberResponse]{
 		Items: items,
 	})
 }
@@ -171,7 +171,7 @@ func (h *FamilyMemberHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusCreated, toMemberResponse(m))
+	respond.JSON(r.Context(), w, http.StatusCreated, toMemberResponse(m))
 }
 
 // Get returns one family member.
@@ -185,7 +185,7 @@ func (h *FamilyMemberHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toMemberResponse(m))
+	respond.JSON(r.Context(), w, http.StatusOK, toMemberResponse(m))
 }
 
 // Rename updates a family member's name.
@@ -206,7 +206,7 @@ func (h *FamilyMemberHandler) Rename(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toMemberResponse(m))
+	respond.JSON(r.Context(), w, http.StatusOK, toMemberResponse(m))
 }
 
 // Delete removes a family member.
@@ -239,7 +239,7 @@ func (h *FamilyMemberHandler) SetPin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toMemberResponse(m))
+	respond.JSON(r.Context(), w, http.StatusOK, toMemberResponse(m))
 }
 
 // ClearPin removes a family member's PIN.
@@ -254,7 +254,7 @@ func (h *FamilyMemberHandler) ClearPin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toMemberResponse(m))
+	respond.JSON(r.Context(), w, http.StatusOK, toMemberResponse(m))
 }
 
 // SetBirthday sets or clears (null) a family member's birthday.
@@ -274,7 +274,7 @@ func (h *FamilyMemberHandler) SetBirthday(w http.ResponseWriter, r *http.Request
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toBirthdayJSON(b))
+	respond.JSON(r.Context(), w, http.StatusOK, toBirthdayJSON(b))
 }
 
 // Birthdays lists every member's birthday and age for the admin.
@@ -294,7 +294,7 @@ func (h *FamilyMemberHandler) Birthdays(w http.ResponseWriter, r *http.Request) 
 	if out == nil {
 		out = []birthdayJSON{}
 	}
-	respond.JSON(w, http.StatusOK, listResponse[birthdayJSON]{Items: out})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[birthdayJSON]{Items: out})
 }
 
 // Verify verifies a family member's PIN.
@@ -313,7 +313,7 @@ func (h *FamilyMemberHandler) Verify(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toMemberResponse(m))
+	respond.JSON(r.Context(), w, http.StatusOK, toMemberResponse(m))
 }
 
 // AdminPinStatus returns whether an admin PIN is set.
@@ -328,7 +328,7 @@ func (h *FamilyMemberHandler) AdminPinStatus(w http.ResponseWriter, r *http.Requ
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, adminPinStatusResponse{Set: set})
+	respond.JSON(r.Context(), w, http.StatusOK, adminPinStatusResponse{Set: set})
 }
 
 // SetAdminPin sets or changes the household's admin PIN.
@@ -347,7 +347,7 @@ func (h *FamilyMemberHandler) SetAdminPin(w http.ResponseWriter, r *http.Request
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, adminPinStatusResponse{Set: true})
+	respond.JSON(r.Context(), w, http.StatusOK, adminPinStatusResponse{Set: true})
 }
 
 // ClearAdminPin deletes the household's admin PIN.
@@ -380,7 +380,7 @@ func (h *FamilyMemberHandler) VerifyAdminPin(w http.ResponseWriter, r *http.Requ
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, map[string]any{})
+	respond.JSON(r.Context(), w, http.StatusOK, map[string]any{})
 }
 
 // PointsHistory returns a member's points awards newest first, paged by
@@ -403,7 +403,7 @@ func (h *FamilyMemberHandler) PointsHistory(w http.ResponseWriter, r *http.Reque
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[pointsAwardJSON]{
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[pointsAwardJSON]{
 		Items: mapSlice(awards, toPointsAward),
 	})
 }
@@ -428,5 +428,5 @@ func (h *FamilyMemberHandler) AdjustPoints(w http.ResponseWriter, r *http.Reques
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toMemberResponse(m))
+	respond.JSON(r.Context(), w, http.StatusOK, toMemberResponse(m))
 }

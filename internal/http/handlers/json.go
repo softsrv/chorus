@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,24 +40,24 @@ func parseJSON(r *http.Request, dst any) func(http.ResponseWriter) {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		return func(w http.ResponseWriter) {
-			respond.Error(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
+			respond.Error(r.Context(), w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/json.")
 		}
 	}
 
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
-		return func(w http.ResponseWriter) { writeDecodeError(w, err) }
+		return func(w http.ResponseWriter) { writeDecodeError(r.Context(), w, err) }
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
 		return func(w http.ResponseWriter) {
-			respond.Error(w, http.StatusBadRequest, "invalid_json", "Request body must contain a single JSON object.")
+			respond.Error(r.Context(), w, http.StatusBadRequest, "invalid_json", "Request body must contain a single JSON object.")
 		}
 	}
 	return nil
 }
 
-func writeDecodeError(w http.ResponseWriter, err error) {
+func writeDecodeError(ctx context.Context, w http.ResponseWriter, err error) {
 	var (
 		syntaxErr  *json.SyntaxError
 		typeErr    *json.UnmarshalTypeError
@@ -66,21 +67,21 @@ func writeDecodeError(w http.ResponseWriter, err error) {
 	)
 	switch {
 	case errors.As(err, &maxErr):
-		respond.Error(w, http.StatusRequestEntityTooLarge, "body_too_large", "Request body is too large.")
+		respond.Error(ctx, w, http.StatusRequestEntityTooLarge, "body_too_large", "Request body is too large.")
 	case errors.As(err, &typeErr) && typeErr.Field != "":
-		respond.ValidationError(w, map[string]string{typeErr.Field: "has the wrong type"})
+		respond.ValidationError(ctx, w, map[string]string{typeErr.Field: "has the wrong type"})
 	case errors.As(err, &timeErr):
-		respond.Error(w, http.StatusBadRequest, "invalid_json", "Timestamps must be RFC 3339, e.g. 2026-01-02T15:04:05Z.")
+		respond.Error(ctx, w, http.StatusBadRequest, "invalid_json", "Timestamps must be RFC 3339, e.g. 2026-01-02T15:04:05Z.")
 	case errors.As(err, &invalidErr):
 		// Programming error, not a client error.
-		slog.Error("decode json: invalid target", "error", err)
-		respond.Error(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
+		slog.LogAttrs(ctx, slog.LevelError, "decode json: invalid target", slog.Any("error", err))
+		respond.Error(ctx, w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
 	case errors.As(err, &syntaxErr), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF):
-		respond.Error(w, http.StatusBadRequest, "invalid_json", "Request body is not valid JSON.")
+		respond.Error(ctx, w, http.StatusBadRequest, "invalid_json", "Request body is not valid JSON.")
 	default:
 		// Covers DisallowUnknownFields ("json: unknown field \"x\"") and other
 		// decoder errors. The message names only the field, which the client sent.
-		respond.Error(w, http.StatusBadRequest, "invalid_json", err.Error())
+		respond.Error(ctx, w, http.StatusBadRequest, "invalid_json", err.Error())
 	}
 }
 
@@ -96,62 +97,61 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &ipErr):
 		// The reason is the message, so a client shows it as is; fields
 		// names points as for any 422 on points.
-		respond.JSON(w, http.StatusUnprocessableEntity, respond.ErrorBody{Error: respond.ErrorDetail{
+		respond.JSON(r.Context(), w, http.StatusUnprocessableEntity, respond.ErrorBody{Error: respond.ErrorDetail{
 			Code: "insufficient_points", Message: ipErr.Error(), Fields: map[string]string{"points": ipErr.Error()},
 		}})
 	case errors.As(err, &vErr):
-		respond.ValidationError(w, vErr.Fields)
+		respond.ValidationError(r.Context(), w, vErr.Fields)
 	case errors.As(err, &rlErr):
 		w.Header().Set("Retry-After", strconv.Itoa(int(time.Until(rlErr.RetryAt).Seconds())+1))
-		respond.Error(w, http.StatusTooManyRequests, "rate_limited", "Too many requests. Try again later.")
+		respond.Error(r.Context(), w, http.StatusTooManyRequests, "rate_limited", "Too many requests. Try again later.")
 	case errors.Is(err, app.ErrNotFound), errors.Is(err, app.ErrUserNotFound):
-		respond.Error(w, http.StatusNotFound, "not_found", "Not found.")
+		respond.Error(r.Context(), w, http.StatusNotFound, "not_found", "Not found.")
 	case errors.Is(err, app.ErrForbidden):
-		respond.Error(w, http.StatusForbidden, "forbidden", "You don't have permission to do that.")
+		respond.Error(r.Context(), w, http.StatusForbidden, "forbidden", "You don't have permission to do that.")
 	case errors.Is(err, app.ErrInvalidCredentials):
-		respond.Error(w, http.StatusUnauthorized, "invalid_credentials", "Invalid email or password.")
+		respond.Error(r.Context(), w, http.StatusUnauthorized, "invalid_credentials", "Invalid email or password.")
 	case errors.Is(err, app.ErrAccountLocked):
-		respond.Error(w, http.StatusLocked, "account_locked", "Account is temporarily locked. Try again later.")
+		respond.Error(r.Context(), w, http.StatusLocked, "account_locked", "Account is temporarily locked. Try again later.")
 	case errors.Is(err, app.ErrTokenNotFound), errors.Is(err, app.ErrTokenExpired),
 		errors.Is(err, app.ErrTokenUsed), errors.Is(err, app.ErrTokenRevoked), errors.Is(err, app.ErrTokenInvalid):
-		respond.Error(w, http.StatusBadRequest, "invalid_token", "This link or token is invalid or has expired.")
+		respond.Error(r.Context(), w, http.StatusBadRequest, "invalid_token", "This link or token is invalid or has expired.")
 	case errors.Is(err, app.ErrEmailAlreadyVerified):
-		respond.Error(w, http.StatusConflict, "already_verified", "Email is already verified.")
+		respond.Error(r.Context(), w, http.StatusConflict, "already_verified", "Email is already verified.")
 	case errors.Is(err, app.ErrGoogleUnavailable):
 		w.Header().Set("Retry-After", "30")
-		respond.Error(w, http.StatusServiceUnavailable, "google_unavailable", "Google Calendar is temporarily unavailable. Try again shortly.")
+		respond.Error(r.Context(), w, http.StatusServiceUnavailable, "google_unavailable", "Google Calendar is temporarily unavailable. Try again shortly.")
 	case errors.Is(err, app.ErrGoogleCalendarFailed):
-		respond.Error(w, http.StatusBadRequest, "google_calendar_failed", "Google Calendar connection failed. Try again.")
+		respond.Error(r.Context(), w, http.StatusBadRequest, "google_calendar_failed", "Google Calendar connection failed. Try again.")
 	case errors.Is(err, app.ErrEntryGone):
-		respond.Error(w, http.StatusNotFound, "entry_gone", "This calendar entry no longer exists.")
+		respond.Error(r.Context(), w, http.StatusNotFound, "entry_gone", "This calendar entry no longer exists.")
 	case errors.Is(err, app.ErrEntryNotEditable):
-		respond.Error(w, http.StatusForbidden, "not_editable", "This calendar entry can't be edited.")
+		respond.Error(r.Context(), w, http.StatusForbidden, "not_editable", "This calendar entry can't be edited.")
 	case errors.Is(err, app.ErrGoogleRejected):
-		respond.Error(w, http.StatusBadGateway, "google_rejected", "Google Calendar rejected the change.")
+		respond.Error(r.Context(), w, http.StatusBadGateway, "google_rejected", "Google Calendar rejected the change.")
 	case errors.Is(err, app.ErrWrongTargetPIN):
 		// Same code as any wrong PIN; fields names the target's PIN so a
 		// client can tell it from the acting member's.
-		respond.JSON(w, http.StatusForbidden, respond.ErrorBody{Error: respond.ErrorDetail{
+		respond.JSON(r.Context(), w, http.StatusForbidden, respond.ErrorBody{Error: respond.ErrorDetail{
 			Code: "wrong_pin", Message: "Wrong PIN.", Fields: map[string]string{"target_pin": "is wrong"},
 		}})
 	case errors.Is(err, app.ErrWrongPIN):
-		respond.Error(w, http.StatusForbidden, "wrong_pin", "Wrong PIN.")
+		respond.Error(r.Context(), w, http.StatusForbidden, "wrong_pin", "Wrong PIN.")
 	case errors.Is(err, app.ErrAdminPinRequired):
-		respond.Error(w, http.StatusForbidden, "admin_pin_required", "Admin PIN is required.")
+		respond.Error(r.Context(), w, http.StatusForbidden, "admin_pin_required", "Admin PIN is required.")
 	case errors.Is(err, app.ErrQuestTaken):
-		respond.Error(w, http.StatusConflict, "quest_taken", "This quest has already been taken.")
+		respond.Error(r.Context(), w, http.StatusConflict, "quest_taken", "This quest has already been taken.")
 	case errors.Is(err, app.ErrAlreadyParticipant):
-		respond.Error(w, http.StatusConflict, "already_participant", "That member is already on this quest.")
+		respond.Error(r.Context(), w, http.StatusConflict, "already_participant", "That member is already on this quest.")
 	case errors.Is(err, app.ErrAgeRestricted):
-		respond.Error(w, http.StatusConflict, "age_restricted", "This quest is outside that member's age range.")
+		respond.Error(r.Context(), w, http.StatusConflict, "age_restricted", "This quest is outside that member's age range.")
 	default:
-		slog.ErrorContext(r.Context(), "unhandled error",
-			"request_id", middleware.GetRequestID(r.Context()),
-			"method", r.Method,
-			"path", r.URL.Path,
-			"error", err,
+		slog.LogAttrs(r.Context(), slog.LevelError, "unhandled error",
+			slog.String("method", r.Method),
+			slog.String("path", r.URL.Path),
+			slog.Any("error", err),
 		)
-		respond.Error(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
+		respond.Error(r.Context(), w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
 	}
 }
 
@@ -160,7 +160,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 func pathUUID(w http.ResponseWriter, r *http.Request, name string) (uuid.UUID, bool) {
 	id, err := uuid.Parse(r.PathValue(name))
 	if err != nil {
-		respond.Error(w, http.StatusNotFound, "not_found", "Not found.")
+		respond.Error(r.Context(), w, http.StatusNotFound, "not_found", "Not found.")
 		return uuid.UUID{}, false
 	}
 	return id, true
@@ -217,7 +217,7 @@ func queryTime(r *http.Request, name string) (time.Time, error) {
 func currentUser(r *http.Request) uuid.UUID {
 	u, ok := middleware.UserFromContext(r.Context())
 	if !ok {
-		panic(fmt.Sprintf("handler for %s %s reached without authentication", r.Method, r.URL.Path))
+		panic(fmt.Sprintf("handler for %s %s reached without authentication", r.Method, r.URL.Path)) //nolint:forbidigo // Missing auth middleware is a routing invariant, not a client validation error.
 	}
 	return u.ID
 }

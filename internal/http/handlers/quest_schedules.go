@@ -62,7 +62,7 @@ func (h *QuestScheduleHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusCreated, toQuestSchedule(s))
+	respond.JSON(r.Context(), w, http.StatusCreated, toQuestSchedule(s))
 }
 
 // List returns the household's schedules, soonest first. None answers
@@ -77,7 +77,7 @@ func (h *QuestScheduleHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[questScheduleJSON]{Items: mapSlice(schedules, toQuestSchedule)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[questScheduleJSON]{Items: mapSlice(schedules, toQuestSchedule)})
 }
 
 // Upcoming returns one member's upcoming scheduled quests, soonest next_date
@@ -97,7 +97,7 @@ func (h *QuestScheduleHandler) Upcoming(w http.ResponseWriter, r *http.Request) 
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[upcomingQuestJSON]{Items: mapSlice(upcoming, toUpcomingQuest)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[upcomingQuestJSON]{Items: mapSlice(upcoming, toUpcomingQuest)})
 }
 
 // Delete removes one schedule. 204; 404 for a schedule not in the household.

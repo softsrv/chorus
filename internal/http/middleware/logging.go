@@ -30,14 +30,13 @@ func Logging(next http.Handler) http.Handler {
 
 		next.ServeHTTP(rw, r)
 
-		slog.InfoContext(r.Context(), "http request",
-			"request_id", GetRequestID(r.Context()),
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", rw.status,
-			"latency_ms", time.Since(start).Milliseconds(),
-			"remote_addr", r.RemoteAddr,
-			"user_agent", r.UserAgent(),
+		slog.LogAttrs(r.Context(), slog.LevelInfo, "http request",
+			slog.String("method", r.Method),
+			slog.String("path", r.URL.Path),
+			slog.Int("status", rw.status),
+			slog.Int64("latency_ms", time.Since(start).Milliseconds()),
+			slog.String("remote_addr", r.RemoteAddr),
+			slog.String("user_agent", r.UserAgent()),
 		)
 	})
 }
