@@ -356,7 +356,7 @@ func (s *RewardService) Approve(ctx context.Context, userID, householdID, redemp
 		return db.RewardRedemption{}, db.FamilyMember{}, err
 	}
 	if approved.Cost > 0 {
-		member, err = creditPoints(ctx, qtx, householdID, member.ID, awardKindReward, "Redeemed: "+approved.Description, -approved.Cost, approved.DecidedAt)
+		member, err = creditPoints(ctx, qtx, householdID, member, awardKindReward, "Redeemed: "+approved.Description, -approved.Cost, approved.DecidedAt)
 		if err != nil {
 			return db.RewardRedemption{}, db.FamilyMember{}, err
 		}

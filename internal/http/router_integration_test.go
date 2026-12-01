@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -821,4 +822,41 @@ func TestAPI_EndToEnd(t *testing.T) {
 		s: s, parent: parent, hp: hp, autoHouseholdID: initialHouseholds.Items[0].ID,
 		memberID: member.ID, copiedID: copied.ID, histPath: histPath,
 	})
+}
+
+func TestAPI_QuestApprovalPointsOverflow(t *testing.T) {
+	s := newTestServer(t)
+	parent := s.signUp("questpointsoverflow")
+	token := parent.AccessToken
+	var household, member, quest struct {
+		ID uuid.UUID `json:"id"`
+	}
+	s.expect(http.StatusCreated, "POST", "/api/v1/households", token, map[string]any{"name": "Quest Overflow"}, &household)
+	hp := "/api/v1/households/" + household.ID.String()
+	s.expect(http.StatusCreated, "POST", hp+"/family-members", token, map[string]any{"name": "Kid"}, &member)
+	s.expect(http.StatusCreated, "POST", hp+"/quests", token, map[string]any{"name": "Feed cat", "points": 2}, &quest)
+	qp := hp + "/quests/" + quest.ID.String()
+	action := map[string]any{"member_id": member.ID}
+	s.expect(http.StatusOK, "POST", qp+"/accept", token, action, nil)
+	s.expect(http.StatusOK, "POST", qp+"/done", token, action, nil)
+	var pending struct {
+		Items []struct {
+			CompletionID uuid.UUID `json:"completion_id"`
+		} `json:"items"`
+	}
+	s.expect(http.StatusOK, "GET", hp+"/quests/pending", token, nil, &pending)
+	if len(pending.Items) != 1 || pending.Items[0].CompletionID == uuid.Nil {
+		t.Fatalf("want one pending completion, got %+v", pending)
+	}
+	tag, err := s.pool.Exec(t.Context(), `UPDATE family_members SET points = $3 WHERE household_id = $1 AND id = $2`, household.ID, member.ID, int32(math.MaxInt32-1))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed member balance: %s, %v", tag, err)
+	}
+
+	var got apiError
+	path := hp + "/quest-completions/" + pending.Items[0].CompletionID.String() + "/approve"
+	s.expect(http.StatusUnprocessableEntity, "POST", path, token, map[string]any{}, &got)
+	if got.Error.Code != "validation_failed" || got.Error.Fields["points"] != "would make the total too large" {
+		t.Errorf("approve error = %+v, want validation_failed with the total-too-large points field", got.Error)
+	}
 }

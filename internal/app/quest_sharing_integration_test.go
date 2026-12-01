@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -680,6 +681,67 @@ func TestIntegration_QuestSharingApprove(t *testing.T) {
 	after = balances(ann, ben)
 	if ok != 1 || notFound != 1 || after[0]-before[0] != 70 || after[1]-before[1] != 70 {
 		t.Errorf("concurrent approvals: %d ok, %d not found, balances %v -> %v; want one credit of 70 each", ok, notFound, before, after)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		aggregate bool
+	}{
+		{name: "later member teamwork bonus overflows"},
+		{name: "split plus teamwork award itself overflows", aggregate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := sharedDone(ben)
+			pending := pendingFor(t, quests, admin, h.ID, quest.ID)
+			if len(pending.Members) != 2 || pending.Members[0].MemberID != ann.MemberID ||
+				pending.Members[1].MemberID != ben.MemberID || pending.Members[1].Award != 50 || pending.TeamworkBonus != 20 {
+				t.Fatalf("need Ann then Ben, split 50 plus teamwork 20: %+v", pending)
+			}
+			original := balances(ann, ben)
+			if tc.aggregate {
+				// Bypass configuration validation: ceil(MaxInt32/2) + MaxInt32
+				// cannot be stored as a completion-member award.
+				if _, err := pool.Exec(ctx, `UPDATE household_quests SET points = $3, teamwork_bonus = $3
+					WHERE household_id = $1 AND id = $2`, h.ID, quest.ID, int32(math.MaxInt32)); err != nil {
+					t.Fatalf("seed unrepresentable award: %v", err)
+				}
+			} else {
+				// Ann's whole payout fits; Ben can take the split, but not the bonus.
+				seedMemberPoints(t, ctx, pool, h.ID, pending.Members[1].MemberID, math.MaxInt32-pending.Members[1].Award)
+			}
+			history := func(memberID uuid.UUID) []db.PointsAward {
+				t.Helper()
+				rows, err := q.ListMemberPointsAwards(ctx, db.ListMemberPointsAwardsParams{HouseholdID: h.ID, MemberID: memberID, Limit: 100})
+				if err != nil {
+					t.Fatalf("read member history: %v", err)
+				}
+				return rows
+			}
+			pointsBefore := balances(ann, ben)
+			annBefore, benBefore := history(ann.MemberID), history(ben.MemberID)
+			_, _, _, _, err := quests.Approve(ctx, admin, h.ID, id, "")
+			requirePointsRangeError(t, err)
+			if got := balances(ann, ben); !slices.Equal(got, pointsBefore) {
+				t.Errorf("refusal changed balances: %v -> %v", pointsBefore, got)
+			}
+			if annAfter, benAfter := history(ann.MemberID), history(ben.MemberID); !reflect.DeepEqual(annAfter, annBefore) || !reflect.DeepEqual(benAfter, benBefore) {
+				t.Errorf("refusal changed history: Ann %v -> %v; Ben %v -> %v", annBefore, annAfter, benBefore, benAfter)
+			}
+			checkCompletionAwardState(t, ctx, pool, h.ID, id, ann.MemberID, nil)
+			checkCompletionAwardState(t, ctx, pool, h.ID, id, ben.MemberID, nil)
+
+			if tc.aggregate {
+				if _, err := pool.Exec(ctx, `UPDATE household_quests SET points = 100, teamwork_bonus = 20
+					WHERE household_id = $1 AND id = $2`, h.ID, quest.ID); err != nil {
+					t.Fatalf("restore quest settings: %v", err)
+				}
+			} else {
+				seedMemberPoints(t, ctx, pool, h.ID, ben.MemberID, original[1])
+			}
+			if _, err := quests.Reject(ctx, admin, h.ID, id, ""); err != nil {
+				t.Fatalf("clear pending fixture completion: %v", err)
+			}
+		})
 	}
 
 	// A failure crediting the second member rolls back the whole approval:

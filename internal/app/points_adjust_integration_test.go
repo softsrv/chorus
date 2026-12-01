@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -157,6 +159,31 @@ func TestIntegration_AdjustPoints(t *testing.T) {
 		}
 		if total, rows, sum := w.state(leo); total != 0 || rows != 2 || sum != 0 {
 			t.Fatalf("after removing all: total %d rows %d sum %d", total, rows, sum)
+		}
+	})
+
+	t.Run("reaching the points limit succeeds; exceeding it changes nothing", func(t *testing.T) {
+		w := newAdjustWorld(t, "adjlimit")
+		member := w.member("Maya")
+		seedMemberPoints(t, w.ctx, w.pool, w.h.ID, member.ID, math.MaxInt32-1)
+		if got := w.mustAdjust(member, 1, "to the cap"); got.Points != math.MaxInt32 {
+			t.Fatalf("adjusted balance = %d, want %d", got.Points, math.MaxInt32)
+		}
+		if total, rows, sum := w.state(member); total != math.MaxInt32 || rows != 1 || sum != 1 {
+			t.Fatalf("stored balance %d, award count %d, sum %d; want the cap and one point of history", total, rows, sum)
+		}
+		before := w.history(member)
+		if len(before) != 1 || before[0].Kind != "admin" || before[0].Reason != "to the cap" || before[0].Points != 1 {
+			t.Fatalf("history reaching the cap: %+v", before)
+		}
+
+		_, err := w.adjust(member, 1, "above the cap", "")
+		requirePointsRangeError(t, err)
+		if total, _, _ := w.state(member); total != math.MaxInt32 {
+			t.Errorf("balance after refusal = %d, want %d", total, math.MaxInt32)
+		}
+		if after := w.history(member); !reflect.DeepEqual(after, before) {
+			t.Errorf("refusal changed history: %v -> %v", before, after)
 		}
 	})
 
