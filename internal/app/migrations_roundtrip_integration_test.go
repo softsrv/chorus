@@ -4,6 +4,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -449,6 +451,10 @@ func TestIntegration_MigrationsRoundTrip(t *testing.T) {
 		})
 	}
 
+	t.Run("google_calendar_failure_metadata", func(t *testing.T) {
+		testCalendarFailureMigration(t, admin, pairs)
+	})
+
 	// The shared schema the other integration tests use is untouched.
 	for _, table := range []string{"users", "households", "household_members"} {
 		var reg *string
@@ -466,5 +472,129 @@ func TestIntegration_MigrationsRoundTrip(t *testing.T) {
 	}
 	if leftover != 0 {
 		t.Errorf("%d scratch schema(s) left behind", leftover)
+	}
+}
+
+func testCalendarFailureMigration(t *testing.T, admin *pgxpool.Pool, pairs []migrationPair) {
+	t.Helper()
+	idx := slices.IndexFunc(pairs, func(p migrationPair) bool { return p.version == 28 })
+	if idx < 0 || pairs[idx].name != "000028_google_calendar_failure_metadata" {
+		t.Fatal("expected Calendar failure metadata migration at version 28")
+	}
+	p := pairs[idx]
+	schema := scratchSchemaPrefix + "calendar_metadata"
+	pool := scratchSchema(t, admin, schema)
+	applyUps(t, pool, pairs[:idx])
+	beforeSchema := snapshotSchema(t, pool, schema)
+
+	const healthyID = "00000000-0000-0000-0000-000000000001"
+	const brokenID = "00000000-0000-0000-0000-000000000002"
+	execMigration(t, pool, "seed 000027 Calendar rows", `
+		INSERT INTO users (id, email, display_name) VALUES
+			('00000000-0000-0000-0000-000000000011', 'healthy@example.test', 'Healthy'),
+			('00000000-0000-0000-0000-000000000012', 'broken@example.test', 'Broken');
+		INSERT INTO google_calendar_connections
+			(id, user_id, access_token_enc, refresh_token_enc, token_expiry, access_level, broken, created_at, updated_at)
+		VALUES
+			('`+healthyID+`', '00000000-0000-0000-0000-000000000011', decode('a1', 'hex'), decode('b2', 'hex'),
+			 '2030-01-01T00:00:00Z', 'read_only', false, '2024-01-01T00:00:00Z', '2024-01-02T00:00:00Z'),
+			('`+brokenID+`', '00000000-0000-0000-0000-000000000012', decode('c3', 'hex'), decode('d4', 'hex'),
+			 NULL, 'read_write', true, '2024-02-01T00:00:00Z', '2024-02-02T00:00:00Z');`)
+
+	// Project the two new fields away so a single snapshot checks every old
+	// column, including ciphertext, timestamps and flags, before and after DDL.
+	ctx := t.Context()
+	oldRows := func(t *testing.T) string {
+		t.Helper()
+		var rows string
+		if err := pool.QueryRow(ctx, `SELECT jsonb_agg(to_jsonb(c) - 'broken_cause' - 'broken_owner' ORDER BY id)::text
+			FROM google_calendar_connections c`).Scan(&rows); err != nil {
+			t.Fatalf("snapshot old Calendar columns: %v", err)
+		}
+		return rows
+	}
+	assertMetadata := func(t *testing.T, id, wantCause, wantOwner string) {
+		t.Helper()
+		var cause, owner *string
+		if err := pool.QueryRow(ctx, `SELECT broken_cause, broken_owner FROM google_calendar_connections WHERE id = $1`, id).Scan(&cause, &owner); err != nil {
+			t.Fatalf("read Calendar metadata: %v", err)
+		}
+		matches := func(got *string, want string) bool {
+			if want == "" {
+				return got == nil
+			}
+			return got != nil && *got == want
+		}
+		if !matches(cause, wantCause) || !matches(owner, wantOwner) {
+			t.Errorf("row %s: expected cause %q and owner %q (empty means NULL)", id, wantCause, wantOwner)
+		}
+	}
+	beforeRows := oldRows(t)
+	execMigration(t, pool, "up "+p.name, p.up)
+	if got := oldRows(t); got != beforeRows {
+		t.Fatal("migration changed preexisting Calendar columns on upgrade")
+	}
+	assertMetadata(t, healthyID, "", "")
+	assertMetadata(t, brokenID, "legacy_unknown", "connection_owner")
+
+	const check = "google_calendar_connections_broken_metadata_check"
+	for _, tc := range []struct {
+		name         string
+		cause, owner any
+	}{
+		{"missing both", nil, nil},
+		{"missing cause", nil, "connection_owner"},
+		{"missing owner", "refresh_grant_rejected", nil},
+		{"blank cause", "", "connection_owner"},
+		{"blank owner", "refresh_grant_rejected", ""},
+		{"unknown cause", "provider_description", "connection_owner"},
+		{"unknown owner", "refresh_grant_rejected", "another_role"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Each Exec is its own transaction so a rejected write does
+			// not prevent the following read and negative cases.
+			_, err := pool.Exec(ctx, `UPDATE google_calendar_connections
+				SET broken = true, broken_cause = $2, broken_owner = $3 WHERE id = $1`, healthyID, tc.cause, tc.owner)
+			var pgErr *pgconn.PgError
+			if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != check {
+				t.Fatalf("want rejection by %s, got %v", check, err)
+			}
+			if got := oldRows(t); got != beforeRows {
+				t.Error("rejected write changed preexisting Calendar columns")
+			}
+			assertMetadata(t, healthyID, "", "")
+		})
+	}
+	t.Run("broken insert omits metadata", func(t *testing.T) {
+		execMigration(t, pool, "seed user without connection", `
+			INSERT INTO users (id, email, display_name) VALUES
+			('00000000-0000-0000-0000-000000000013', 'unconnected@example.test', 'Unconnected');`)
+		_, err := pool.Exec(ctx, `INSERT INTO google_calendar_connections
+			(id, user_id, access_token_enc, refresh_token_enc, access_level, broken)
+			VALUES ('00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000013',
+			decode('e5', 'hex'), decode('f6', 'hex'), 'read_write', true)`)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != check {
+			t.Fatalf("want rejection by %s, got %v", check, err)
+		}
+		if got := oldRows(t); got != beforeRows {
+			t.Error("rejected insert changed Calendar rows")
+		}
+	})
+
+	// Leave the two assignments in place to exercise the trigger independently
+	// of the upsert, which explicitly clears these fields as well.
+	if _, err := pool.Exec(ctx, `UPDATE google_calendar_connections
+		SET broken_cause = 'refresh_grant_rejected', broken_owner = 'connection_owner' WHERE id = $1`, healthyID); err != nil {
+		t.Fatalf("normalize healthy Calendar metadata: %v", err)
+	}
+	assertMetadata(t, healthyID, "", "")
+
+	execMigration(t, pool, "down "+p.name, p.down)
+	if got := oldRows(t); got != beforeRows {
+		t.Error("rollback changed preexisting Calendar columns")
+	}
+	if got := snapshotSchema(t, pool, schema); !slices.Equal(beforeSchema, got) {
+		t.Errorf("Calendar rollback did not restore original schema:%s", diffSnapshots(beforeSchema, got))
 	}
 }

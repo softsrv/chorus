@@ -112,7 +112,7 @@ A household has exactly one login account, its administrator. Family members bel
 
 ## Database
 
-Migrations run manually (`make migrate-up`), never on startup. Exception: `000027_household_vacations` needs a short no-overlap deploy (stop the old app, migrate, start the new app; see README "Migrations"). After editing `db/queries/*.sql`, run `make sqlc-generate` (CI fails if `internal/db` is stale). Daily 03:00 job (`app.RunTokenCleanup`) purges stale tokens. `app.RunQuestExpiry` sweeps at startup and every minute, returning quests held past their household-local midnight to the pool. `app.RunQuestRollover` sweeps at startup and on a bounded tick, assigning due quest schedules at each household's local midnight.
+Migrations run manually (`make migrate-up`), never on startup. `000027_household_vacations` and `000028_google_calendar_failure_metadata` need a short no-overlap deploy (stop the old app, migrate, start the new app; see README "Migrations"). After editing `db/queries/*.sql`, run `make sqlc-generate` (CI fails if `internal/db` is stale). Daily 03:00 job (`app.RunTokenCleanup`) purges stale tokens. `app.RunQuestExpiry` sweeps at startup and every minute, returning quests held past their household-local midnight to the pool. `app.RunQuestRollover` sweeps at startup and on a bounded tick, assigning due quest schedules at each household's local midnight.
 
 ## Environment
 
