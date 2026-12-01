@@ -289,3 +289,67 @@ for (const code of ['wrong_pin', 'admin_pin_required']) {
     });
   }
 }
+
+// A member write that was already in flight when a vacations refusal locked the
+// tab must not bring the member view back over the unlock form: locking
+// invalidates the member-view identity as well as the render generation.
+const memberWrites = {
+  'schedule add': {
+    method: 'POST',
+    path: `${HP}/quest-schedules`,
+    start: async () => {
+      const $form = walk(env.$app).find((n) => n.tagName === 'FORM' && walk(n).some((c) => c.name === 'quest_id'));
+      walk($form).find((n) => n.name === 'date').value = '2026-12-30';
+      return submit($form);
+    },
+  },
+  'schedule removal': {
+    method: 'DELETE',
+    path: `${HP}/quest-schedules/s1`,
+    start: async () => {
+      const remove = buttons(env.$app, 'Remove')[0];
+      await click(remove); // arms the 'Sure?' confirmation
+      return click(remove);
+    },
+  },
+  'points adjustment': {
+    method: 'POST',
+    path: `${HP}/family-members/m-maya/points-adjustments`,
+    start: async () => {
+      const $form = walk(env.$app).find((n) => n.tagName === 'FORM' && n.textContent.includes('Adjust points'));
+      walk($form).find((n) => n.name === 'points').value = '5';
+      return submit($form);
+    },
+  },
+};
+for (const [name, write] of Object.entries(memberWrites)) {
+  test(`vacations 2.4: a member ${name} succeeding after a vacations refusal locked the tab leaves the unlock form`, async () => {
+    await openUnlockedFamily();
+    routes[`GET ${HP}/quests`] = () => [200, { items: [{ id: 'q1', name: 'Dishes' }], next_offset: null }];
+    routes[`GET ${HP}/quest-schedules`] = () => [200, { items: [{ id: 's1', quest_id: 'q1', quest_name: 'Dishes', member_id: 'm-maya', start_date: '2026-12-01', repeat: false }] }];
+    for (const leaf of ['points-history', 'reward-history', 'upcoming-quests']) {
+      routes[`GET ${HP}/family-members/m-maya/${leaf}`] = () => [200, { items: [] }];
+    }
+    routes[`POST ${HP}/quest-schedules`] = () => [201, {}];
+    routes[`DELETE ${HP}/quest-schedules/s1`] = () => [204, null];
+    routes[`POST ${HP}/family-members/m-maya/points-adjustments`] = () => [200, { ...MEMBERS[0], points: 5 }];
+
+    const get = holdRequest('GET', `${HP}/vacations`);
+    await addVacation(); // the post-Add vacations read is in flight, held
+    assert.equal(get.isHeld(), true);
+    await click(buttons(env.$app, 'History')[0]); // Maya's view takes the root
+    assert.match(text(), /Maya \u2014 0 points/);
+    const held = holdRequest(write.method, write.path);
+    const pending = write.start(); // the member write is in flight, held
+    await settle();
+    await settle();
+    assert.equal(held.isHeld(), true);
+    await get.release(refusal('wrong_pin')); // the vacations read locks the tab
+    locked();
+    await held.release(); // the member write now succeeds
+    await pending;
+    locked();
+    assert.doesNotMatch(text(), /Maya \u2014/, 'the member view did not come back');
+    assert.equal(hasVacationsCard(), false);
+  });
+}

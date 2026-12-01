@@ -41,6 +41,10 @@ async function renderFamily(h, $root, run) {
     return true;
   };
 
+  // Locked or not, this render takes the member-view identity: a member view
+  // still loading (or one whose write is in flight) is now stale and paints
+  // nothing, so it can never replace the unlock form below or the fresh tab.
+  state.familyView = null;
   if (!managementUnlocked()) {
     $root.replaceChildren(card(null,
       el('h3', { class: 'font-semibold', text: 'Family' }),
@@ -57,7 +61,6 @@ async function renderFamily(h, $root, run) {
     return;
   }
 
-  state.familyView = null; // any member view still loading is now stale
   const base = `/households/${h.id}/family-members`;
   const members = (await api('GET', base)).items;
   if (!run.current()) return;
@@ -96,7 +99,9 @@ async function renderFamily(h, $root, run) {
   // birthdayRow is one member's birthday controls: the date input, the
   // server's age, Save birthday and (when one is set) Clear. A save or clear
   // re-renders the row from the reply; a refusal shows its message on the
-  // row and leaves the shown birthday and age as they were.
+  // row and leaves the shown birthday and age as they were (an active admin
+  // PIN refusal locks the whole Family tab instead; a validation failure is
+  // what stays on the row).
   const birthdayRow = (m, b) => {
     if (birthdaysError) return el('p', { class: 'text-error text-xs w-full', text: birthdaysError });
     const $err = el('div', { class: 'text-error text-xs w-full' });
@@ -363,7 +368,7 @@ async function renderFamily(h, $root, run) {
       el('span', { class: 'badge badge-sm', text: m.has_pin ? 'PIN' : 'No PIN' }),
       el('button', {
         class: 'btn btn-ghost btn-xs', text: 'History',
-        onclick: () => showMember(m).catch((err) => showError($root, err)),
+        onclick: () => showMember(m).catch((err) => { if (run.current()) showError($root, err); }),
       }),
       el('button', {
         class: 'btn btn-ghost btn-xs', text: 'Rename',

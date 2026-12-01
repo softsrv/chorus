@@ -60,13 +60,14 @@ export const adminPinLocked = (err) => lockingRefusals.has(err);
 // only when a newer successful unlock of the same household happened after the
 // request was sent; otherwise its unlock is gone (the same generation, or one
 // some other control cleared) and it locks: the held PIN is forgotten, the
-// household is known to have a PIN, and the Family view visible now returns to
-// its unlock form. Returns true when it locked.
+// household is known to have a PIN, the member view in flight is invalidated
+// (state.familyView), and the Family view visible now returns to its unlock form. Returns true when it locked.
 function applyRefusal(sent) {
   if (sent.householdId !== state.selected?.id) return false;
   const unlock = state.adminUnlock;
   if (unlock && unlock.householdId === sent.householdId && unlock.generation > sent.generation) return false;
   clearAdminPin();
+  state.familyView = null; // a member view (and any write in flight from it) is stale now, whichever tab shows
   if (state.adminPinState.householdId === sent.householdId) state.adminPinState.set = true;
   views.lockFamily?.();
   return true;

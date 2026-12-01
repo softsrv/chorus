@@ -195,7 +195,7 @@ test('CLM-22: a failing birthdays read keeps the family list and its controls; t
   assert.equal(buttons(env.$app, 'Add member').length, 1);
 });
 
-test('CLM-23: Save birthday PUTs the date with the admin PIN and re-renders from the reply; Clear PUTs null; an empty date sends nothing; refusals show on the row and keep the old value', async () => {
+test('CLM-23: Save birthday PUTs the date with the admin PIN and re-renders from the reply; Clear PUTs null; an empty date sends nothing; a validation failure shows on the row and keeps the old value', async () => {
   ageHousehold();
   srv.extra[`GET ${HP}/family-members/birthdays`] = () => [200, BIRTHDAYS];
   let reply = null;
