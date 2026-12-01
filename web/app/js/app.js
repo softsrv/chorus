@@ -1,0 +1,82 @@
+// Chorus family app: boot, session restore and the hash router.
+//
+//   #/            landing (signed out) or the member picker (signed in)
+//   #/signin, #/signup, #/forgot
+//   #/home        who's here? (member picker)
+//   #/m/<id>      one family member's page
+//   #/grownups[/<tab>]
+import { api, hasStoredSession, refresh, session } from './api.js';
+import { h, mount } from './dom.js';
+import { authView, forgotView, landingView, signOut, verifyView } from './auth.js';
+import { homeView } from './home.js';
+import { memberView, stopMemberPolling } from './member.js';
+import { grownupsView } from './grownups.js';
+import { empty, errorText, loading } from './ui.js';
+import { resetStore, store } from './store.js';
+import { go, onNavigate, route } from './nav.js';
+
+const root = document.getElementById('app');
+const PUBLIC = new Set(['', 'signin', 'signup', 'forgot']);
+
+// loadFamily reads the signed-in admin's household and its members. The first
+// verified sign-in creates the household server-side, so one is expected.
+async function loadFamily() {
+  const res = await api('GET', '/households');
+  let hh = (res.items || [])[0];
+  if (!hh) hh = await api('POST', '/households', { name: `${session.user?.display_name || 'Our'}’s family`, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' });
+  store.household = hh;
+  const members = await api('GET', `/households/${hh.id}/family-members`);
+  store.members = members.items || [];
+}
+
+let restoring = null;
+
+// ensureSession resolves true when there is a usable session, restoring one
+// from the stored refresh token on first use.
+async function ensureSession() {
+  if (session.user) return true;
+  if (!hasStoredSession()) return false;
+  restoring = restoring || refresh().finally(() => { restoring = null; });
+  return restoring;
+}
+
+async function render() {
+  stopMemberPolling();
+  const { name, args } = route();
+  window.scrollTo(0, 0);
+
+  const signedIn = await ensureSession();
+  if (!signedIn) {
+    resetStore();
+    if (name === 'signin' || name === 'signup') authView(root, name);
+    else if (name === 'forgot') forgotView(root);
+    else if (name) go('#/signin');
+    else landingView(root);
+    return;
+  }
+  if (PUBLIC.has(name)) { go('#/home'); return; }
+
+  if (!session.user.email_verified) {
+    verifyView(root, { onVerified: () => render(), onSignOut: async () => { await signOut(); resetStore(); go('#/'); } });
+    return;
+  }
+  if (!store.household) {
+    mount(root, loading());
+    try {
+      await loadFamily();
+    } catch (err) {
+      mount(root, h('div', { class: 'page narrow' }, empty('🙈', 'We couldn’t open your family', errorText(err), h('button', { class: 'btn btn-grape', text: 'Try again', onclick: render }))));
+      return;
+    }
+  }
+
+  if (name === 'home') homeView(root);
+  else if (name === 'm' && args[0]) await memberView(root, args[0]);
+  else if (name === 'grownups') await grownupsView(root, args[0]);
+  else go('#/home');
+}
+
+onNavigate(() => { render().catch(console.error); });
+window.addEventListener('hashchange', () => { render().catch(console.error); });
+window.addEventListener('chorus:signed-out', () => { resetStore(); go('#/signin'); });
+render().catch(console.error);

@@ -1,0 +1,191 @@
+// Pure helpers: no DOM, no network, no storage. Unit tested in
+// web/jstest/app-util.test.mjs.
+
+export const BUDDIES = ['🦊', '🐼', '🐸', '🦄', '🐯', '🐨', '🐙', '🦁', '🐰', '🐻', '🐧', '🦖', '🐳', '🦉', '🐝', '🐢', '🦋', '🐶', '🐱', '🐲'];
+export const COLORS = ['grape', 'coral', 'sky', 'mint', 'sun', 'bubble', 'tangerine', 'teal'];
+
+// hash is a small, stable string hash (FNV-1a), so a member keeps the same
+// default buddy and color on every device.
+export function hash(s) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i += 1) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
+
+export function defaultLook(memberId) {
+  const h = hash(String(memberId));
+  return { buddy: BUDDIES[h % BUDDIES.length], color: COLORS[(h >>> 8) % COLORS.length] };
+}
+
+// lookFor merges a saved look over the member's default, ignoring values that
+// are not in the current sets.
+export function lookFor(memberId, saved) {
+  const look = defaultLook(memberId);
+  if (saved && BUDDIES.includes(saved.buddy)) look.buddy = saved.buddy;
+  if (saved && COLORS.includes(saved.color)) look.color = saved.color;
+  return look;
+}
+
+const QUEST_ICONS = [
+  [/laundry|cloth|fold|sock/i, '🧺'],
+  [/\bcar\b/i, '🚗'],
+  [/dish|plate|kitchen|wash(ing)? up/i, '🍽️'],
+  [/dog|walk|puppy/i, '🐶'],
+  [/cat\b|litter|kitty/i, '🐱'],
+  [/fish|aquarium|tank/i, '🐠'],
+  [/feed|pet\b|hamster|bunny|rabbit/i, '🐾'],
+  [/\bbed\b|sheet|pillow/i, '🛏️'],
+  [/trash|garbage|bin\b|recycl|rubbish/i, '🗑️'],
+  [/home ?work|study|read|book|spelling/i, '📚'],
+  [/piano|guitar|violin|music|practice|instrument/i, '🎹'],
+  [/teeth|tooth|brush/i, '🪥'],
+  [/bathroom|toilet|sink/i, '🧽'],
+  [/bath|shower/i, '🛁'],
+  [/mow|lawn|grass/i, '🌱'],
+  [/plant|water|garden|flower|weed/i, '🪴'],
+  [/leaf|leaves|rake|yard|snow/i, '🍂'],
+  [/vacuum|sweep|mop|floor|dust/i, '🧹'],
+  [/toy|room|tidy|clean up|pick up|declutter/i, '🧸'],
+  [/table|dinner|lunch|breakfast|cook|bake/i, '🥄'],
+  [/shoe|coat|backpack/i, '🎒'],
+  [/window|mirror/i, '🪟'],
+  [/grocer|shopping/i, '🛒'],
+  [/exercise|run\b|sport|bike|swim/i, '🏃'],
+];
+
+export function questIcon(name) {
+  for (const [re, icon] of QUEST_ICONS) if (re.test(name || '')) return icon;
+  return '⭐';
+}
+
+const REWARD_ICONS = [
+  [/pizza/i, '🍕'], [/ice ?cream|gelato|froyo/i, '🍦'], [/movie|film|cinema/i, '🎬'],
+  [/screen|tablet|ipad|video|game|minecraft|tv/i, '🎮'], [/book/i, '📖'], [/park|zoo|outing|trip/i, '🎡'],
+  [/candy|sweet|treat|chocolate|dessert|cookie/i, '🍬'], [/stay up|late|bedtime/i, '🌙'], [/money|\$|cash|allowance|dollar/i, '💰'],
+  [/toy|lego/i, '🧸'], [/friend|sleepover|play ?date/i, '🏕️'], [/pick|choose|choice/i, '👑'], [/dinner|restaurant|breakfast|pancake/i, '🥞'],
+];
+
+export function rewardIcon(description) {
+  for (const [re, icon] of REWARD_ICONS) if (re.test(description || '')) return icon;
+  return '🎁';
+}
+
+// partitionQuests sorts the household's quests for one member, using only the
+// server's fields: a quest the member holds or shares is mine; an available
+// quest is up for grabs unless the server's age check lists the member as
+// ineligible; a quest someone else holds is taken; anything else is resting on
+// its cooldown.
+export function partitionQuests(items, memberId) {
+  const out = { mine: [], available: [], leftOut: [], taken: [], resting: [] };
+  for (const q of items || []) {
+    const onIt = q.claimed_by === memberId || (q.participants || []).includes(memberId);
+    if (q.available) ((q.ineligible_member_ids || []).includes(memberId) ? out.leftOut : out.available).push(q);
+    else if (onIt) out.mine.push(q);
+    else if (q.claimed_by) out.taken.push(q);
+    else out.resting.push(q);
+  }
+  out.available.sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
+  out.resting.sort((a, b) => String(a.available_at || '').localeCompare(String(b.available_at || '')));
+  return out;
+}
+
+export function greeting(date = new Date()) {
+  const h = date.getHours();
+  if (h < 5) return 'Up late';
+  if (h < 12) return 'Good morning';
+  if (h < 17) return 'Good afternoon';
+  if (h < 21) return 'Good evening';
+  return 'Nighty night';
+}
+
+const DAY = 86400000;
+const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+
+// whenText names a moment relative to now in kid words: 'today', 'tomorrow',
+// 'on Tuesday' within a week, otherwise 'on Dec 5'. A bare YYYY-MM-DD is read
+// as that local date.
+export function whenText(value, now = new Date()) {
+  if (!value) return '';
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? new Date(Number(value.slice(0, 4)), Number(value.slice(5, 7)) - 1, Number(value.slice(8, 10)))
+    : new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const days = Math.round((startOfDay(d) - startOfDay(now)) / DAY);
+  if (days <= 0) return 'today';
+  if (days === 1) return 'tomorrow';
+  if (days < 7) return `on ${d.toLocaleDateString(undefined, { weekday: 'long' })}`;
+  return `on ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}`;
+}
+
+// agoText names a past moment: 'just now', '5 min ago', '3 hours ago',
+// 'yesterday', '4 days ago', then the date.
+export function agoText(value, now = new Date()) {
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  const mins = Math.round((now - d) / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return `${mins} min ago`;
+  const hours = Math.round(mins / 60);
+  const days = Math.round((startOfDay(now) - startOfDay(d)) / DAY);
+  if (days === 0) return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  if (days === 1) return 'yesterday';
+  if (days < 7) return `${days} days ago`;
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+export function plural(n, one, many = `${one}s`) {
+  return `${n} ${Math.abs(n) === 1 ? one : many}`;
+}
+
+// nextGoal is the cheapest reward the member can't afford yet, with how far
+// along they are, or null when they can afford everything (or there is
+// nothing to save for).
+export function nextGoal(points, rewards) {
+  const ahead = (rewards || []).filter((r) => r.cost > points).sort((a, b) => a.cost - b.cost);
+  if (!ahead.length) return null;
+  const r = ahead[0];
+  return { reward: r, needed: r.cost - points, ratio: r.cost === 0 ? 1 : Math.max(0, Math.min(1, points / r.cost)) };
+}
+
+export function repeatText(days) {
+  if (days === 1) return 'Every day';
+  if (days === 7) return 'Every week';
+  if (days === 14) return 'Every 2 weeks';
+  if (days >= 28 && days <= 31) return 'Every month';
+  return `Every ${days} days`;
+}
+
+export function ageText(q) {
+  const min = q.min_age ?? null;
+  const max = q.max_age ?? null;
+  if (min === null && max === null) return '';
+  if (min !== null && max !== null) return `Ages ${min}–${max}`;
+  if (min !== null) return `Ages ${min}+`;
+  return `Up to ${max}`;
+}
+
+const CHEERS = [
+  ['🎉', 'Woohoo!'], ['🌟', 'Superstar!'], ['🚀', 'Out of this world!'], ['🦸', 'Hero move!'],
+  ['🏆', 'Champion!'], ['🌈', 'Amazing!'], ['💪', 'So strong!'], ['🥳', 'You did it!'],
+];
+
+export function cheer(seed = Math.random()) {
+  return CHEERS[Math.floor(seed * CHEERS.length) % CHEERS.length];
+}
+
+export const historyIcon = (kind) => ({ quest: '✅', combo: '🔗', streak: '🔥', admin: '🎈', reward: '🎁' }[kind] || '⭐');
+
+// historyText turns a points award into a kid-sized line.
+export function historyText(award) {
+  const r = award.reason || '';
+  if (award.kind === 'streak') {
+    const m = /^streak: (.*) (\d+)$/.exec(r);
+    return m ? `${m[2]} in a row: ${m[1]}` : 'Streak bonus';
+  }
+  if (award.kind === 'combo') return `Combo: ${r}`;
+  if (award.kind === 'reward') return r.replace(/^Redeemed: /, 'Got ');
+  return r;
+}

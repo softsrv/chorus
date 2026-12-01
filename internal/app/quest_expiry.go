@@ -17,7 +17,9 @@ import (
 const questExpiryBatch = 500
 
 // questExpiryInterval is how often RunQuestExpiry sweeps for overdue quests.
-const questExpiryInterval = time.Minute
+// Requests catch their own household up (catchUpHousehold); this sweep is
+// the backstop for households nobody opens, so it can be slow.
+const questExpiryInterval = time.Hour
 
 // RunQuestExpiry sweeps for overdue quests once at startup and then every
 // questExpiryInterval. It blocks until ctx is cancelled, then returns. A

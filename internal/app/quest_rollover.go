@@ -19,8 +19,10 @@ import (
 const questRolloverBatch = 100
 
 // questRolloverInterval is how often RunQuestRollover looks for households
-// whose local day has turned.
-const questRolloverInterval = time.Minute
+// whose local day has turned. Requests catch their own household up
+// (catchUpHousehold); this pass is the backstop for households nobody opens,
+// so it can be slow.
+const questRolloverInterval = time.Hour
 
 // RunQuestRollover rolls over every due household once at startup, so a
 // midnight missed while the server was down runs on the next start, and

@@ -1,0 +1,156 @@
+package web
+
+import (
+	"io/fs"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// The family app (web/app) runs under the same strict CSP as the test client,
+// so it keeps the same rules: no inline script or style, API data inserted as
+// text only, flat acyclic ES modules, and every file readable whole.
+
+func readApp(t *testing.T, name string) string {
+	t.Helper()
+	data, err := fs.ReadFile(App(false), name)
+	if err != nil {
+		t.Fatalf("read app/%s: %v", name, err)
+	}
+	return string(data)
+}
+
+func appJS(t *testing.T) map[string]string {
+	t.Helper()
+	names, err := fs.Glob(App(false), "js/*.js")
+	if err != nil || len(names) == 0 {
+		t.Fatalf("list app/js/*.js: %v (%d files)", err, len(names))
+	}
+	out := make(map[string]string, len(names))
+	for _, name := range names {
+		out[name] = readApp(t, name)
+	}
+	if _, ok := out["js/app.js"]; !ok {
+		t.Fatal("app/js/app.js missing")
+	}
+	return out
+}
+
+// inlineHandler matches an inline event handler attribute in markup.
+var inlineHandler = regexp.MustCompile(`(?i)<[^>]+\son[a-z]+\s*=`)
+
+func TestApp_NoInlineMarkupStylesOrScripts(t *testing.T) {
+	t.Run("detector fires", func(t *testing.T) {
+		if !inlineHandler.MatchString(`<button onclick="go()">`) {
+			t.Error("expected detector to match an inline handler")
+		}
+		if inlineHandler.MatchString(`<button class="btn">`) {
+			t.Error("expected detector to pass a plain element")
+		}
+	})
+	for name, src := range appJS(t) {
+		if m := inlineMarkup.FindString(src); m != "" {
+			t.Errorf("app/%s contains forbidden markup insertion %q", name, m)
+		}
+		if strings.Contains(src, "document.write") {
+			t.Errorf("app/%s uses document.write", name)
+		}
+	}
+	html := readApp(t, "index.html")
+	for _, re := range []*regexp.Regexp{inlineMarkup, inlineScript, inlineHandler} {
+		if m := re.FindString(html); m != "" {
+			t.Errorf("app/index.html contains forbidden inline markup %q", m)
+		}
+	}
+	for _, m := range scriptSrc.FindAllStringSubmatch(html, -1) {
+		if !strings.HasPrefix(m[1], "/app/") {
+			t.Errorf("app/index.html loads script %q; the app loads only its own /app/ scripts", m[1])
+		}
+	}
+}
+
+// assetRef matches every same-origin /app/ reference in index.html.
+var assetRef = regexp.MustCompile(`(?:href|src)="/app/([^"#?]+)"`)
+
+func TestApp_ReferencedAssetsExist(t *testing.T) {
+	html := readApp(t, "index.html")
+	refs := assetRef.FindAllStringSubmatch(html, -1)
+	if len(refs) < 3 {
+		t.Fatalf("expected index.html to reference its stylesheet, script and fonts; found %d refs", len(refs))
+	}
+	for _, m := range refs {
+		if _, err := fs.Stat(App(false), m[1]); err != nil {
+			t.Errorf("index.html references /app/%s, which is not in web/app: %v", m[1], err)
+		}
+	}
+	css := readApp(t, "css/app.css")
+	for _, m := range regexp.MustCompile(`url\("\.\./([^"]+)"\)`).FindAllStringSubmatch(css, -1) {
+		if _, err := fs.Stat(App(false), m[1]); err != nil {
+			t.Errorf("app.css references ../%s, which is not in web/app: %v", m[1], err)
+		}
+	}
+}
+
+// storageWrite matches a localStorage or sessionStorage write and its key.
+var storageWrite = regexp.MustCompile(`(localStorage|sessionStorage)\.setItem\(\s*([A-Za-z_]+|'[^']*')`)
+
+// TestApp_PinsNeverPersisted: the only things the app writes to browser
+// storage are the refresh token and each member's chosen look; PINs stay in
+// memory.
+func TestApp_PinsNeverPersisted(t *testing.T) {
+	allowed := map[string]bool{"REFRESH_KEY": true, "LOOK_KEY": true}
+	for name, src := range appJS(t) {
+		for _, m := range storageWrite.FindAllStringSubmatch(src, -1) {
+			if !allowed[m[2]] {
+				t.Errorf("app/%s writes %s key %s; only REFRESH_KEY and LOOK_KEY may be stored", name, m[1], m[2])
+			}
+		}
+		if strings.Contains(src, "document.cookie") {
+			t.Errorf("app/%s touches document.cookie", name)
+		}
+	}
+}
+
+func TestApp_FilesUnderSizeBar(t *testing.T) {
+	files := appJS(t)
+	files["css/app.css"] = readApp(t, "css/app.css")
+	files["index.html"] = readApp(t, "index.html")
+	for name, src := range files {
+		if n := lineCount(src); n >= maxClientFileLines {
+			t.Errorf("web/app/%s has %d lines; keep each app file under %d", name, n, maxClientFileLines)
+		}
+	}
+}
+
+// TestApp_ImportGraph: modules import only siblings that exist, the graph has
+// no cycle, nothing imports the entry module app.js, and no module exports a
+// mutable binding (state lives in store.js's object).
+func TestApp_ImportGraph(t *testing.T) {
+	files := appJS(t)
+	g := importGraph(files)
+	names := make([]string, 0, len(g))
+	for name := range g {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, dep := range g[name] {
+			if _, ok := g[dep]; !ok {
+				t.Errorf("app/js/%s imports ./%s, which does not exist", name, dep)
+			}
+			if dep == "app.js" {
+				t.Errorf("app/js/%s imports app.js; only the page loads the entry module", name)
+			}
+		}
+	}
+	if cycle := importCycle(g); cycle != nil {
+		t.Errorf("app/js import cycle: %s", strings.Join(cycle, " → "))
+	}
+	for name, src := range files {
+		if m := exportLet.FindString(src); m != "" {
+			t.Errorf("app/%s exports a mutable binding %q", path.Base(name), strings.TrimSpace(m))
+		}
+	}
+}

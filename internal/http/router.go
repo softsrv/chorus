@@ -276,7 +276,7 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 		respond.Error(r.Context(), w, http.StatusNotFound, "not_found", "No such endpoint.")
 	})
 
-	// ── Top-level mux: API, health checks, and the web test client ────────────
+	// ── Top-level mux: API, health checks, the web test client and the app ────
 	mux := http.NewServeMux()
 	mux.Handle("/api/", noStore(apiRL.Middleware(api)))
 	mux.HandleFunc("GET /health", handlers.HandleLiveness)
@@ -293,6 +293,15 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 	for _, p := range []string{"/{$}", "/verify-email", "/reset-password", "/forgot-password", "/account"} {
 		mux.HandleFunc("GET "+p, serveIndex)
 	}
+
+	// The family web app is a separate single page at /app/ with hash routing,
+	// so only its root serves index.html; everything else under /app/ is a file.
+	appFS := web.App(!cfg.Secure)
+	mux.HandleFunc("GET /app/{$}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		http.ServeFileFS(w, r, appFS, "index.html")
+	})
+	mux.Handle("GET /app/", http.StripPrefix("/app/", http.FileServerFS(appFS)))
 
 	// ── Global middleware chain (outermost first) ─────────────────────────────
 	// Recover sits inside Logging so a recovered panic is logged as a 500.

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#fff4e4" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Chorus" />
+  <meta name="description" content="Chorus turns family chores into quests, stars and rewards." />
+  <title>Chorus · Family quests</title>
+  <link rel="icon" href="/app/icon.svg" type="image/svg+xml" />
+  <link rel="preload" href="/app/fonts/fredoka-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/app/css/app.css" />
+  <script type="module" src="/app/js/app.js"></script>
+</head>
+<body>
+  <!-- Chorus family web app. Hash-routed single page; every view is drawn by
+       js/app.js from the JSON API. API data is only ever set with textContent. -->
+  <div class="sky" aria-hidden="true">
+    <span class="blob blob-a"></span>
+    <span class="blob blob-b"></span>
+    <span class="blob blob-c"></span>
+    <span class="twinkle t1">✦</span>
+    <span class="twinkle t2">✦</span>
+    <span class="twinkle t3">✧</span>
+    <span class="twinkle t4">✦</span>
+  </div>
+  <div id="app" class="app" aria-live="polite"></div>
+  <div id="toasts" class="toasts" role="status" aria-live="polite"></div>
+  <canvas id="confetti" class="confetti" aria-hidden="true"></canvas>
+
+  <template id="tpl-hero">
+    <svg class="hero-art" viewBox="0 0 420 340" role="img" aria-label="A happy house with a smiling sun, clouds and stars">
+      <defs>
+        <linearGradient id="g-roof" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#ff8a7a" />
+          <stop offset="1" stop-color="#ff5f6d" />
+        </linearGradient>
+        <linearGradient id="g-wall" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#ffffff" />
+          <stop offset="1" stop-color="#fff0dc" />
+        </linearGradient>
+        <linearGradient id="g-hill" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#7ee8b9" />
+          <stop offset="1" stop-color="#38cf98" />
+        </linearGradient>
+      </defs>
+      <g class="sun">
+        <circle cx="330" cy="72" r="40" fill="#ffd34d" />
+        <g class="sun-rays" stroke="#ffd34d" stroke-width="8" stroke-linecap="round">
+          <line x1="330" y1="12" x2="330" y2="2" />
+          <line x1="330" y1="132" x2="330" y2="142" />
+          <line x1="270" y1="72" x2="260" y2="72" />
+          <line x1="390" y1="72" x2="400" y2="72" />
+          <line x1="288" y1="30" x2="281" y2="23" />
+          <line x1="372" y1="114" x2="379" y2="121" />
+          <line x1="372" y1="30" x2="379" y2="23" />
+          <line x1="288" y1="114" x2="281" y2="121" />
+        </g>
+        <circle cx="317" cy="66" r="4.5" fill="#3b2f63" />
+        <circle cx="343" cy="66" r="4.5" fill="#3b2f63" />
+        <path d="M316 82 q14 12 28 0" stroke="#3b2f63" stroke-width="4" fill="none" stroke-linecap="round" />
+        <circle cx="308" cy="80" r="5" fill="#ff9f7a" opacity="0.7" />
+        <circle cx="352" cy="80" r="5" fill="#ff9f7a" opacity="0.7" />
+      </g>
+      <g class="cloud cloud-1" fill="#ffffff">
+        <ellipse cx="80" cy="70" rx="38" ry="22" />
+        <ellipse cx="110" cy="60" rx="28" ry="24" />
+        <ellipse cx="135" cy="74" rx="26" ry="18" />
+      </g>
+      <g class="cloud cloud-2" fill="#ffffff">
+        <ellipse cx="225" cy="40" rx="24" ry="14" />
+        <ellipse cx="246" cy="33" rx="18" ry="15" />
+      </g>
+      <path d="M30 296 Q120 240 220 270 T396 262 Q420 290 392 312 Q300 334 205 334 Q110 334 44 318 Q14 306 30 296 Z" fill="url(#g-hill)" />
+      <g class="house">
+        <rect x="120" y="170" width="170" height="120" rx="14" fill="url(#g-wall)" stroke="#3b2f63" stroke-width="5" />
+        <path d="M104 182 L205 104 L306 182" fill="url(#g-roof)" stroke="#3b2f63" stroke-width="5" stroke-linejoin="round" stroke-linecap="round" />
+        <rect x="248" y="112" width="22" height="40" rx="4" fill="#ff8a7a" stroke="#3b2f63" stroke-width="5" />
+        <rect x="183" y="222" width="44" height="68" rx="22" fill="#8b6cff" stroke="#3b2f63" stroke-width="5" />
+        <circle cx="217" cy="258" r="4" fill="#ffd34d" />
+        <rect x="138" y="198" width="34" height="34" rx="8" fill="#bfe9ff" stroke="#3b2f63" stroke-width="5" />
+        <rect x="238" y="198" width="34" height="34" rx="8" fill="#bfe9ff" stroke="#3b2f63" stroke-width="5" />
+        <circle cx="205" cy="150" r="14" fill="#ffd34d" stroke="#3b2f63" stroke-width="5" />
+        <path d="M198 150 l5 5 l9 -10" stroke="#3b2f63" stroke-width="4" fill="none" stroke-linecap="round" stroke-linejoin="round" />
+      </g>
+      <g class="bush" fill="#2fbf8a">
+        <circle cx="110" cy="286" r="18" />
+        <circle cx="300" cy="286" r="20" />
+        <circle cx="322" cy="292" r="14" />
+      </g>
+      <g class="pop-star ps-1"><path d="M60 170 l7 14 15 2 -11 10 3 15 -14 -7 -14 7 3 -15 -11 -10 15 -2z" fill="#ffd34d" stroke="#3b2f63" stroke-width="4" stroke-linejoin="round" /></g>
+      <g class="pop-star ps-2"><path d="M360 190 l5 10 11 1.5 -8 7.5 2 11 -10 -5 -10 5 2 -11 -8 -7.5 11 -1.5z" fill="#ff7eb6" stroke="#3b2f63" stroke-width="4" stroke-linejoin="round" /></g>
+      <g class="pop-star ps-3"><path d="M40 250 l4 8 9 1 -6.5 6 1.5 9 -8 -4 -8 4 1.5 -9 -6.5 -6 9 -1z" fill="#4cb8ff" stroke="#3b2f63" stroke-width="3.5" stroke-linejoin="round" /></g>
+    </svg>
+  </template>
+</body>
+</html>
