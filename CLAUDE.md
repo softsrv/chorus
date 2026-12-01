@@ -47,6 +47,14 @@ Tests are hermetic: in the internal/http and internal/app test binaries, interna
 
 Local stack (`docker-compose.yml`): the app runs in the `app` container (dev image `deploy/dev.Dockerfile`, Go + air, repo bind-mounted at `/src`) on http://localhost:8080 (`PORT` in `.env` sets both the listen and published port; keep `APP_BASE_URL` in step). It reaches `postgres` and `smtp4dev` by service name over the internal `backend` network; compose overrides `DATABASE_URL`/`SMTP_HOST`/`SMTP_PORT` for it, so `.env` keeps host-side values. Published to the host (127.0.0.1 only): Postgres on `:5433` (databases `chorus` and `chorus_test`, used by host-side migrate and integration tests) and the smtp4dev web UI at http://localhost:5080, where verification and reset emails land. smtp4dev's SMTP port is not published.
 
+## Go loop budgets
+
+The existing `ci` Go unit step (`go test -race ./...`) runs `TestLoopsHaveABudget` on hand-written non-test Go under `cmd/` and `internal/`, across all build tags. It skips `internal/db`, generated files marked by Go's generated-code comment, `vendor`, `testdata`, and hidden or underscore-prefixed directories.
+
+A `for` statement needs a fresh `i := 0` counter, `i <` a positive integer literal that fits in `int`, and `i++`, with no body writes, address-taking, closure capture of that counter, or `goto`. Alternatively, a service-lifetime `for {}` must directly reach a `select` without a `default`, whose receive on the enclosing function's unmodified, non-escaping `context.Context` parameter's `Done()` returns directly. Work and early returns may precede the select, but not `continue` or `break`; `goto` is forbidden anywhere in the loop body.
+
+The only exception is `RolloverDueHouseholds`' keyset loop: it advances the cursor on full pages and exits on a short page, listing error, or cancellation. The exception is keyed by file, enclosing function and normalized loop fingerprint; an empty reason or anything other than exactly one otherwise-unbudgeted match fails. The guard does not cover `range` (including channel and function ranges), recursion, blocking work, JS or SQL, and does not prove termination or elapsed time.
+
 ## Async failure owners
 
 The existing `ci` Go unit step (`go test -race ./...`) runs both source guards. Waiting for work does not itself report a failure; the caller, a rejection handler, or a named observer must do that.
