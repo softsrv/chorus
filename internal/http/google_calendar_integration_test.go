@@ -538,6 +538,84 @@ func TestGoogleCalendar_RefreshOnStatus(t *testing.T) {
 	})
 }
 
+// A member who reconnects while a refresh exchange is in flight keeps the
+// replacement's own tokens and state: the old exchange's outcome (a new access
+// token minted from the old grant, or invalid_grant) never lands on it.
+func TestGoogleCalendar_ReconnectDuringRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		code   string
+	}{
+		{"exchange succeeds", 0, ""},
+		{"exchange is invalid_grant", http.StatusBadRequest, "invalid_grant"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := newFakeCalendarGoogle(t)
+			s := newCalendarTestServer(t, fake)
+			u := s.signUp("calreconnectrace" + strconv.Itoa(tc.status))
+			s.seedConnection(u.User.ID, "old-access", "refresh-OLD", "read_write", time.Now().Add(-time.Hour), false)
+			hold := make(chan struct{})
+			fake.set(func(f *fakeCalendarGoogle) {
+				f.refreshStatus, f.refreshError = tc.status, tc.code
+				f.refreshHold, f.refreshEntered = hold, make(chan struct{}, 1)
+			})
+			entered := fake.refreshEntered
+
+			type result struct {
+				code int
+				body string
+				err  error
+			}
+			done := make(chan result, 1)
+			go func() {
+				req, _ := http.NewRequest("GET", s.srv.URL+"/api/v1/me/google-calendar", nil)
+				req.Header.Set("Authorization", "Bearer "+u.AccessToken)
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					done <- result{err: err}
+					return
+				}
+				defer resp.Body.Close()
+				b, _ := io.ReadAll(resp.Body)
+				done <- result{code: resp.StatusCode, body: string(b)}
+			}()
+
+			select {
+			case <-entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the refresh exchange never started")
+			}
+			// The member reconnects with new credentials while it is in flight.
+			s.seedConnection(u.User.ID, "new-access", "refresh-NEW", "read_write", time.Now().Add(time.Hour), false)
+			close(hold)
+
+			var res result
+			select {
+			case res = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the status call never answered")
+			}
+			if res.err != nil || res.code != http.StatusOK || !strings.Contains(res.body, `"connected"`) {
+				t.Errorf("status answered %d %q err=%v, want 200 connected", res.code, res.body, res.err)
+			}
+			c := s.connection(u.User.ID)
+			if got := s.decrypt(c.AccessTokenEnc); got != "new-access" {
+				t.Errorf("access token = %q, want the replacement's new-access", got)
+			}
+			if got := s.decrypt(c.RefreshTokenEnc); got != "refresh-NEW" {
+				t.Errorf("refresh token = %q, want refresh-NEW", got)
+			}
+			if c.Broken || c.FailureCause.Valid || c.FailureActor.Valid {
+				t.Errorf("replacement broken=%v %+v/%+v, want not broken, nothing recorded", c.Broken, c.FailureCause, c.FailureActor)
+			}
+			if got := fake.lastRefreshToken(); got != "refresh-OLD" {
+				t.Errorf("exchange used %q, want refresh-OLD", got)
+			}
+		})
+	}
+}
+
 // newClosedFakeCalendarGoogle returns a fake whose server is already closed,
 // so every call to it fails at the network level.
 func newClosedFakeCalendarGoogle(t *testing.T) *fakeCalendarGoogle {

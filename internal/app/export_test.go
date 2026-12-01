@@ -3,7 +3,7 @@ package app
 import (
 	"context"
 
-	"github.com/google/uuid"
+	"github.com/softsrv/chorus/internal/db"
 )
 
 // DefaultHouseholdName exposes defaultHouseholdName to package app_test. The
@@ -14,6 +14,6 @@ var DefaultHouseholdName = defaultHouseholdName
 // MarkBroken exposes GoogleCalendar.markBroken to package app_test, which
 // cannot reach it otherwise, so the first-cause-wins guard is proven through
 // the real method.
-func (g *GoogleCalendar) MarkBroken(ctx context.Context, userID uuid.UUID, cause FailureCause, actor FailureActor) (bool, error) {
-	return g.markBroken(ctx, userID, cause, actor)
+func (g *GoogleCalendar) MarkBroken(ctx context.Context, conn db.GoogleCalendarConnection, cause FailureCause, actor FailureActor) (bool, error) {
+	return g.markBroken(ctx, conn, cause, actor)
 }

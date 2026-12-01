@@ -19,17 +19,23 @@ RETURNING *;
 SELECT * FROM google_calendar_connections WHERE user_id = $1;
 
 -- name: UpdateGoogleCalendarAccessToken :execrows
+-- Stores a refreshed access token only on the credential it was minted from:
+-- refresh_token_enc is the value the refresh read, and a reconnect always
+-- replaces it (each encryption is under a fresh nonce). Zero rows means the
+-- connection was replaced or deleted while the exchange was in flight.
 UPDATE google_calendar_connections
 SET access_token_enc = $2, token_expiry = $3, updated_at = NOW()
-WHERE user_id = $1;
+WHERE user_id = $1 AND refresh_token_enc = $4;
 
 -- name: MarkGoogleCalendarConnectionBroken :execrows
 -- Stores broken with why and who has to act. Guarded on broken = false so the
--- first recorded cause stays until a reconnect; zero rows means it was
--- already broken.
+-- first recorded cause stays until a reconnect; and on refresh_token_enc, the
+-- credential the failure was seen on, so a reconnect that replaced it while
+-- the failing call was in flight is never marked. Zero rows means it was
+-- already broken, replaced or deleted.
 UPDATE google_calendar_connections
 SET broken = true, failure_cause = $2, failure_actor = $3, updated_at = NOW()
-WHERE user_id = $1 AND broken = false;
+WHERE user_id = $1 AND broken = false AND refresh_token_enc = $4;
 
 -- name: RecordGoogleCalendarRefusal :execrows
 -- Records a refusal that leaves the connection usable (broken stays false).

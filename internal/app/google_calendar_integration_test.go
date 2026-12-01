@@ -215,15 +215,54 @@ func TestIntegration_GoogleCalendarFirstCauseWins(t *testing.T) {
 	cipher, _ := app.NewTokenCipher([]byte("0123456789abcdef0123456789abcdef"))
 	gc := app.NewGoogleCalendar(db.New(pool), cipher, app.GoogleCalendarConfig{ClientID: "id", ClientSecret: "secret"})
 
-	if broken, err := gc.MarkBroken(ctx, user.ID, app.CauseInvalidGrant, app.ActorConnectingMember); err != nil || !broken {
+	conn, err := db.New(pool).GetGoogleCalendarConnectionByUser(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("get connection: %v", err)
+	}
+	if broken, err := gc.MarkBroken(ctx, conn, app.CauseInvalidGrant, app.ActorConnectingMember); err != nil || !broken {
 		t.Fatalf("first MarkBroken = %v, %v, want true, nil", broken, err)
 	}
-	broken, err := gc.MarkBroken(ctx, user.ID, app.CauseRefreshTokenUnreadable, app.ActorFamilyCalendarSetter)
+	broken, err := gc.MarkBroken(ctx, conn, app.CauseRefreshTokenUnreadable, app.ActorFamilyCalendarSetter)
 	if err != nil || !broken {
 		t.Fatalf("second MarkBroken = %v, %v, want true, nil", broken, err)
 	}
 	c := calendarFailure(t, pool, user.ID)
 	if !c.Broken || c.FailureCause.String != "invalid_grant" || c.FailureActor.String != "connecting_member" {
 		t.Errorf("row broken=%v %+v/%+v, want the first record invalid_grant / connecting_member", c.Broken, c.FailureCause, c.FailureActor)
+	}
+}
+
+// A failure seen on a credential a reconnect has since replaced marks
+// nothing: the replacement stays usable with no record, and reports its own
+// state rather than broken.
+func TestIntegration_GoogleCalendarMarkBrokenSkipsReplacedCredential(t *testing.T) {
+	pool := testDB(t)
+	ctx := calendarCtx(t)
+	user := createPasswordlessUser(t, pool, "calstalemark")
+	seedCalendarData(t, pool, user.ID)
+	cipher, _ := app.NewTokenCipher([]byte("0123456789abcdef0123456789abcdef"))
+	gc := app.NewGoogleCalendar(db.New(pool), cipher, app.GoogleCalendarConfig{ClientID: "id", ClientSecret: "secret"})
+	q := db.New(pool)
+	stale, err := q.GetGoogleCalendarConnectionByUser(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("get connection: %v", err)
+	}
+	// Reconnect with a new refresh token (same plaintext would still differ
+	// by nonce).
+	ae, _ := cipher.Encrypt("access2")
+	re, _ := cipher.Encrypt("refresh2")
+	if _, err := q.UpsertGoogleCalendarConnection(ctx, db.UpsertGoogleCalendarConnectionParams{
+		ID: uuid.Must(uuid.NewV7()), UserID: user.ID, AccessTokenEnc: ae, RefreshTokenEnc: re,
+		TokenExpiry: pgtype.Timestamptz{Time: time.Now().Add(time.Hour), Valid: true}, AccessLevel: "read_write",
+	}); err != nil {
+		t.Fatalf("reconnect: %v", err)
+	}
+	broken, err := gc.MarkBroken(ctx, stale, app.CauseInvalidGrant, app.ActorConnectingMember)
+	if err != nil || broken {
+		t.Fatalf("MarkBroken on a replaced credential = %v, %v, want false, nil", broken, err)
+	}
+	c := calendarFailure(t, pool, user.ID)
+	if c.Broken || c.FailureCause.Valid || c.FailureActor.Valid {
+		t.Errorf("replacement broken=%v %+v/%+v, want not broken, nothing recorded", c.Broken, c.FailureCause, c.FailureActor)
 	}
 }

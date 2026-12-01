@@ -393,8 +393,10 @@ type Querier interface {
 	LockPendingRedemption(ctx context.Context, arg LockPendingRedemptionParams) (RewardRedemption, error)
 	LockUserProvisioning(ctx context.Context, id uuid.UUID) (pgtype.Timestamptz, error)
 	// Stores broken with why and who has to act. Guarded on broken = false so the
-	// first recorded cause stays until a reconnect; zero rows means it was
-	// already broken.
+	// first recorded cause stays until a reconnect; and on refresh_token_enc, the
+	// credential the failure was seen on, so a reconnect that replaced it while
+	// the failing call was in flight is never marked. Zero rows means it was
+	// already broken, replaced or deleted.
 	MarkGoogleCalendarConnectionBroken(ctx context.Context, arg MarkGoogleCalendarConnectionBrokenParams) (int64, error)
 	// Records that the household's schedules up to rollover_date are done. It
 	// never moves the date back.
@@ -559,6 +561,10 @@ type Querier interface {
 	ShareQuest(ctx context.Context, arg ShareQuestParams) ([]uuid.UUID, error)
 	UpdateDisplayName(ctx context.Context, arg UpdateDisplayNameParams) (User, error)
 	UpdateEvent(ctx context.Context, arg UpdateEventParams) (Event, error)
+	// Stores a refreshed access token only on the credential it was minted from:
+	// refresh_token_enc is the value the refresh read, and a reconnect always
+	// replaces it (each encryption is under a fresh nonce). Zero rows means the
+	// connection was replaced or deleted while the exchange was in flight.
 	UpdateGoogleCalendarAccessToken(ctx context.Context, arg UpdateGoogleCalendarAccessTokenParams) (int64, error)
 	UpdateHousehold(ctx context.Context, arg UpdateHouseholdParams) (Household, error)
 	UpdateHouseholdCombo(ctx context.Context, arg UpdateHouseholdComboParams) (Combo, error)

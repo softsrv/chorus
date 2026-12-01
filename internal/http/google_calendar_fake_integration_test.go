@@ -62,6 +62,10 @@ type fakeCalendarGoogle struct {
 	issued        []string // access tokens handed out, in order
 	refreshedWith []string // refresh tokens sent to the refresh endpoint
 	exchanges     []codeExchange
+	// refreshHold, when set, parks every refresh grant after it is counted
+	// (signalling refreshEntered first) until refreshHold is closed.
+	refreshHold    chan struct{}
+	refreshEntered chan struct{}
 	// Google account identity, for the tokeninfo endpoint: codeSub is the
 	// account a code exchange's access token belongs to; refreshSubs maps a
 	// refresh token to its account, and tokens minted from it carry that sub.
@@ -123,6 +127,12 @@ func newFakeCalendarGoogle(t *testing.T) *fakeCalendarGoogle {
 		case "refresh_token":
 			f.refreshHits.Add(1)
 			f.refreshedWith = append(f.refreshedWith, r.Form.Get("refresh_token"))
+			if hold, entered := f.refreshHold, f.refreshEntered; hold != nil {
+				f.mu.Unlock()
+				entered <- struct{}{}
+				<-hold
+				f.mu.Lock()
+			}
 			if f.refreshStatus != 0 && f.refreshStatus != http.StatusOK {
 				w.WriteHeader(f.refreshStatus)
 				if f.refreshError != "" {
@@ -394,9 +404,10 @@ func (s *calendarServer) seedConnection(userID uuid.UUID, access, refresh, level
 	}
 	if broken {
 		if _, err := q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
-			UserID:       userID,
-			FailureCause: pgtype.Text{String: "invalid_grant", Valid: true},
-			FailureActor: pgtype.Text{String: "connecting_member", Valid: true},
+			UserID:          userID,
+			FailureCause:    pgtype.Text{String: "invalid_grant", Valid: true},
+			FailureActor:    pgtype.Text{String: "connecting_member", Valid: true},
+			RefreshTokenEnc: re,
 		}); err != nil {
 			s.t.Fatalf("mark broken: %v", err)
 		}

@@ -381,6 +381,9 @@ func (g *GoogleCalendar) Status(ctx context.Context, userID uuid.UUID) (Calendar
 	}
 	if accessTokenExpired(conn) {
 		_, broken, err := g.refresh(ctx, conn)
+		if errors.Is(err, errCalendarNotConnected) {
+			return CalendarStatus{Status: CalendarNotConnected}, nil
+		}
 		if err != nil && !errors.Is(err, errRefreshTransient) {
 			return CalendarStatus{}, err
 		}
@@ -403,13 +406,17 @@ var errRefreshTransient = errors.New("google calendar: token refresh failed tran
 // it. It reports broken=true once the connection has been marked broken.
 // Transient failures are logged, leave the row untouched and return
 // errRefreshTransient.
+//
+// Every write that follows the exchange is tied to the refresh token conn
+// holds (see replacedDuring): a member who reconnects while the exchange is
+// in flight keeps the replacement's own tokens and state, and the old
+// exchange's outcome is dropped.
 func (g *GoogleCalendar) refresh(ctx context.Context, conn db.GoogleCalendarConnection) (string, bool, error) {
 	refreshToken, err := g.cipher.Decrypt(conn.RefreshTokenEnc)
 	if err != nil {
 		// Unreadable under the current key: only a reconnect can fix it.
 		slog.WarnContext(ctx, "google calendar: stored refresh token unreadable", "error", err)
-		broken, err := g.markBroken(ctx, conn.UserID, CauseRefreshTokenUnreadable, ActorConnectingMember)
-		return "", broken, err
+		return g.refreshMarkBroken(ctx, conn, CauseRefreshTokenUnreadable, ActorConnectingMember)
 	}
 	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, g.client)
 	tok, err := g.oauth.TokenSource(httpCtx, &oauth2.Token{RefreshToken: refreshToken}).Token()
@@ -418,8 +425,7 @@ func (g *GoogleCalendar) refresh(ctx context.Context, conn db.GoogleCalendarConn
 		if errors.As(err, &re) && re.ErrorCode == "invalid_grant" &&
 			(re.Response == nil || re.Response.StatusCode < http.StatusInternalServerError) {
 			slog.InfoContext(ctx, "google calendar: refresh rejected, marking broken")
-			broken, err := g.markBroken(ctx, conn.UserID, CauseInvalidGrant, ActorConnectingMember)
-			return "", broken, err
+			return g.refreshMarkBroken(ctx, conn, CauseInvalidGrant, ActorConnectingMember)
 		}
 		slog.WarnContext(ctx, "google calendar: refresh failed, will retry later", "error", err)
 		return "", false, errRefreshTransient
@@ -428,29 +434,109 @@ func (g *GoogleCalendar) refresh(ctx context.Context, conn db.GoogleCalendarConn
 	if err != nil {
 		return "", false, fmt.Errorf("encrypt access token: %w", err)
 	}
-	if _, err := g.q.UpdateGoogleCalendarAccessToken(ctx, db.UpdateGoogleCalendarAccessTokenParams{
-		UserID:         conn.UserID,
-		AccessTokenEnc: accessEnc,
-		TokenExpiry:    expiryTimestamp(tok.Expiry),
-	}); err != nil {
+	n, err := g.q.UpdateGoogleCalendarAccessToken(ctx, db.UpdateGoogleCalendarAccessTokenParams{
+		UserID:          conn.UserID,
+		AccessTokenEnc:  accessEnc,
+		TokenExpiry:     expiryTimestamp(tok.Expiry),
+		RefreshTokenEnc: conn.RefreshTokenEnc,
+	})
+	if err != nil {
 		return "", false, fmt.Errorf("update access token: %w", err)
+	}
+	if n == 0 {
+		// The connection was replaced or deleted during the exchange: the
+		// token minted from the old grant is not used.
+		cur, err := g.replacedDuring(ctx, conn)
+		if err != nil {
+			return "", false, err
+		}
+		if cur == nil {
+			return "", false, errCalendarNotConnected
+		}
+		return g.useReplacement(*cur)
 	}
 	return tok.AccessToken, false, nil
 }
 
+// refreshMarkBroken is markBrokenOn for a failed refresh. When a reconnect
+// replaced the credential first, it returns the replacement's outcome
+// instead of marking it.
+func (g *GoogleCalendar) refreshMarkBroken(ctx context.Context, conn db.GoogleCalendarConnection, cause FailureCause, actor FailureActor) (string, bool, error) {
+	cur, err := g.markBrokenOn(ctx, conn, cause, actor)
+	if err != nil {
+		return "", false, err
+	}
+	if cur == nil {
+		return "", true, nil
+	}
+	return g.useReplacement(*cur)
+}
+
+// useReplacement is the outcome of a refresh whose credential was replaced
+// by cur, a connection read after the replacement: broken if cur is, cur's
+// own access token if it is still usable, otherwise a transient failure
+// (nothing is recorded, and the next call reads the replacement afresh).
+func (g *GoogleCalendar) useReplacement(cur db.GoogleCalendarConnection) (string, bool, error) {
+	if cur.Broken {
+		return "", true, nil
+	}
+	if !accessTokenExpired(cur) {
+		if token, err := g.cipher.Decrypt(cur.AccessTokenEnc); err == nil && token != "" {
+			return token, false, nil
+		}
+	}
+	return "", false, errRefreshTransient
+}
+
+// replacedDuring re-reads userID's connection once after a guarded write
+// matched no row. It returns nil when conn's credential is still the stored
+// one or the row is gone (so the write found nothing left to do), and the
+// current row when a reconnect replaced the credential.
+func (g *GoogleCalendar) replacedDuring(ctx context.Context, conn db.GoogleCalendarConnection) (*db.GoogleCalendarConnection, error) {
+	cur, err := g.q.GetGoogleCalendarConnectionByUser(ctx, conn.UserID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("get connection: %w", err)
+	}
+	if bytes.Equal(cur.RefreshTokenEnc, conn.RefreshTokenEnc) {
+		return nil, nil
+	}
+	return &cur, nil
+}
+
 // markBroken stores the connection as broken with why and who has to act. It
 // only writes while the row is not yet broken, so the first recorded cause
-// stays until a reconnect; a zero-row update (already broken, or the row is
-// gone) still reports broken.
-func (g *GoogleCalendar) markBroken(ctx context.Context, userID uuid.UUID, cause FailureCause, actor FailureActor) (bool, error) {
-	if _, err := g.q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
-		UserID:       userID,
-		FailureCause: pgtype.Text{String: string(cause), Valid: true},
-		FailureActor: pgtype.Text{String: string(actor), Valid: true},
-	}); err != nil {
-		return false, fmt.Errorf("mark broken: %w", err)
+// stays until a reconnect, and only on the credential conn was read with, so
+// a reconnect that replaced it is never marked. It reports whether the
+// connection is now broken: true for a zero-row update on the same
+// credential (already broken, or the row is gone), and the replacement's own
+// state when the credential was replaced.
+func (g *GoogleCalendar) markBroken(ctx context.Context, conn db.GoogleCalendarConnection, cause FailureCause, actor FailureActor) (bool, error) {
+	cur, err := g.markBrokenOn(ctx, conn, cause, actor)
+	if err != nil {
+		return false, err
 	}
-	return true, nil
+	return cur == nil || cur.Broken, nil
+}
+
+// markBrokenOn is markBroken that returns the replacement row instead of
+// its state: nil when the connection is, or stays, marked broken.
+func (g *GoogleCalendar) markBrokenOn(ctx context.Context, conn db.GoogleCalendarConnection, cause FailureCause, actor FailureActor) (*db.GoogleCalendarConnection, error) {
+	n, err := g.q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
+		UserID:          conn.UserID,
+		FailureCause:    pgtype.Text{String: string(cause), Valid: true},
+		FailureActor:    pgtype.Text{String: string(actor), Valid: true},
+		RefreshTokenEnc: conn.RefreshTokenEnc,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("mark broken: %w", err)
+	}
+	if n > 0 {
+		return nil, nil
+	}
+	return g.replacedDuring(ctx, conn)
 }
 
 // Disconnect deletes userID's connection and asks Google to revoke its grant.
