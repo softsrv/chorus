@@ -188,6 +188,7 @@ func (s *QuestScheduleService) Upcoming(ctx context.Context, userID, householdID
 	if err != nil {
 		return nil, err
 	}
+	catchUp(ctx, s.q, s.pool, householdID)
 	if _, err := s.q.GetFamilyMember(ctx, db.GetFamilyMemberParams{HouseholdID: householdID, ID: memberID}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrNotFound

@@ -183,6 +183,15 @@ type Querier interface {
 	// Every family-calendar query is scoped by household_id; callers check
 	// membership with getHousehold first.
 	GetHouseholdCalendar(ctx context.Context, householdID uuid.UUID) (GetHouseholdCalendarRow, error)
+	// What one household needs before a request reads its quests, at now:
+	// rollover_due when it has a schedule due under the rule of
+	// ListHouseholdsDueForRollover (same predicate, scoped to this household),
+	// and claims_lapsed when it holds a quest past its claim deadline
+	// (claim_expires_at at or before now). Both are read without locks, so the
+	// common case, nothing due, costs one indexed read and writes nothing; the
+	// writes that follow re-check under their own locks. A household that does
+	// not exist gets no row.
+	GetHouseholdCatchUp(ctx context.Context, arg GetHouseholdCatchUpParams) (GetHouseholdCatchUpRow, error)
 	GetHouseholdCombo(ctx context.Context, arg GetHouseholdComboParams) (Combo, error)
 	// Returns the household together with the caller's role. No row means either
 	// the household doesn't exist or the user isn't a member; callers treat both

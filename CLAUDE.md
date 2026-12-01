@@ -54,7 +54,8 @@ internal/http/respond/          JSON response + error envelope (shared by handle
 internal/app/                   services: business rules + authorization
 internal/db/                    sqlc-generated, never edit by hand
 db/migrations, db/queries       golang-migrate SQL + sqlc queries
-web/static/                     web test client (index.html + vanilla JS modules)
+web/static/                     web test client (index.html + vanilla JS modules), served at /
+web/app/                        family app: the designed web UI, served at /app/
 docs/API.md                     API contract for client developers
 ```
 
@@ -77,7 +78,7 @@ Allowed import directions are enforced by `make boundaries` and owned by `intern
   - Tests may never import `cmd/app`.
   - `systest`: test-only, imports no chorus package, runs `cmd/app` as a built binary.
 - **Web client rules:**
-  - `web/static/js/*.js` and `web/jstest/*.mjs` imports must resolve within `web/` or be `node:`-prefixed Node builtins (for example `node:fs`); they may never import from `internal/` or `cmd/`.
+  - `web/static/js/*.js`, `web/app/js/*.js` and `web/jstest/*.mjs` imports must resolve within `web/` or be `node:`-prefixed Node builtins (for example `node:fs`); they may never import from `internal/` or `cmd/`.
 
 ### Rules that keep the API hardened
 
@@ -108,7 +109,7 @@ A household has exactly one login account, its administrator. Family members bel
 
 ## Database
 
-Migrations run manually (`make migrate-up`), never on startup. Exception: `000027_household_vacations` needs a short no-overlap deploy (stop the old app, migrate, start the new app; see README "Migrations"). After editing `db/queries/*.sql`, run `make sqlc-generate` (CI fails if `internal/db` is stale). Daily 03:00 job (`app.RunTokenCleanup`) purges stale tokens. `app.RunQuestExpiry` sweeps at startup and every minute, returning quests held past their household-local midnight to the pool. `app.RunQuestRollover` sweeps at startup and on a bounded tick, assigning due quest schedules at each household's local midnight.
+Migrations run manually (`make migrate-up`), never on startup. Exception: `000027_household_vacations` needs a short no-overlap deploy (stop the old app, migrate, start the new app; see README "Migrations"). After editing `db/queries/*.sql`, run `make sqlc-generate` (CI fails if `internal/db` is stale). Daily 03:00 job (`app.RunTokenCleanup`) purges stale tokens. Quest reads (`QuestService.List`/`Get`, `QuestScheduleService.Upcoming`) and `Accept` first catch their own household up (`internal/app/quest_catchup.go`): a due midnight pass runs, or holds past their household-local midnight return to the pool; with nothing due it is one indexed read. `app.RunQuestExpiry` and `app.RunQuestRollover` run at startup and then hourly as the backstop for households nobody opens, so an idle server leaves the database idle (scale-to-zero friendly).
 
 ## Environment
 
@@ -117,6 +118,10 @@ Copy `.env.example` → `.env`. Required: `DATABASE_URL`, `JWT_SECRET` (≥32 by
 ## Web test client
 
 `web/static/index.html` + `js/api.js` (token handling, auto-refresh) + `js/app.js` (the one script entry: boot, routing, household home) and the flat ES modules it imports: `state.js` (all mutable client state, reset by `boot()`), `dom.js`, `household.js`, and one module per section (`auth`, `quests`, `rewards`, `family`, `events`, `account`). Section modules never import `app.js`; `web/client_guards_test.go` checks the import graph and keeps each file under 1000 lines. No framework, no build step beyond Tailwind/DaisyUI. Strict CSP (`script-src 'self'` plus `https://accounts.google.com/gsi/client`; `frame`/`connect`/`style-src` add `https://accounts.google.com/gsi/` only; still no inline script or style), so no inline `<script>`/`style=`. Insert API data with `textContent` only. It's a test harness, so keep it simple; it is not the product UI.
+
+## Family app
+
+`web/app/` is the polished, kid-friendly web UI at http://localhost:8580/app/ (a different single page from the test client; hash-routed: `#/`, `#/signin`, `#/signup`, `#/forgot`, `#/home` member picker, `#/m/<memberId>` a member's page, `#/grownups/<tab>` approvals/family/quests/rewards/settings). `index.html` + `css/app.css` (hand-written, mobile first, no Tailwind) + `fonts/` (self-hosted Fredoka and Nunito, OFL) + flat ES modules in `js/`: `app.js` (entry: boot, session restore, router), `nav.js`, `api.js` (refresh token in localStorage so a family tablet stays signed in), `store.js` (all state; PINs in memory only), `dom.js` (`h()` builds elements, text only), `ui.js` (sheets, PIN pad, toasts, confetti, avatars), `util.js` (pure helpers, tested by `web/jstest/app-util.test.mjs`), and one module per view (`auth`, `home`, `member`, `grownups`). Nothing imports `app.js`. Same CSP rules as the test client; `web/app_guards_test.go` enforces them. Member avatars (buddy + color) are derived from the member id and can be changed per device (localStorage); the API has no avatar field. Emailed verify/reset links still land on the test client at `/`.
 
 ## Tech constraints
 

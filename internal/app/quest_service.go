@@ -243,6 +243,7 @@ func (s *QuestService) List(ctx context.Context, userID, householdID uuid.UUID, 
 	if _, err := getHousehold(ctx, s.q, userID, householdID); err != nil {
 		return nil, false, err
 	}
+	catchUp(ctx, s.q, s.pool, householdID)
 	var v validator
 	if p.Limit < 1 || p.Limit > MaxPageSize {
 		v.fail("limit", fmt.Sprintf("must be between 1 and %d", MaxPageSize))
@@ -286,6 +287,7 @@ func (s *QuestService) Get(ctx context.Context, userID, householdID, questID uui
 	if _, err := getHousehold(ctx, s.q, userID, householdID); err != nil {
 		return QuestView{}, err
 	}
+	catchUp(ctx, s.q, s.pool, householdID)
 	row, err := notFoundIfNoRows(s.q.GetHouseholdQuestView(ctx, db.GetHouseholdQuestViewParams{HouseholdID: householdID, ID: questID}))
 	if err != nil {
 		return QuestView{}, err
@@ -404,6 +406,9 @@ func (s *QuestService) Accept(ctx context.Context, userID, householdID, questID 
 	if err := s.verifyActingMember(ctx, userID, householdID, act); err != nil {
 		return QuestView{}, err
 	}
+	// A hold left over from yesterday is released first, so it never reads
+	// as quest_taken.
+	catchUp(ctx, s.q, s.pool, householdID)
 	// The member row is locked before the quest row, the order
 	// FamilyService.Remove uses, so a concurrent removal cannot deadlock.
 	tx, err := s.pool.Begin(ctx)
