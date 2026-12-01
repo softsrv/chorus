@@ -1,5 +1,5 @@
 -- 000027_household_vacations.up.sql
--- Vacation mode. Expand only: one nullable column is added, no existing
+-- Vacation mode. Expand only: one nullable column and a compatibility trigger are added, no existing
 -- table is otherwise altered and no function is replaced.
 
 -- 1. A vacation: the household-local dates start_date through end_date,
@@ -90,14 +90,81 @@ END;
 $$;
 
 -- 4. A completion's live place in the member's running streak. streak_count
---    stays the award snapshot (what mark-done stored and its approval pays
---    from, never rewritten once approved); streak_run_count is the count a
---    reject steps later completions from. Mark-done writes both alike.
---    Backfilled from streak_count: until now it was the only count. NULL for
---    completions marked done before streaks, like streak_count.
+--    is the award snapshot (what mark-done stored and its approval pays from,
+--    never rewritten once approved); streak_run_count is the count a reject
+--    steps later completions from. Mark-done writes both alike. On main a
+--    reject rewrote a pending completion's streak_count but never an
+--    approved one's, so streak_count of an approved row can be stale as a
+--    live count and is never copied. NULL for completions marked done before
+--    streaks, and for rejected or cancelled ones, which no reader looks at.
 ALTER TABLE quest_completions
     ADD COLUMN streak_run_count INT CHECK (streak_run_count >= 1);
 
-UPDATE quest_completions
-SET streak_run_count = streak_count
-WHERE streak_count IS NOT NULL;
+-- 5. Backfill: replay each (household, member, quest) chain of surviving
+--    (pending or approved) completions since streaks existed, in
+--    (done_at, id) order, with the rule main used: no vacation exists before
+--    this migration, so a completion continues the run when its done_at is on
+--    or before the previous one's quest_streak_expires_at, else starts at 1.
+--    One set-based statement, the same window style as
+--    RecomputeMemberQuestStreak; a household with no completions matches no
+--    row. streak_count is not touched.
+WITH chain AS (
+    SELECT c.id, c.household_id, c.member_id, c.quest_id, c.done_at,
+           quest_streak_expires_at(c.done_at, h.timezone, q.repeat_days) AS expires_at
+    FROM quest_completions c
+    JOIN household_quests q ON q.household_id = c.household_id AND q.id = c.quest_id
+    JOIN households h ON h.id = c.household_id
+    WHERE c.status IN ('pending', 'approved') AND c.streak_count IS NOT NULL
+      AND c.member_id IS NOT NULL
+), stepped AS (
+    SELECT ch.id, ch.household_id, ch.member_id, ch.quest_id, ch.done_at,
+           CASE WHEN ch.done_at <= LAG(ch.expires_at) OVER w THEN 0 ELSE 1 END AS starts
+    FROM chain ch
+    WINDOW w AS (PARTITION BY ch.household_id, ch.member_id, ch.quest_id ORDER BY ch.done_at, ch.id)
+), runs AS (
+    SELECT st.id, st.household_id, st.member_id, st.quest_id, st.done_at,
+           SUM(st.starts) OVER (PARTITION BY st.household_id, st.member_id, st.quest_id
+                                ORDER BY st.done_at, st.id) AS run
+    FROM stepped st
+), counted AS (
+    SELECT r.id,
+           (ROW_NUMBER() OVER (PARTITION BY r.household_id, r.member_id, r.quest_id, r.run
+                               ORDER BY r.done_at, r.id))::int AS count
+    FROM runs r
+)
+UPDATE quest_completions c
+SET streak_run_count = k.count
+FROM counted k
+WHERE c.id = k.id;
+
+-- 6. Compatibility with the old binary. Migrations run by hand before the app
+--    is upgraded, so the old binary keeps serving for a while: its mark-done
+--    inserts a pending row whose streak_count is its live position, and its
+--    reject rewrites pending rows' streak_count, neither knowing
+--    streak_run_count. This trigger keeps streak_run_count in step for those
+--    writes: an insert that leaves it NULL takes streak_count, and an update
+--    of a pending row that changes streak_count without setting
+--    streak_run_count moves it to streak_count. The new code writes both
+--    columns itself, so the trigger leaves its writes alone. It is the expand
+--    step: a later migration may drop it once no old binary runs.
+CREATE FUNCTION quest_completions_keep_run_count()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.streak_run_count IS NULL THEN
+            NEW.streak_run_count := NEW.streak_count;
+        END IF;
+    ELSIF NEW.status = 'pending'
+          AND NEW.streak_count IS DISTINCT FROM OLD.streak_count
+          AND NEW.streak_run_count IS NOT DISTINCT FROM OLD.streak_run_count THEN
+        NEW.streak_run_count := NEW.streak_count;
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+CREATE TRIGGER quest_completions_keep_run_count
+    BEFORE INSERT OR UPDATE ON quest_completions
+    FOR EACH ROW EXECUTE FUNCTION quest_completions_keep_run_count();

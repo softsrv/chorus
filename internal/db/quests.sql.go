@@ -1375,7 +1375,7 @@ WITH rejected AS (
     FROM quest_completions rc
     WHERE rc.household_id = $1::uuid AND rc.id = $4::uuid
 ), survivors AS (
-    SELECT c.id, c.status, c.done_at, c.streak_run_count,
+    SELECT c.id, c.status, c.done_at, COALESCE(c.streak_run_count, c.streak_count) AS streak_run_count,
            ((c.done_at, c.id) < (r.done_at, r.id)) AS before_rejected,
            quest_streak_expires_at(c.done_at, h.timezone, q.repeat_days) AS expires_at
     FROM quest_completions c
@@ -1384,7 +1384,8 @@ WITH rejected AS (
     CROSS JOIN rejected r
     WHERE c.household_id = $1::uuid AND c.member_id = $2::uuid
       AND c.quest_id = $3::uuid
-      AND c.status IN ('pending', 'approved') AND c.streak_run_count IS NOT NULL
+      AND c.status IN ('pending', 'approved')
+      AND COALESCE(c.streak_run_count, c.streak_count) IS NOT NULL
 ), effective AS (
     SELECT s.id, s.status, s.done_at, s.streak_run_count, s.before_rejected, s.expires_at,
            quest_streak_effective_expiry(
@@ -1467,7 +1468,8 @@ type RecomputeMemberQuestStreakParams struct {
 // Brings the member's streak for the quest up to date after the completion
 // id (completion_id, already rejected) left it. The member's completions
 // that still count are theirs, pending or approved, marked done since
-// streaks existed (streak_run_count set), in (done_at, id) order.
+// streaks existed (streak_run_count or, while it is NULL, streak_count set: a
+// row an old binary wrote during a rolling deploy), in (done_at, id) order.
 //
 // A completion keeps two counts. streak_count is the award snapshot: what
 // mark-done stored and what its approval pays from; only a pending

@@ -1,5 +1,7 @@
 -- 000027_household_vacations.down.sql
 
+DROP TRIGGER quest_completions_keep_run_count ON quest_completions;
+DROP FUNCTION quest_completions_keep_run_count();
 ALTER TABLE quest_completions DROP COLUMN streak_run_count;
 
 DROP FUNCTION quest_streak_effective_expiry(UUID, UUID, UUID, TIMESTAMPTZ, TIMESTAMPTZ);

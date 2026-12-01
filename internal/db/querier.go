@@ -444,7 +444,8 @@ type Querier interface {
 	// Brings the member's streak for the quest up to date after the completion
 	// id (completion_id, already rejected) left it. The member's completions
 	// that still count are theirs, pending or approved, marked done since
-	// streaks existed (streak_run_count set), in (done_at, id) order.
+	// streaks existed (streak_run_count or, while it is NULL, streak_count set: a
+	// row an old binary wrote during a rolling deploy), in (done_at, id) order.
 	//
 	// A completion keeps two counts. streak_count is the award snapshot: what
 	// mark-done stored and what its approval pays from; only a pending
