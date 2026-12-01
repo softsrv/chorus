@@ -410,7 +410,7 @@ func (s *QuestService) Accept(ctx context.Context, userID, householdID, questID 
 	if err != nil {
 		return QuestView{}, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 	if _, err := notFoundIfNoRows(qtx.LockFamilyMember(ctx, db.LockFamilyMemberParams{HouseholdID: householdID, ID: act.MemberID})); err != nil {
 		return QuestView{}, err
@@ -470,7 +470,7 @@ func (s *QuestService) Abandon(ctx context.Context, userID, householdID, questID
 	if err != nil {
 		return QuestView{}, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 	if err := lockQuestMembers(ctx, qtx, householdID, questID, act.MemberID); err != nil {
 		return QuestView{}, err
@@ -508,7 +508,7 @@ func (s *QuestService) Share(ctx context.Context, userID, householdID, questID u
 	if err != nil {
 		return QuestView{}, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 	// Both member rows are locked before the quest row, in id order, the
 	// order FamilyService.Remove and the other quest actions use (member
@@ -734,7 +734,7 @@ func (s *QuestService) MarkDone(ctx context.Context, userID, householdID, questI
 	if err != nil {
 		return QuestView{}, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 
 	if err := lockQuestMembers(ctx, qtx, householdID, questID, act.MemberID); err != nil {

@@ -44,10 +44,14 @@ func (m *mockCalendarSvc) Disconnect(ctx context.Context, userID uuid.UUID) erro
 	return m.disconnectErr
 }
 
-func authedRequest(method, target string, body any, uid uuid.UUID) *http.Request {
+func authedRequest(t *testing.T, method, target string, body any, uid uuid.UUID) *http.Request {
+	t.Helper()
 	var rdr *bytes.Reader
 	if body != nil {
-		b, _ := json.Marshal(body)
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal test request: %v", err)
+		}
 		rdr = bytes.NewReader(b)
 	} else {
 		rdr = bytes.NewReader(nil)
@@ -57,7 +61,10 @@ func authedRequest(method, target string, body any, uid uuid.UUID) *http.Request
 		req.Header.Set("Content-Type", "application/json")
 	}
 	sessionID := uuid.New()
-	tp, _ := auth.IssueAccessToken(uid, sessionID, authTestSecret, time.Hour)
+	tp, err := auth.IssueAccessToken(uid, sessionID, authTestSecret, time.Hour)
+	if err != nil {
+		t.Fatalf("issue test token: %v", err)
+	}
 	req.Header.Set("Authorization", "Bearer "+tp.AccessToken)
 
 	fetcher := &stubFetcher{
@@ -117,7 +124,7 @@ func TestGoogleCalendarHandler_Status(t *testing.T) {
 	t.Run("unconfigured", func(t *testing.T) {
 		h := &GoogleCalendarHandler{svc: nil}
 		rec := httptest.NewRecorder()
-		h.Status(rec, authedRequest("GET", "/api/v1/me/google-calendar", nil, uid))
+		h.Status(rec, authedRequest(t, "GET", "/api/v1/me/google-calendar", nil, uid))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}
@@ -136,7 +143,7 @@ func TestGoogleCalendarHandler_Status(t *testing.T) {
 		}
 		h := &GoogleCalendarHandler{svc: svc}
 		rec := httptest.NewRecorder()
-		h.Status(rec, authedRequest("GET", "/api/v1/me/google-calendar", nil, uid))
+		h.Status(rec, authedRequest(t, "GET", "/api/v1/me/google-calendar", nil, uid))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}
@@ -155,7 +162,7 @@ func TestGoogleCalendarHandler_Connect(t *testing.T) {
 	t.Run("unconfigured", func(t *testing.T) {
 		h := &GoogleCalendarHandler{svc: nil}
 		rec := httptest.NewRecorder()
-		h.Connect(rec, authedRequest("POST", "/api/v1/me/google-calendar/connect", map[string]string{"code": "auth-code"}, uid))
+		h.Connect(rec, authedRequest(t, "POST", "/api/v1/me/google-calendar/connect", map[string]string{"code": "auth-code"}, uid))
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404", rec.Code)
 		}
@@ -165,7 +172,7 @@ func TestGoogleCalendarHandler_Connect(t *testing.T) {
 		svc := &mockCalendarSvc{}
 		h := &GoogleCalendarHandler{svc: svc}
 		rec := httptest.NewRecorder()
-		h.Connect(rec, authedRequest("POST", "/api/v1/me/google-calendar/connect", map[string]string{"code": "   "}, uid))
+		h.Connect(rec, authedRequest(t, "POST", "/api/v1/me/google-calendar/connect", map[string]string{"code": "   "}, uid))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("status = %d, want 400", rec.Code)
 		}
@@ -177,7 +184,7 @@ func TestGoogleCalendarHandler_Connect(t *testing.T) {
 		}
 		h := &GoogleCalendarHandler{svc: svc}
 		rec := httptest.NewRecorder()
-		h.Connect(rec, authedRequest("POST", "/api/v1/me/google-calendar/connect", map[string]string{"code": "auth-code", "platform": "web"}, uid))
+		h.Connect(rec, authedRequest(t, "POST", "/api/v1/me/google-calendar/connect", map[string]string{"code": "auth-code", "platform": "web"}, uid))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}
@@ -199,7 +206,7 @@ func TestGoogleCalendarHandler_Disconnect(t *testing.T) {
 	t.Run("unconfigured", func(t *testing.T) {
 		h := &GoogleCalendarHandler{svc: nil}
 		rec := httptest.NewRecorder()
-		h.Disconnect(rec, authedRequest("DELETE", "/api/v1/me/google-calendar", nil, uid))
+		h.Disconnect(rec, authedRequest(t, "DELETE", "/api/v1/me/google-calendar", nil, uid))
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("status = %d, want 404", rec.Code)
 		}
@@ -209,7 +216,7 @@ func TestGoogleCalendarHandler_Disconnect(t *testing.T) {
 		svc := &mockCalendarSvc{}
 		h := &GoogleCalendarHandler{svc: svc}
 		rec := httptest.NewRecorder()
-		h.Disconnect(rec, authedRequest("DELETE", "/api/v1/me/google-calendar", nil, uid))
+		h.Disconnect(rec, authedRequest(t, "DELETE", "/api/v1/me/google-calendar", nil, uid))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200", rec.Code)
 		}

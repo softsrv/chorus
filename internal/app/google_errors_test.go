@@ -87,7 +87,9 @@ func TestAPIDoRateLimitReason(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(tc.body))
+				if _, err := w.Write([]byte(tc.body)); err != nil {
+					t.Errorf("write fake Google response: %v", err)
+				}
 			}))
 			defer srv.Close()
 			g := NewGoogleCalendar(nil, nil, GoogleCalendarConfig{APIBaseURL: srv.URL})

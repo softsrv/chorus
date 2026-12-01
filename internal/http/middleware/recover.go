@@ -18,7 +18,7 @@ func Recover(next http.Handler) http.Handler {
 			if rec == nil {
 				return
 			}
-			if rec == http.ErrAbortHandler { //nolint:errorlint // sentinel compared by identity per net/http docs
+			if rec == http.ErrAbortHandler { // net/http recognizes this sentinel by identity.
 				panic(rec)
 			}
 			slog.ErrorContext(r.Context(), "panic in handler",

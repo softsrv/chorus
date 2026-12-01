@@ -15,9 +15,7 @@ type DBPinger interface {
 
 // HandleLiveness always returns 200 OK. Used for container liveness probes.
 func HandleLiveness(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+	writeHealth(r.Context(), w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // HandleReadiness pings the database. Returns 503 if unreachable.
@@ -26,14 +24,20 @@ func HandleReadiness(pool DBPinger) http.HandlerFunc {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
 
-		w.Header().Set("Content-Type", "application/json")
 		if err := pool.Ping(ctx); err != nil {
 			slog.ErrorContext(r.Context(), "readiness: database ping failed", "error", err)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_ = json.NewEncoder(w).Encode(map[string]string{"status": "unavailable", "error": "database unreachable"})
+			writeHealth(r.Context(), w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "database unreachable"})
 			return
 		}
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+		writeHealth(r.Context(), w, http.StatusOK, map[string]string{"status": "ok"})
+	}
+}
+
+func writeHealth(ctx context.Context, w http.ResponseWriter, status int, body map[string]string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		// The status is already committed; do not attempt a second response.
+		slog.ErrorContext(ctx, "write health response failed", "status", status, "error", err)
 	}
 }

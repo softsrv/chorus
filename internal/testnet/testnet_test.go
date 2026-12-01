@@ -68,7 +68,9 @@ func TestRefuseExternal(t *testing.T) {
 	// 2. Loopback server requests must succeed.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
+		if _, err := w.Write([]byte("ok")); err != nil {
+			t.Errorf("write test response: %v", err)
+		}
 	}))
 	defer srv.Close()
 

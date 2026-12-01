@@ -72,50 +72,53 @@ func TestAuthMiddleware(t *testing.T) {
 
 	cases := []struct {
 		name     string
-		header   func() string
+		header   func(*testing.T) string
 		cookie   bool
 		wantCode int
 		wantErr  string
 	}{
 		{
 			name:     "valid bearer passes through",
-			header:   func() string { return "Bearer " + makeTestToken(t, userID, sessionID, 15*time.Minute) },
+			header:   func(t *testing.T) string { return "Bearer " + makeTestToken(t, userID, sessionID, 15*time.Minute) },
 			wantCode: http.StatusOK,
 		},
 		{
 			name:     "scheme is case-insensitive",
-			header:   func() string { return "bearer " + makeTestToken(t, userID, sessionID, 15*time.Minute) },
+			header:   func(t *testing.T) string { return "bearer " + makeTestToken(t, userID, sessionID, 15*time.Minute) },
 			wantCode: http.StatusOK,
 		},
 		{
 			name:     "missing token",
-			header:   func() string { return "" },
+			header:   func(t *testing.T) string { return "" },
 			wantCode: http.StatusUnauthorized,
 			wantErr:  "unauthenticated",
 		},
 		{
 			name:     "cookies are ignored",
-			header:   func() string { return "" },
+			header:   func(t *testing.T) string { return "" },
 			cookie:   true,
 			wantCode: http.StatusUnauthorized,
 			wantErr:  "unauthenticated",
 		},
 		{
 			name:     "expired token",
-			header:   func() string { return "Bearer " + makeTestToken(t, userID, sessionID, -time.Second) },
+			header:   func(t *testing.T) string { return "Bearer " + makeTestToken(t, userID, sessionID, -time.Second) },
 			wantCode: http.StatusUnauthorized,
 			wantErr:  "token_expired",
 		},
 		{
 			name:     "revoked session",
-			header:   func() string { return "Bearer " + makeTestToken(t, userID, uuid.New(), 15*time.Minute) },
+			header:   func(t *testing.T) string { return "Bearer " + makeTestToken(t, userID, uuid.New(), 15*time.Minute) },
 			wantCode: http.StatusUnauthorized,
 			wantErr:  "unauthenticated",
 		},
 		{
 			name: "wrong signing secret",
-			header: func() string {
-				tp, _ := auth.IssueAccessToken(userID, sessionID, "some-other-secret-that-is-32-bytes-long", time.Minute)
+			header: func(t *testing.T) string {
+				tp, err := auth.IssueAccessToken(userID, sessionID, "some-other-secret-that-is-32-bytes-long", time.Minute)
+				if err != nil {
+					t.Fatalf("issue test token: %v", err)
+				}
 				return "Bearer " + tp.AccessToken
 			},
 			wantCode: http.StatusUnauthorized,
@@ -127,7 +130,7 @@ func TestAuthMiddleware(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			if h := tc.header(); h != "" {
+			if h := tc.header(t); h != "" {
 				req.Header.Set("Authorization", h)
 			}
 			if tc.cookie {

@@ -24,7 +24,7 @@ func TestNewGoogleCalendarHandler_NilServiceIsUnconfigured(t *testing.T) {
 	uid := uuid.New()
 
 	rec := httptest.NewRecorder()
-	h.Status(rec, authedRequest("GET", "/api/v1/me/google-calendar", nil, uid))
+	h.Status(rec, authedRequest(t, "GET", "/api/v1/me/google-calendar", nil, uid))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status: %d, want 200", rec.Code)
 	}
@@ -37,13 +37,13 @@ func TestNewGoogleCalendarHandler_NilServiceIsUnconfigured(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	h.Connect(rec, authedRequest("POST", "/api/v1/me/google-calendar/connect", map[string]string{"code": "fake-code"}, uid))
+	h.Connect(rec, authedRequest(t, "POST", "/api/v1/me/google-calendar/connect", map[string]string{"code": "fake-code"}, uid))
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("connect: %d, want 404", rec.Code)
 	}
 
 	rec = httptest.NewRecorder()
-	h.Disconnect(rec, authedRequest("DELETE", "/api/v1/me/google-calendar", nil, uid))
+	h.Disconnect(rec, authedRequest(t, "DELETE", "/api/v1/me/google-calendar", nil, uid))
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("disconnect: %d, want 404", rec.Code)
 	}

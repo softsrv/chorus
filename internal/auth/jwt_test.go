@@ -42,8 +42,11 @@ func TestIssueAndValidateAccessToken(t *testing.T) {
 
 	t.Run("wrong secret returns error", func(t *testing.T) {
 		t.Parallel()
-		tp, _ := auth.IssueAccessToken(userID, sessionID, testSecret, expiry)
-		_, err := auth.ValidateAccessToken(tp.AccessToken, "wrong-secret-that-is-definitely-long-enough")
+		tp, err := auth.IssueAccessToken(userID, sessionID, testSecret, expiry)
+		if err != nil {
+			t.Fatalf("issue test token: %v", err)
+		}
+		_, err = auth.ValidateAccessToken(tp.AccessToken, "wrong-secret-that-is-definitely-long-enough")
 		if err == nil {
 			t.Fatal("expected error with wrong secret")
 		}
@@ -51,8 +54,11 @@ func TestIssueAndValidateAccessToken(t *testing.T) {
 
 	t.Run("expired token returns ErrTokenExpired", func(t *testing.T) {
 		t.Parallel()
-		tp, _ := auth.IssueAccessToken(userID, sessionID, testSecret, -time.Second)
-		_, err := auth.ValidateAccessToken(tp.AccessToken, testSecret)
+		tp, err := auth.IssueAccessToken(userID, sessionID, testSecret, -time.Second)
+		if err != nil {
+			t.Fatalf("issue test token: %v", err)
+		}
+		_, err = auth.ValidateAccessToken(tp.AccessToken, testSecret)
 		if err != auth.ErrTokenExpired {
 			t.Errorf("expected ErrTokenExpired, got %v", err)
 		}

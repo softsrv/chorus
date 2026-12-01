@@ -85,7 +85,7 @@ func (s *QuestScheduleService) Schedule(ctx context.Context, userID, householdID
 	if err != nil {
 		return QuestSchedule{}, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 
 	// The household row first, as the rollover locks it, so a schedule for
