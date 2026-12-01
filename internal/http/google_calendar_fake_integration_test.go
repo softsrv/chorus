@@ -393,7 +393,11 @@ func (s *calendarServer) seedConnection(userID uuid.UUID, access, refresh, level
 		s.t.Fatalf("seed connection: %v", err)
 	}
 	if broken {
-		if _, err := q.MarkGoogleCalendarConnectionBroken(ctx, userID); err != nil {
+		if _, err := q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
+			UserID:       userID,
+			FailureCause: pgtype.Text{String: "invalid_grant", Valid: true},
+			FailureActor: pgtype.Text{String: "connecting_member", Valid: true},
+		}); err != nil {
 			s.t.Fatalf("mark broken: %v", err)
 		}
 	}

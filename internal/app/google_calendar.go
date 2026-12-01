@@ -58,6 +58,26 @@ const (
 	CalendarReadOnly  = "read_only"
 )
 
+// FailureCause is why a Google Calendar connection was refused or failed to
+// refresh: a fixed code set, never Google's text. The values mirror the CHECK
+// on google_calendar_connections.failure_cause (migration 000028).
+type FailureCause string
+
+// FailureActor is who has to act on a recorded failure. The values mirror the
+// CHECK on google_calendar_connections.failure_actor.
+type FailureActor string
+
+const (
+	CauseRefreshTokenUnreadable FailureCause = "refresh_token_unreadable"
+	CauseInvalidGrant           FailureCause = "invalid_grant"
+	CauseTokenRefused           FailureCause = "token_refused"
+	CauseCalendarNotFound       FailureCause = "calendar_not_found"
+	CauseCalendarAccessDenied   FailureCause = "calendar_access_denied"
+
+	ActorConnectingMember     FailureActor = "connecting_member"
+	ActorFamilyCalendarSetter FailureActor = "family_calendar_setter"
+)
+
 // googleCalendarScopes are the calendar scopes the SDK client asks for, which
 // grantedAccess recognises.
 var googleCalendarScopes = []string{ScopeCalendarListReadonly, ScopeCalendarEvents}
@@ -388,7 +408,7 @@ func (g *GoogleCalendar) refresh(ctx context.Context, conn db.GoogleCalendarConn
 	if err != nil {
 		// Unreadable under the current key: only a reconnect can fix it.
 		slog.WarnContext(ctx, "google calendar: stored refresh token unreadable", "error", err)
-		broken, err := g.markBroken(ctx, conn.UserID)
+		broken, err := g.markBroken(ctx, conn.UserID, CauseRefreshTokenUnreadable, ActorConnectingMember)
 		return "", broken, err
 	}
 	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, g.client)
@@ -398,7 +418,7 @@ func (g *GoogleCalendar) refresh(ctx context.Context, conn db.GoogleCalendarConn
 		if errors.As(err, &re) && re.ErrorCode == "invalid_grant" &&
 			(re.Response == nil || re.Response.StatusCode < http.StatusInternalServerError) {
 			slog.InfoContext(ctx, "google calendar: refresh rejected, marking broken")
-			broken, err := g.markBroken(ctx, conn.UserID)
+			broken, err := g.markBroken(ctx, conn.UserID, CauseInvalidGrant, ActorConnectingMember)
 			return "", broken, err
 		}
 		slog.WarnContext(ctx, "google calendar: refresh failed, will retry later", "error", err)
@@ -418,8 +438,16 @@ func (g *GoogleCalendar) refresh(ctx context.Context, conn db.GoogleCalendarConn
 	return tok.AccessToken, false, nil
 }
 
-func (g *GoogleCalendar) markBroken(ctx context.Context, userID uuid.UUID) (bool, error) {
-	if _, err := g.q.MarkGoogleCalendarConnectionBroken(ctx, userID); err != nil {
+// markBroken stores the connection as broken with why and who has to act. It
+// only writes while the row is not yet broken, so the first recorded cause
+// stays until a reconnect; a zero-row update (already broken, or the row is
+// gone) still reports broken.
+func (g *GoogleCalendar) markBroken(ctx context.Context, userID uuid.UUID, cause FailureCause, actor FailureActor) (bool, error) {
+	if _, err := g.q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
+		UserID:       userID,
+		FailureCause: pgtype.Text{String: string(cause), Valid: true},
+		FailureActor: pgtype.Text{String: string(actor), Valid: true},
+	}); err != nil {
 		return false, fmt.Errorf("mark broken: %w", err)
 	}
 	return true, nil

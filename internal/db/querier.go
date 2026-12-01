@@ -95,6 +95,9 @@ type Querier interface {
 	// today (quest_claim_expires_at), after which the expiry sweep returns the
 	// quest to the pool.
 	ClaimQuest(ctx context.Context, arg ClaimQuestParams) (HouseholdQuest, error)
+	// Clears a stale record on a connection that is not broken. A broken
+	// connection keeps its record until a reconnect.
+	ClearGoogleCalendarRefusal(ctx context.Context, userID uuid.UUID) (int64, error)
 	CountHouseholdQuestsByIDs(ctx context.Context, arg CountHouseholdQuestsByIDsParams) (int64, error)
 	CountRecentPasswordResetsByEmail(ctx context.Context, email string) (int64, error)
 	CountRecentVerificationCodesByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -389,7 +392,10 @@ type Querier interface {
 	// row. A request decided or cancelled meanwhile returns no row.
 	LockPendingRedemption(ctx context.Context, arg LockPendingRedemptionParams) (RewardRedemption, error)
 	LockUserProvisioning(ctx context.Context, id uuid.UUID) (pgtype.Timestamptz, error)
-	MarkGoogleCalendarConnectionBroken(ctx context.Context, userID uuid.UUID) (int64, error)
+	// Stores broken with why and who has to act. Guarded on broken = false so the
+	// first recorded cause stays until a reconnect; zero rows means it was
+	// already broken.
+	MarkGoogleCalendarConnectionBroken(ctx context.Context, arg MarkGoogleCalendarConnectionBrokenParams) (int64, error)
 	// Records that the household's schedules up to rollover_date are done. It
 	// never moves the date back.
 	MarkHouseholdRolledOver(ctx context.Context, arg MarkHouseholdRolledOverParams) error
@@ -496,6 +502,9 @@ type Querier interface {
 	// quest_completions: never the quest or its cooldown. The caller holds the
 	// member row's lock.
 	RecomputeMemberQuestStreak(ctx context.Context, arg RecomputeMemberQuestStreakParams) error
+	// Records a refusal that leaves the connection usable (broken stays false).
+	// Only a connection with no record takes one, so the first cause wins.
+	RecordGoogleCalendarRefusal(ctx context.Context, arg RecordGoogleCalendarRefusalParams) (int64, error)
 	// Rejects one pending completion: no points. If it started the quest's
 	// running cooldown (the quest's completed_at is its done_at) and that
 	// cooldown has not ended, the cooldown is cancelled so the chore is available
@@ -564,7 +573,7 @@ type Querier interface {
 	UpdateRefreshTokenLastUsed(ctx context.Context, arg UpdateRefreshTokenLastUsedParams) error
 	UpsertAdminPin(ctx context.Context, arg UpsertAdminPinParams) error
 	// One connection per user: a reconnect replaces the tokens and access level
-	// and clears the broken flag.
+	// and clears the broken flag and any recorded failure.
 	UpsertGoogleCalendarConnection(ctx context.Context, arg UpsertGoogleCalendarConnectionParams) (GoogleCalendarConnection, error)
 	// Sets the household's family calendar. An existing one is only replaced when
 	// it was set by the same member: for anyone else the guarded DO UPDATE

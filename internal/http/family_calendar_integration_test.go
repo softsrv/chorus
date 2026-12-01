@@ -895,6 +895,8 @@ func TestFamilyCalendar_BrokenConnection(t *testing.T) {
 	}
 	if c := s.connection(a.User.ID); !c.Broken {
 		t.Error("A's connection not marked broken")
+	} else if c.FailureCause.String != "invalid_grant" || c.FailureActor.String != "connecting_member" {
+		t.Errorf("A's failure = %+v/%+v, want invalid_grant / connecting_member", c.FailureCause, c.FailureActor)
 	}
 
 	// Already broken: no refresh, no events, still broken.

@@ -1,6 +1,6 @@
 -- name: UpsertGoogleCalendarConnection :one
 -- One connection per user: a reconnect replaces the tokens and access level
--- and clears the broken flag.
+-- and clears the broken flag and any recorded failure.
 INSERT INTO google_calendar_connections
     (id, user_id, access_token_enc, refresh_token_enc, token_expiry, access_level, broken, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, false, NOW(), NOW())
@@ -10,6 +10,8 @@ ON CONFLICT (user_id) DO UPDATE SET
     token_expiry      = EXCLUDED.token_expiry,
     access_level      = EXCLUDED.access_level,
     broken            = false,
+    failure_cause     = NULL,
+    failure_actor     = NULL,
     updated_at        = NOW()
 RETURNING *;
 
@@ -22,9 +24,26 @@ SET access_token_enc = $2, token_expiry = $3, updated_at = NOW()
 WHERE user_id = $1;
 
 -- name: MarkGoogleCalendarConnectionBroken :execrows
+-- Stores broken with why and who has to act. Guarded on broken = false so the
+-- first recorded cause stays until a reconnect; zero rows means it was
+-- already broken.
 UPDATE google_calendar_connections
-SET broken = true, updated_at = NOW()
-WHERE user_id = $1;
+SET broken = true, failure_cause = $2, failure_actor = $3, updated_at = NOW()
+WHERE user_id = $1 AND broken = false;
+
+-- name: RecordGoogleCalendarRefusal :execrows
+-- Records a refusal that leaves the connection usable (broken stays false).
+-- Only a connection with no record takes one, so the first cause wins.
+UPDATE google_calendar_connections
+SET failure_cause = $2, failure_actor = $3, updated_at = NOW()
+WHERE user_id = $1 AND broken = false AND failure_cause IS NULL;
+
+-- name: ClearGoogleCalendarRefusal :execrows
+-- Clears a stale record on a connection that is not broken. A broken
+-- connection keeps its record until a reconnect.
+UPDATE google_calendar_connections
+SET failure_cause = NULL, failure_actor = NULL, updated_at = NOW()
+WHERE user_id = $1 AND broken = false AND failure_cause IS NOT NULL;
 
 -- name: DeleteGoogleCalendarConnectionByUser :one
 -- Returns the deleted row so its token can be revoked at Google afterwards.

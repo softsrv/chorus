@@ -361,6 +361,25 @@ func TestGoogleCalendar_NoRefreshToken(t *testing.T) {
 	// A reconnect with a different Google account that returns no refresh
 	// token must not pair account B's access token with account A's stored
 	// refresh token: it is refused and the stored connection is untouched.
+	// A reconnect replaces the tokens and clears broken together with the
+	// recorded cause and actor: a healthy connection carries no failure.
+	t.Run("reconnect clears the failure record", func(t *testing.T) {
+		u := s.signUp("calreconnectclears")
+		s.seedConnection(u.User.ID, "old-access", "old-refresh", "read_write", time.Now().Add(time.Hour), true)
+		if c := s.connection(u.User.ID); !c.Broken || c.FailureCause.String != "invalid_grant" || c.FailureActor.String != "connecting_member" {
+			t.Fatalf("seeded row = broken %v %+v/%+v, want broken with a record", c.Broken, c.FailureCause, c.FailureActor)
+		}
+		fake.set(func(f *fakeCalendarGoogle) { f.refreshToken = "new-refresh-after-reconnect" })
+		t.Cleanup(func() { fake.set(func(f *fakeCalendarGoogle) { f.refreshToken = "" }) })
+		status, st := s.connectCode(u.AccessToken, "code-reconnect-clears")
+		if status != http.StatusOK || st.Status != "connected" {
+			t.Fatalf("reconnect = %d %+v, want 200 connected", status, st)
+		}
+		c := s.connection(u.User.ID)
+		if c.Broken || c.FailureCause.Valid || c.FailureActor.Valid {
+			t.Errorf("after reconnect broken=%v %+v/%+v, want healthy with null cause and actor", c.Broken, c.FailureCause, c.FailureActor)
+		}
+	})
 	t.Run("different Google account refused", func(t *testing.T) {
 		u := s.signUp("calswitchacct")
 		s.seedConnection(u.User.ID, "old-access-A", "stored-refresh-A", "read_write", time.Now().Add(time.Hour), false)
@@ -422,8 +441,12 @@ func TestGoogleCalendar_RefreshOnStatus(t *testing.T) {
 		if fake.refreshHits.Load() != hits+1 {
 			t.Error("status did not try a refresh")
 		}
-		if c := s.connection(u.User.ID); !c.Broken {
+		c := s.connection(u.User.ID)
+		if !c.Broken {
 			t.Error("row not flagged broken")
+		}
+		if c.FailureCause.String != "invalid_grant" || c.FailureActor.String != "connecting_member" {
+			t.Errorf("failure = %+v/%+v, want invalid_grant / connecting_member", c.FailureCause, c.FailureActor)
 		}
 	})
 	t.Run("successful refresh", func(t *testing.T) {
@@ -452,6 +475,9 @@ func TestGoogleCalendar_RefreshOnStatus(t *testing.T) {
 		if c.Broken || s.decrypt(c.AccessTokenEnc) != "old-access" {
 			t.Error("transient failure changed the row")
 		}
+		if c.FailureCause.Valid || c.FailureActor.Valid {
+			t.Errorf("transient failure recorded %+v/%+v, want null", c.FailureCause, c.FailureActor)
+		}
 	})
 	t.Run("network failure", func(t *testing.T) {
 		u := s.signUp("calnetwork")
@@ -460,8 +486,8 @@ func TestGoogleCalendar_RefreshOnStatus(t *testing.T) {
 		if st := down.status(u.AccessToken); st.Status != "connected" {
 			t.Errorf("status = %+v, want connected", st)
 		}
-		if c := s.connection(u.User.ID); c.Broken {
-			t.Error("network failure marked the row broken")
+		if c := s.connection(u.User.ID); c.Broken || c.FailureCause.Valid || c.FailureActor.Valid {
+			t.Errorf("network failure recorded broken=%v %+v/%+v, want nothing", c.Broken, c.FailureCause, c.FailureActor)
 		}
 	})
 	t.Run("unexpired token is not refreshed", func(t *testing.T) {
@@ -747,6 +773,14 @@ func TestGoogleCalendar_IsolationAndNoLeak(t *testing.T) {
 	}
 }
 
+// deref reads a nullable text column as "" when NULL.
+func deref(p *string) string {
+	if p == nil {
+		return ""
+	}
+	return *p
+}
+
 // CLM-13: stored access and refresh tokens are encrypted at rest with AES-GCM;
 // no token plaintext appears in any database column, while refresh still works
 // using the decrypted token.
@@ -774,14 +808,18 @@ func TestGoogleCalendar_EncryptedAtRest(t *testing.T) {
 		idText, userIDText, accessEncText, refreshEncText string
 		expiryText, accessLevelText, brokenText           string
 		createdAtText, updatedAtText                      string
+		// The failure record is NULL on a healthy connection; scan NULL-safe.
+		failureCauseText, failureActorText *string
 	)
 	if err := s.pool.QueryRow(context.Background(),
 		`SELECT id::text, user_id::text, access_token_enc::text, refresh_token_enc::text,
-		        token_expiry::text, access_level::text, broken::text, created_at::text, updated_at::text
+		        token_expiry::text, access_level::text, broken::text, created_at::text, updated_at::text,
+		        failure_cause::text, failure_actor::text
 		 FROM google_calendar_connections WHERE user_id = $1`,
 		user.User.ID).Scan(
 		&idText, &userIDText, &accessEncText, &refreshEncText,
 		&expiryText, &accessLevelText, &brokenText, &createdAtText, &updatedAtText,
+		&failureCauseText, &failureActorText,
 	); err != nil {
 		t.Fatalf("read raw row: %v", err)
 	}
@@ -799,6 +837,8 @@ func TestGoogleCalendar_EncryptedAtRest(t *testing.T) {
 		{"broken", brokenText},
 		{"created_at", createdAtText},
 		{"updated_at", updatedAtText},
+		{"failure_cause", deref(failureCauseText)},
+		{"failure_actor", deref(failureActorText)},
 	}
 
 	for _, col := range columns {

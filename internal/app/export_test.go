@@ -1,6 +1,19 @@
 package app
 
+import (
+	"context"
+
+	"github.com/google/uuid"
+)
+
 // DefaultHouseholdName exposes defaultHouseholdName to package app_test. The
 // users CHECK caps display names at 50 runes, so its 100-rune cut cannot be
 // reached through a real sign-in and is proven on the helper directly.
 var DefaultHouseholdName = defaultHouseholdName
+
+// MarkBroken exposes GoogleCalendar.markBroken to package app_test, which
+// cannot reach it otherwise, so the first-cause-wins guard is proven through
+// the real method.
+func (g *GoogleCalendar) MarkBroken(ctx context.Context, userID uuid.UUID, cause FailureCause, actor FailureActor) (bool, error) {
+	return g.markBroken(ctx, userID, cause, actor)
+}
