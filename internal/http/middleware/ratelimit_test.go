@@ -1,7 +1,10 @@
 package middleware_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -200,4 +203,50 @@ func TestRateLimiter(t *testing.T) {
 			}))
 		}, http.StatusForbidden)
 	})
+}
+
+func TestRateLimiterInvalidSlot(t *testing.T) {
+	const key = "private-limiter-key"
+	const value = "private-slot-value"
+	for _, tc := range []struct {
+		name string
+		wrap func(*middleware.RateLimiter, http.Handler) http.Handler
+	}{
+		{"Middleware", (*middleware.RateLimiter).Middleware},
+		{"FailuresOnly", (*middleware.RateLimiter).FailuresOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			rl := middleware.NewRateLimiter(t.Context(), 1, time.Minute, func(*http.Request) string { return key })
+			req := httptest.NewRequest(http.MethodPost, "/", nil)
+			middleware.SetRateLimitTestSlot(rl, req, value)
+			rr := httptest.NewRecorder()
+			next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				t.Fatal("wrapped handler reached with an invalid limiter slot")
+			})
+			tc.wrap(rl, next).ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusInternalServerError || rr.Header().Get("Retry-After") != "" {
+				t.Errorf("status = %d, Retry-After = %q; want 500 with no Retry-After", rr.Code, rr.Header().Get("Retry-After"))
+			}
+			var body struct {
+				Error struct{ Code, Message string }
+			}
+			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode error response: %v", err)
+			}
+			if body.Error.Code != "internal_error" || body.Error.Message != "Something went wrong." {
+				t.Errorf("expected a generic internal error, got %s", rr.Body.String())
+			}
+			got := logs.Bytes()
+			if !bytes.Contains(got, []byte("rate limiter: invalid store entry")) ||
+				bytes.Contains(got, []byte(key)) || bytes.Contains(got, []byte(value)) {
+				t.Errorf("expected a diagnostic without the key or slot value, got %q", got)
+			}
+		})
+	}
 }

@@ -191,7 +191,7 @@ func (s *AuthService) Login(ctx context.Context, rawEmail, password string, meta
 			// Spend comparable time to the real-password path so response
 			// latency doesn't reveal whether the email is registered.
 			if s.dummyHash != nil {
-				_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(password))
+				_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(password)) //nolint:errcheck // This comparison equalizes timing; login is refused regardless of its result.
 			}
 			return TokenResult{}, ErrInvalidCredentials
 		}
@@ -204,7 +204,7 @@ func (s *AuthService) Login(ctx context.Context, rawEmail, password string, meta
 	// such an account must neither count nor lock it.
 	if !hasPassword(user) {
 		if s.dummyHash != nil {
-			_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(password))
+			_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(password)) //nolint:errcheck // This comparison equalizes timing; login is refused regardless of its result.
 		}
 		return TokenResult{}, ErrInvalidCredentials
 	}
@@ -377,7 +377,7 @@ func (s *AuthService) CompletePasswordReset(ctx context.Context, rawToken, newPa
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
 	// Claim the token first; the conditional update means a concurrent
@@ -471,7 +471,7 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID, currentSession
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
 	if err := qtx.UpdatePasswordHash(ctx, db.UpdatePasswordHashParams{
@@ -528,7 +528,7 @@ func (s *AuthService) DeleteAccount(ctx context.Context, userID, currentSessionI
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
 	if err := qtx.DeleteSoleMemberHouseholds(ctx, userID); err != nil {

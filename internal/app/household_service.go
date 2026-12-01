@@ -73,7 +73,7 @@ func (s *HouseholdService) Create(ctx context.Context, userID uuid.UUID, in Hous
 	if err != nil {
 		return Household{}, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
 	h, err := createHouseholdTx(ctx, qtx, userID, in.Name, in.Timezone)
@@ -106,7 +106,7 @@ func provisionFirstHousehold(ctx context.Context, pool pgxBeginner, q *db.Querie
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := q.WithTx(tx)
 	if _, err := qtx.LockUserProvisioning(ctx, user.ID); err != nil {
@@ -172,7 +172,7 @@ func (s *HouseholdService) Delete(ctx context.Context, userID, householdID uuid.
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
 	if _, err := qtx.LockUserProvisioning(ctx, userID); err != nil {

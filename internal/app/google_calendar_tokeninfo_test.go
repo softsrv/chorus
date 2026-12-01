@@ -47,7 +47,11 @@ func tokenInfoFailingCalendar(t *testing.T, fail func(*http.Request) (*http.Resp
 			if r.Method != http.MethodPost || r.URL.RawQuery != "" {
 				t.Errorf("tokeninfo request %s %s: want POST with no query", r.Method, r.URL)
 			}
-			body, _ := io.ReadAll(r.Body)
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read revocation request: %v", err)
+				return nil, err
+			}
 			if !strings.Contains(string(body), "access_token=") {
 				t.Errorf("tokeninfo body %q carries no access_token", body)
 			}

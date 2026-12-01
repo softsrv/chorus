@@ -89,7 +89,7 @@ func (s *QuestService) expireQuestClaim(ctx context.Context, quest db.ListExpire
 	if err != nil {
 		return false, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 
 	if err := lockQuestMembers(ctx, qtx, quest.HouseholdID, quest.ID, *quest.ClaimedBy); err != nil {

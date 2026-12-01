@@ -71,7 +71,8 @@ func (rl *RateLimiter) FailuresOnly(next http.Handler) http.Handler {
 }
 
 // take charges one request against the caller's budget. It reports false,
-// having already answered 429, when the budget is spent; otherwise it
+// having already refused the request, when the budget is spent or the
+// slot is invalid; otherwise it
 // returns the entry it charged so the caller can refund it.
 func (rl *RateLimiter) take(w http.ResponseWriter, r *http.Request) (*entry, bool) {
 	key := rl.keyFunc(r)
@@ -89,7 +90,12 @@ func (rl *RateLimiter) take(w http.ResponseWriter, r *http.Request) (*entry, boo
 			}
 		}
 
-		e := val.(*entry)
+		e, ok := val.(*entry)
+		if !ok || e == nil {
+			slog.ErrorContext(r.Context(), "rate limiter: invalid store entry", "request_id", GetRequestID(r.Context()))
+			respond.Error(w, http.StatusInternalServerError, "internal_error", "Something went wrong.")
+			return nil, false
+		}
 		if now.After(e.expiresAt) {
 			newEntry := &entry{expiresAt: now.Add(rl.window)}
 			if !rl.store.CompareAndSwap(key, e, newEntry) {
@@ -126,7 +132,7 @@ func (rl *RateLimiter) sweep(ctx context.Context) {
 		case <-ticker.C:
 			now := time.Now()
 			rl.store.Range(func(k, v any) bool {
-				if e, ok := v.(*entry); ok && now.After(e.expiresAt) {
+				if e, ok := v.(*entry); ok && e != nil && now.After(e.expiresAt) {
 					rl.store.Delete(k)
 				}
 				return true

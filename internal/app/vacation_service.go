@@ -92,7 +92,7 @@ func (s *VacationService) Create(ctx context.Context, userID, householdID uuid.U
 	if err != nil {
 		return Vacation{}, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 
 	row, err := qtx.CreateVacation(ctx, db.CreateVacationParams{

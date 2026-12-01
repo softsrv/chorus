@@ -18,8 +18,9 @@ make test-system      # Migrates chorus_test, builds the stylesheet (make tailwi
 make test-system-image # Runs system tests against the built Docker image (Linux-only: host networking)
 make boundaries       # Boundary check (internal/archtest)
 make secret-scan      # Pinned gitleaks full-history scan (--redact) against .gitleaks.toml
-make check            # boundaries + fmt-check + lint + sqlc-check + mod-verify + vet + unit + JS (web JS unit) + integration + system tests (test-system) + govulncheck + secret-scan (what CI's `ci` job runs)
+make check            # boundaries + fmt-check + lint + lint-fixtures + sqlc-check + mod-verify + vet + unit + JS (web JS unit) + integration + system tests (test-system) + govulncheck + secret-scan (what CI's `ci` job runs)
 make lint             # Pinned golangci-lint with .golangci.yml (default Go build context, including tests)
+make lint-fixtures    # Prove the Go lint gate accepts a valid exception and rejects dropped results
 make vet / fmt
 make fmt-check | sqlc-check | mod-verify
 
@@ -33,6 +34,8 @@ make services-reset               # Wipe the local DB volume
 # Docker
 make prod             # Multi-stage, distroless, non-root image
 ```
+
+Go lint rejects discarded errors and unchecked type assertions in the default build context, including tests. It retains errcheck's upstream default function exclusions (including the `fmt` print family and buffer, builder, and hash writes). If a result is deliberately unused, put a specific `//nolint:errcheck // reason` on that statement; an unexplained, bare, or stale directive fails lint. Deferred transaction rollbacks use `rollbackTransaction` to report unexpected cleanup failures without replacing the operation's result.
 
 Test fixtures and configuration must use obviously fake values or be allowlisted in `.gitleaks.toml` on purpose.
 

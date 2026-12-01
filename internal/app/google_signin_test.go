@@ -59,7 +59,9 @@ func newFakeJWKSServer(t *testing.T, kid string) *fakeJWKSServer {
 			},
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(resp)
+		if err := json.NewEncoder(w).Encode(resp); err != nil {
+			t.Errorf("write fake JWKS response: %v", err)
+		}
 	}))
 	t.Cleanup(f.server.Close)
 
@@ -320,7 +322,9 @@ func TestIDTokenVerifier_UnknownKidRefetchesOnce(t *testing.T) {
 	}
 
 	// 4. Another attempt immediately after with unknown kid is throttled and does not hit JWKS again.
-	_, _ = verifier.verify(context.Background(), t2)
+	if _, err := verifier.verify(context.Background(), t2); err == nil {
+		t.Fatal("expected throttled attempt to reject unknown kid")
+	}
 	if hits := jwks.hitCount.Load(); hits != 2 {
 		t.Fatalf("expected JWKS hits to remain 2 when throttled, got %d", hits)
 	}
@@ -413,8 +417,11 @@ func TestIDTokenVerifier_FailedFetchIsThrottled(t *testing.T) {
 		verifier.mu.Lock()
 		verifier.failedAt = time.Now().Add(-2 * time.Minute)
 		verifier.mu.Unlock()
-		_, _ = verifier.verify(context.Background(), signIDToken(t, jwks.privKey, kid, "RS256", baseValidClaims(clientWeb)))
-		_, _ = verifier.verify(context.Background(), signIDToken(t, jwks.privKey, kid, "RS256", baseValidClaims(clientWeb)))
+		for range 2 {
+			if _, err := verifier.verify(context.Background(), signIDToken(t, jwks.privKey, kid, "RS256", baseValidClaims(clientWeb))); err == nil {
+				t.Fatal("expected rejection while the key endpoint fails")
+			}
+		}
 		if hits := jwks.hitCount.Load(); hits != 2 {
 			t.Fatalf("hits after the window = %d, want 2", hits)
 		}
@@ -448,11 +455,13 @@ func TestIDTokenVerifier_FailedFetchIsThrottled(t *testing.T) {
 				return
 			}
 			nBytes, eBytes := jwks.privKey.N.Bytes(), big.NewInt(int64(jwks.privKey.E)).Bytes()
-			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{{
+			if err := json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{{
 				"kty": "RSA", "kid": kid,
 				"n": base64.RawURLEncoding.EncodeToString(nBytes),
 				"e": base64.RawURLEncoding.EncodeToString(eBytes),
-			}}})
+			}}}); err != nil {
+				t.Errorf("write fake JWKS response: %v", err)
+			}
 		}
 		verifier := newIDTokenVerifier([]string{clientWeb}, jwks.server.URL, jwks.server.Client())
 		token := signIDToken(t, jwks.privKey, kid, "RS256", baseValidClaims(clientWeb))

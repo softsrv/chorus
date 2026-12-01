@@ -167,9 +167,9 @@ func (g *GoogleCalendar) Connect(ctx context.Context, userID uuid.UUID, code, pl
 		return CalendarStatus{}, ErrGoogleCalendarFailed
 	}
 
-	granted, _ := tok.Extra("scope").(string)
-	access, ok := grantedAccess(granted)
-	if !ok {
+	granted, scopeOK := tok.Extra("scope").(string)
+	access, accessOK := grantedAccess(granted)
+	if !scopeOK || !accessOK {
 		// Nothing usable was granted: give the token back and store nothing.
 		g.revoke(ctx, tok.AccessToken)
 		slog.WarnContext(ctx, "google calendar: no calendar scope granted", "granted", granted)

@@ -176,7 +176,7 @@ func (s *QuestService) Approve(ctx context.Context, userID, householdID, complet
 	if err != nil {
 		return fail(fmt.Errorf("begin tx: %w", err))
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
 	// Lock order is member rows (ascending id), then completion, the order
@@ -404,7 +404,7 @@ func (s *QuestService) Reject(ctx context.Context, userID, householdID, completi
 	if err != nil {
 		return Completion{}, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 
 	ref, err := notFoundIfNoRows(qtx.GetPendingCompletionMembers(ctx, db.GetPendingCompletionMembersParams{HouseholdID: householdID, ID: completionID}))

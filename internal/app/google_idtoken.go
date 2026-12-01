@@ -94,8 +94,8 @@ func (v *idTokenVerifier) verify(ctx context.Context, raw string) (googleUserInf
 	}
 	var c googleIDClaims
 	_, err := jwt.ParseWithClaims(raw, &c, func(t *jwt.Token) (any, error) {
-		kid, _ := t.Header["kid"].(string)
-		if kid == "" {
+		kid, ok := t.Header["kid"].(string)
+		if !ok || kid == "" {
 			return nil, errors.New("token has no key id")
 		}
 		return v.key(ctx, kid)

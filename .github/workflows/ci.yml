@@ -54,7 +54,9 @@ jobs:
       - run: make fmt-check
       - name: Go lint
         timeout-minutes: 10
-        run: make lint
+        run: |
+          make lint
+          make lint-fixtures
       - run: go vet ./... && go vet -tags integration ./... && go vet -tags systest ./...
       - name: Check part boundaries
         run: go test -run 'TestImportBoundaries|TestWebClientImportsStayInWeb|TestCodeowners' ./internal/archtest/

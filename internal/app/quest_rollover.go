@@ -117,7 +117,7 @@ func rolloverHousehold(ctx context.Context, q *db.Queries, pool pgxBeginner, hou
 	if err != nil {
 		return 0, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := q.WithTx(tx)
 
 	if _, err := qtx.LockHouseholdForRollover(ctx, householdID); err != nil {
