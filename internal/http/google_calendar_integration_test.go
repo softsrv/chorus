@@ -6,14 +6,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/softsrv/chorus/internal/db"
 )
 
 // CLM-1: status is not_connected for a verified user without a connection,
@@ -412,18 +417,37 @@ func TestGoogleCalendar_RefreshOnStatus(t *testing.T) {
 	expired := time.Now().Add(-time.Hour)
 
 	t.Run("invalid_grant marks broken", func(t *testing.T) {
+		// This case registers two users; use its own router so the shared
+		// server stays within the signup rate limit.
+		s := newCalendarTestServer(t, fake)
 		u := s.signUp("calrevoked")
 		s.seedConnection(u.User.ID, "old-access", "refresh-R", "read_write", expired, false)
+		other := s.signUp("calotherrefresh")
+		s.seedConnection(other.User.ID, "other-access", "other-refresh", "read_only", expired, false)
+		otherBefore := s.connection(other.User.ID)
 		fake.set(func(f *fakeCalendarGoogle) { f.refreshStatus, f.refreshError = http.StatusBadRequest, "invalid_grant" })
 		hits := fake.refreshHits.Load()
-		if st := s.status(u.AccessToken); st.Status != "broken" {
-			t.Errorf("status = %+v, want broken", st)
-		}
+		assertCalendarStatusBody(t, s, u.AccessToken, map[string]any{"status": "broken", "access": "read_write"})
 		if fake.refreshHits.Load() != hits+1 {
 			t.Error("status did not try a refresh")
 		}
-		if c := s.connection(u.User.ID); !c.Broken {
-			t.Error("row not flagged broken")
+		assertCalendarDiagnosis(t, s.connection(u.User.ID), "refresh_grant_rejected")
+		if !reflect.DeepEqual(s.connection(other.User.ID), otherBefore) {
+			t.Error("refresh modified another user's row")
+		}
+	})
+	t.Run("unreadable refresh token marks broken without calling Google", func(t *testing.T) {
+		u := s.signUp("calunreadable")
+		s.seedConnection(u.User.ID, "old-access", "refresh-R", "read_only", expired, false)
+		if _, err := s.pool.Exec(t.Context(), `UPDATE google_calendar_connections
+			SET refresh_token_enc = $1 WHERE user_id = $2`, []byte{1}, u.User.ID); err != nil {
+			t.Fatalf("seed unreadable ciphertext: %v", err)
+		}
+		hits := fake.refreshHits.Load()
+		assertCalendarStatusBody(t, s, u.AccessToken, map[string]any{"status": "broken", "access": "read_only"})
+		assertCalendarDiagnosis(t, s.connection(u.User.ID), "refresh_token_unreadable")
+		if fake.refreshHits.Load() != hits {
+			t.Error("unreadable refresh token was sent to Google")
 		}
 	})
 	t.Run("successful refresh", func(t *testing.T) {
@@ -449,7 +473,8 @@ func TestGoogleCalendar_RefreshOnStatus(t *testing.T) {
 			t.Errorf("status = %+v, want connected", st)
 		}
 		c := s.connection(u.User.ID)
-		if c.Broken || s.decrypt(c.AccessTokenEnc) != "old-access" {
+		assertCalendarDiagnosis(t, c, "")
+		if s.decrypt(c.AccessTokenEnc) != "old-access" {
 			t.Error("transient failure changed the row")
 		}
 	})
@@ -460,9 +485,7 @@ func TestGoogleCalendar_RefreshOnStatus(t *testing.T) {
 		if st := down.status(u.AccessToken); st.Status != "connected" {
 			t.Errorf("status = %+v, want connected", st)
 		}
-		if c := s.connection(u.User.ID); c.Broken {
-			t.Error("network failure marked the row broken")
-		}
+		assertCalendarDiagnosis(t, s.connection(u.User.ID), "")
 	})
 	t.Run("unexpired token is not refreshed", func(t *testing.T) {
 		u := s.signUp("calfresh")
@@ -475,6 +498,157 @@ func TestGoogleCalendar_RefreshOnStatus(t *testing.T) {
 			t.Error("unexpired token was refreshed")
 		}
 	})
+}
+
+func assertCalendarDiagnosis(t *testing.T, c db.GoogleCalendarConnection, cause string) {
+	t.Helper()
+	if cause == "" {
+		if c.Broken || c.BrokenCause.Valid || c.BrokenOwner.Valid {
+			t.Error("want a healthy connection with SQL NULL cause and owner")
+		}
+		return
+	}
+	if !c.Broken || !c.BrokenCause.Valid || c.BrokenCause.String != cause ||
+		!c.BrokenOwner.Valid || c.BrokenOwner.String != "connection_owner" {
+		t.Errorf("want a broken connection with cause %q and owner connection_owner", cause)
+	}
+}
+
+func assertCalendarStatusBody(t *testing.T, s *calendarServer, token string, want map[string]any) {
+	t.Helper()
+	status, body := s.doRaw("GET", "/api/v1/me/google-calendar", token, nil)
+	assertCalendarResponse(t, status, body, want)
+}
+
+func assertCalendarResponse(t *testing.T, status int, body string, want map[string]any) {
+	t.Helper()
+	var got map[string]any
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("unexpected calendar response (HTTP %d); want exactly %v", status, want)
+	}
+}
+
+func TestGoogleCalendar_ReconnectDiagnosis(t *testing.T) {
+	fake := newFakeCalendarGoogle(t)
+	s := newCalendarTestServer(t, fake)
+	u := s.signUp("calreconnectdiagnosis")
+	s.seedConnection(u.User.ID, "old-access", "old-refresh", "read_only", time.Now().Add(-time.Hour), false)
+	fake.set(func(f *fakeCalendarGoogle) {
+		f.refreshStatus, f.refreshError = http.StatusBadRequest, "invalid_grant"
+		f.tokenStatus = http.StatusBadRequest
+	})
+	assertCalendarStatusBody(t, s, u.AccessToken, map[string]any{"status": "broken", "access": "read_only"})
+	before := s.connection(u.User.ID)
+	assertCalendarDiagnosis(t, before, "refresh_grant_rejected")
+	if status, _ := s.connectCode(u.AccessToken, "rejected-code"); status != http.StatusBadRequest {
+		t.Fatalf("rejected reconnect returned %d, want 400", status)
+	}
+	if !reflect.DeepEqual(s.connection(u.User.ID), before) {
+		t.Error("rejected reconnect changed the stored row")
+	}
+	fake.set(func(f *fakeCalendarGoogle) {
+		f.tokenStatus = http.StatusOK
+		f.customAccess, f.refreshToken = "replacement-access", "replacement-refresh"
+	})
+	status, body := s.doRaw("POST", "/api/v1/me/google-calendar/connect", u.AccessToken, map[string]string{"code": "fresh-code"})
+	assertCalendarResponse(t, status, body, map[string]any{"status": "connected", "access": "read_write"})
+	assertCalendarReplacement(t, s, s.connection(u.User.ID))
+}
+
+func assertCalendarReplacement(t *testing.T, s *calendarServer, c db.GoogleCalendarConnection) {
+	t.Helper()
+	assertCalendarDiagnosis(t, c, "")
+	if s.decrypt(c.AccessTokenEnc) != "replacement-access" || s.decrypt(c.RefreshTokenEnc) != "replacement-refresh" {
+		t.Error("replacement credentials not stored")
+	}
+}
+
+func TestGoogleCalendar_StaleRefreshFailure(t *testing.T) {
+	for _, action := range []string{"reconnect", "disconnect"} {
+		t.Run(action, func(t *testing.T) {
+			pause := &calendarRefreshPause{entered: make(chan struct{}), release: make(chan struct{})}
+			fake := newFakeCalendarGoogleWithPause(t, pause)
+			s := newCalendarTestServer(t, fake)
+			release := sync.OnceFunc(func() { close(pause.release) })
+			t.Cleanup(release)
+			fake.set(func(f *fakeCalendarGoogle) {
+				f.refreshStatus, f.refreshError = http.StatusBadRequest, "invalid_grant"
+				f.customAccess, f.refreshToken = "replacement-access", "replacement-refresh"
+			})
+			u := s.signUp("calstalerefresh")
+			s.seedConnection(u.User.ID, "old-access", "old-refresh", "read_only", time.Now().Add(-time.Hour), false)
+			old := s.connection(u.User.ID)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(ctx, "GET", s.srv.URL+"/api/v1/me/google-calendar", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer "+u.AccessToken)
+			type outcome struct {
+				status int
+				body   string
+				err    error
+			}
+			result := make(chan outcome, 1)
+			go func() {
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					result <- outcome{err: err}
+					return
+				}
+				body, err := io.ReadAll(resp.Body)
+				result <- outcome{resp.StatusCode, string(body), errors.Join(err, resp.Body.Close())}
+			}()
+			defer release()
+			select {
+			case <-pause.entered:
+			case <-time.After(3 * time.Second):
+				t.Fatal("old refresh did not reach Google")
+			}
+
+			want := map[string]any{"status": "not_connected"}
+			var replacement db.GoogleCalendarConnection
+			if action == "reconnect" {
+				if st := s.connectFlow(u.AccessToken); st != (calendarStatus{Status: "connected", Access: "read_write"}) {
+					t.Fatalf("replacement status = %+v, want connected read_write", st)
+				}
+				replacement = s.connection(u.User.ID)
+				if replacement.ID != old.ID {
+					t.Fatal("reconnect must retain the row ID to exercise the ciphertext guards")
+				}
+				assertCalendarReplacement(t, s, replacement)
+				want = map[string]any{"status": "connected", "access": "read_write"}
+			} else {
+				var st calendarStatus
+				s.expect(http.StatusOK, "DELETE", "/api/v1/me/google-calendar", u.AccessToken, nil, &st)
+				if st.Status != "not_connected" || s.connectionCount(u.User.ID) != 0 {
+					t.Fatal("disconnect did not remove the row")
+				}
+			}
+			release()
+			select {
+			case got := <-result:
+				if got.err != nil {
+					t.Fatalf("old status request: %v", got.err)
+				}
+				if pause.timedOut.Load() || fake.refreshHits.Load() != 1 || fake.lastRefreshToken() != "old-refresh" {
+					t.Fatal("the paused refresh must deliver exactly one invalid_grant for the old credentials")
+				}
+				assertCalendarResponse(t, got.status, got.body, want)
+			case <-ctx.Done():
+				t.Fatal("old status request did not finish")
+			}
+			if action == "reconnect" {
+				if !reflect.DeepEqual(s.connection(u.User.ID), replacement) {
+					t.Error("old refresh changed the replacement row")
+				}
+			} else if s.connectionCount(u.User.ID) != 0 {
+				t.Error("old refresh restored a disconnected row")
+			}
+		})
+	}
 }
 
 // newClosedFakeCalendarGoogle returns a fake whose server is already closed,
