@@ -10,7 +10,7 @@ export async function eventsTab(h, $root) {
   const qs = new URLSearchParams({ from: from.toISOString(), to: to.toISOString() });
   const { status, items, members = [] } = await api('GET', `/households/${h.id}/events?${qs}`);
   const rerender = () => { $root.replaceChildren(); eventsTab(h, $root).catch((err) => showError($root, err)); };
-  const toAccount = (e) => { e.preventDefault(); accountView(); };
+  const toAccount = (e) => { e.preventDefault(); accountView().catch((err) => showError($root, err)); };
 
   if (status === 'not_configured') {
     $root.replaceChildren(card(null,
