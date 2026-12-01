@@ -1,6 +1,6 @@
 import { api, ApiError } from './api.js';
 import { state } from './state.js';
-import { action, alertBox, card, el, fmtDay, form, showError } from './dom.js';
+import { action, alertBox, card, el, fmtDay, form, showError, logClientError } from './dom.js';
 import { adminPinLocked, adminRequest, checkPin, clearAdminPin, confirmClick, isAdminPinError, managementUnlocked, pinFailure, pinForm, unlockAdmin } from './household.js';
 import { pointsHistoryTable, rewardHistoryTable } from './quests.js';
 
@@ -77,7 +77,7 @@ async function renderFamily(h, $root, run) {
   } catch (err) {
     if (pinRefused(err)) return;
     if (!run.current()) return;
-    console.error('birthdays', err);
+    logClientError('birthdays', err);
     birthdaysError = 'Could not load birthdays. Reload to try again.';
   }
 
@@ -91,7 +91,7 @@ async function renderFamily(h, $root, run) {
   } catch (err) {
     if (pinRefused(err)) return;
     if (!run.current()) return;
-    console.error('vacations', err);
+    logClientError('load_vacations', err);
     vacationsError = 'Could not load vacations. Reload to try again.';
   }
   if (!run.current()) return;
@@ -175,7 +175,7 @@ async function renderFamily(h, $root, run) {
       $rewards));
     // Each read settles to its content, or null when the view is gone or the
     // admin PIN was refused (the tab re-renders locked).
-    const load = async (path, label, render) => {
+    const load = async (path, label, operation, render) => {
       try {
         return render((await adminRequest('GET', path)).items);
       } catch (err) {
@@ -186,17 +186,17 @@ async function renderFamily(h, $root, run) {
           rerender();
           return null;
         }
-        console.error(label, err);
+        logClientError(operation, err);
         return alertBox('error', `Could not load ${label}. Reload to try again.`);
       }
     };
     const schedules = `/households/${h.id}/quest-schedules`;
     const [content, rewardContent, scheduleContent, scheduledContent, upcomingContent] = await Promise.all([
-      load(`${base}/${m.id}/points-history`, 'points history', (items) => pointsHistoryTable(items, 'No points history yet.', { adminLabel: '(admin adjustment)' })),
-      load(`${base}/${m.id}/reward-history`, 'reward history', (items) => rewardHistoryTable(items)),
-      load(`/households/${h.id}/quests?limit=100`, 'quests', (items) => scheduleQuestForm(m, view, items || [])),
-      load(schedules, 'scheduled quests', (items) => scheduledList(m, view, (items || []).filter((s) => s.member_id === m.id))),
-      load(`${base}/${m.id}/upcoming-quests`, 'upcoming quests', (items) => upcomingList(items || [])),
+      load(`${base}/${m.id}/points-history`, 'points history', 'family_points_history', (items) => pointsHistoryTable(items, 'No points history yet.', { adminLabel: '(admin adjustment)' })),
+      load(`${base}/${m.id}/reward-history`, 'reward history', 'family_reward_history', (items) => rewardHistoryTable(items)),
+      load(`/households/${h.id}/quests?limit=100`, 'quests', 'schedule_quest_options', (items) => scheduleQuestForm(m, view, items || [])),
+      load(schedules, 'scheduled quests', 'scheduled_quests', (items) => scheduledList(m, view, (items || []).filter((s) => s.member_id === m.id))),
+      load(`${base}/${m.id}/upcoming-quests`, 'upcoming quests', 'family_upcoming_quests', (items) => upcomingList(items || [])),
     ]);
     if (state.familyView !== view || !content || !rewardContent || !scheduleContent || !scheduledContent || !upcomingContent) return;
     $history.replaceChildren(heading(), content);
@@ -242,7 +242,7 @@ async function renderFamily(h, $root, run) {
         } catch (err) {
           if (adminPinLocked(err)) return;
           if (state.familyView !== view) return;
-          if (!(err instanceof ApiError)) console.error('schedule quest', err);
+          if (!(err instanceof ApiError)) logClientError('schedule_quest', err);
           const fields = err instanceof ApiError ? Object.values(err.fields || {}) : [];
           showAlert(fields.length ? fields.join(' ') : (err.message || String(err)));
         } finally {
@@ -342,7 +342,7 @@ async function renderFamily(h, $root, run) {
         } catch (err) {
           if (adminPinLocked(err)) return;
           if (state.familyView !== view) return;
-          if (!(err instanceof ApiError)) console.error('adjust points', err);
+          if (!(err instanceof ApiError)) logClientError('adjust_points', err);
           const fields = err instanceof ApiError ? Object.values(err.fields) : [];
           showAlert(fields.length ? fields.join(' ') : (err.message || String(err)));
         } finally {
@@ -442,7 +442,7 @@ function vacationsCard(h, members, vacations, loadError, rerender) {
   // other refusal. Returns true when it handled the error.
   const pinRefused = adminPinLocked;
   const failure = (err) => {
-    if (!(err instanceof ApiError)) console.error('vacations', err);
+    if (!(err instanceof ApiError)) logClientError('change_vacation', err);
     const fields = err instanceof ApiError ? Object.values(err.fields || {}) : [];
     return fields.length ? fields.join(' ') : (err.message || String(err));
   };

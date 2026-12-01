@@ -172,3 +172,12 @@ export async function loadApp() {
   await import(`../static/js/app.js?run=${importCount}`);
   await settle();
 }
+
+// Use only in nonconcurrent tests: this replaces the process-wide sink.
+export function captureConsoleErrors(t) {
+  const original = console.error;
+  const calls = [];
+  t.after(() => { console.error = original; });
+  console.error = (...args) => { calls.push(args); };
+  return calls;
+}

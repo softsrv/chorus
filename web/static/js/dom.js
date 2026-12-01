@@ -165,9 +165,23 @@ export function form({ fields, submit, onSubmit, inline = false }) {
   return $form;
 }
 
+// Keep diagnostics bounded; the UI, not this sink, owns display copy.
+export function logClientError(operation, err) {
+  let record;
+  if (err instanceof ApiError && err.status === 0) {
+    record = { operation, cause: 'network' };
+  } else if (err instanceof ApiError && Number.isInteger(err.status) && err.status >= 100 && err.status <= 599) {
+    record = { operation, cause: 'http', status: err.status, code_present: typeof err.code === 'string' && err.code.trim().length > 0 };
+  } else {
+    const name = err instanceof Error && !(err instanceof ApiError) ? err.name : null;
+    record = { operation, cause: name === 'TypeError' || name === 'SyntaxError' ? name : 'Error' };
+  }
+  console.error(record);
+}
+
 export function showError($target, err, hints = {}) {
   if (!(err instanceof ApiError)) {
-    console.error(err);
+    logClientError('show_error', err);
     $target.replaceChildren(alertBox('error', String(err)));
     return;
   }

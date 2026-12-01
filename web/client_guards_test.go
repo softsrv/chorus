@@ -1340,3 +1340,141 @@ func TestClientJS_NoFloatingPromises(t *testing.T) {
 		}
 	})
 }
+
+const browserConsoleSinkFile = "js/dom.js"
+
+func browserConsoleMatches(tokens []catchToken, pattern ...string) bool {
+	return len(tokens) >= len(pattern) && slices.EqualFunc(tokens[:len(pattern)], pattern, func(tok catchToken, want string) bool {
+		return tok.kind == want
+	})
+}
+
+// The permit is the bare final statement in the named, exported sink, not
+// access to console anywhere inside dom.js or even elsewhere in the sink.
+func browserConsoleSinkAt(tokens []catchToken, i int) bool {
+	for j := 0; j < i; j++ {
+		if !browserConsoleMatches(tokens[j:], "export", "function", "logClientError", "(", "operation", ",", "err", ")", "{") {
+			continue
+		}
+		body := j + 8
+		return i > body && catchGroupEnd(tokens, body) == i+7 &&
+			slices.Contains([]string{"{", "}", ";"}, tokens[i-1].kind) &&
+			browserConsoleMatches(tokens[i:], "console", ".", "error", "(", "record", ")", ";", "}")
+	}
+	return false
+}
+
+func browserConsoleGlobal(kind string) bool {
+	return kind == "globalThis" || kind == "window" || kind == "self"
+}
+
+// Detect the direct computed forms globalThis['console'] and
+// globalThis?.['console'] (also window/self), without interpreting other text.
+func browserConsoleComputed(src string, tokens []catchToken, i int) bool {
+	if tokens[i].kind != "[" || i == 0 || i+2 >= len(tokens) {
+		return false
+	}
+	j := i - 1
+	if j >= 2 && browserConsoleMatches(tokens[j-1:], "?", ".") {
+		j -= 2
+	}
+	if !browserConsoleGlobal(tokens[j].kind) {
+		return false
+	}
+	key := src[tokens[i+1].start:tokens[i+1].end]
+	if key == "`" && i+3 < len(tokens) && tokens[i+2].kind == "literal" {
+		key = src[tokens[i+1].start:tokens[i+2].end]
+		return key == "`console`" && tokens[i+3].kind == "]"
+	}
+	return (key == `'console'` || key == `"console"`) && tokens[i+2].kind == "]"
+}
+
+func browserConsoleProblems(modules map[string]string) []string {
+	var problems []string
+	approved := 0
+	for file, src := range modules {
+		tokens := browserCatchTokens(src)
+		for i, tok := range tokens {
+			// Reserve the console identifier even as a value; alias tracking is
+			// unnecessary when the initial direct reference itself is refused.
+			if tok.kind != "console" && !browserConsoleComputed(src, tokens, i) {
+				continue
+			}
+			line, column := browserCatchLocation(src[:tok.start])
+			if file == browserConsoleSinkFile && browserConsoleSinkAt(tokens, i) {
+				approved++
+				if approved == 1 {
+					continue
+				}
+			}
+			problems = append(problems, fmt.Sprintf("%s:%d:%d: direct console access; use logClientError", file, line, column))
+		}
+	}
+	if approved == 0 {
+		problems = append(problems, browserConsoleSinkFile+":1:1: missing approved console.error(record) in logClientError")
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+func TestClientJS_NoConsole(t *testing.T) {
+	const sink = "export function logClientError(operation, err) {\n  const record = { operation, cause: 'Error' };\n  console.error(record);\n}\n"
+	const file = "js/sample.js"
+	const violation = "direct console access; use logClientError"
+	t.Run("direct access reports its location", func(t *testing.T) {
+		for _, tc := range []struct {
+			source string
+			loc    string
+		}{
+			{`console.log(value);`, "2:3"},
+			{`console /* note */ [method](value);`, "2:3"},
+			{`console?.error?.(value);`, "2:3"},
+			{`console?.['error'](value);`, "2:3"},
+			{`window /* note */ .console.error(value);`, "2:22"},
+			{`globalThis?.['console'].error(value);`, "2:15"},
+			{`self["console"]?.error(value);`, "2:7"},
+			{"window[`console`].error(value);", "2:9"},
+			{"`literal ${console.error(value)}`;", "2:14"},
+			{"console\n  /* note */ . error(value);", "2:3"},
+		} {
+			got := browserConsoleProblems(map[string]string{browserConsoleSinkFile: sink, file: "\n  " + tc.source})
+			if want := []string{file + ":" + tc.loc + ": " + violation}; !slices.Equal(got, want) {
+				t.Errorf("%q: got %v, want %v", tc.source, got, want)
+			}
+		}
+	})
+	t.Run("the exception matches only the one live call", func(t *testing.T) {
+		missing := browserConsoleSinkFile + ":1:1: missing approved console.error(record) in logClientError"
+		for _, tc := range []struct {
+			name, source string
+			want         []string
+		}{
+			{"exact", sink, nil},
+			{"whitespace and comment", strings.Replace(sink, "console.error", "console /* sink */ . error", 1), nil},
+			{"missing", "", []string{missing}},
+			{"misplaced", "console.error(record);", []string{browserConsoleSinkFile + ":1:1: " + violation, missing}},
+			{"altered", strings.Replace(sink, "error(record)", "error(record, err)", 1), []string{missing, browserConsoleSinkFile + ":3:3: " + violation}},
+			{"second call in sink", strings.Replace(sink, "  console.error(record);", "  console.error(record);\n  console.error(record);", 1), []string{browserConsoleSinkFile + ":3:3: " + violation}},
+			{"second call in file", sink + "console.error(record);", []string{browserConsoleSinkFile + ":5:1: " + violation}},
+			{"second sink declaration", sink + sink, []string{browserConsoleSinkFile + ":7:3: " + violation}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := browserConsoleProblems(map[string]string{browserConsoleSinkFile: tc.source}); !slices.Equal(got, tc.want) {
+					t.Fatalf("got %v, want %v", got, tc.want)
+				}
+			})
+		}
+	})
+	t.Run("non-code text and unrelated identifiers pass", func(t *testing.T) {
+		source := "// console.error(record)\n/* window.console */\n" +
+			"const consoleCount = 'console.error(record)'; const template = `self.console`; const re = /console[.]error/;"
+		if got := browserConsoleProblems(map[string]string{browserConsoleSinkFile: sink, file: source}); len(got) != 0 {
+			t.Fatal(got)
+		}
+	})
+	t.Run("shipped files", func(t *testing.T) {
+		for _, problem := range browserConsoleProblems(clientJS(t)) {
+			t.Error(problem)
+		}
+	})
+}
