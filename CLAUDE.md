@@ -45,6 +45,12 @@ Tests are hermetic: in the internal/http and internal/app test binaries, interna
 
 Local stack (`docker-compose.yml`): the app runs in the `app` container (dev image `deploy/dev.Dockerfile`, Go + air, repo bind-mounted at `/src`) on http://localhost:8080 (`PORT` in `.env` sets both the listen and published port; keep `APP_BASE_URL` in step). It reaches `postgres` and `smtp4dev` by service name over the internal `backend` network; compose overrides `DATABASE_URL`/`SMTP_HOST`/`SMTP_PORT` for it, so `.env` keeps host-side values. Published to the host (127.0.0.1 only): Postgres on `:5433` (databases `chorus` and `chorus_test`, used by host-side migrate and integration tests) and the smtp4dev web UI at http://localhost:5080, where verification and reset emails land. smtp4dev's SMTP port is not published.
 
+## Go goroutine failure owners
+
+The existing `ci` Go unit step runs `TestGoStatementsHaveOwners` over production Go in `cmd/`, `internal/`, and `web/`, including files for other build tags and platforms. It skips `_test.go`, generated `internal/db`, and non-package directories (hidden or underscore-prefixed directories, `testdata`, `vendor`, and `node_modules`).
+
+For each new or changed `go` statement, update the registry in `internal/archtest/async_test.go`. A record must match exactly one launch by file, enclosing declaration and normalized statement. Name who logs or receives failures, or explain why the work cannot fail. The test rejects missing, blank, duplicate, ambiguous, and stale records; review verifies that the named observer is real. Cancellation and a `WaitGroup` manage lifetime, not failure reporting. A launcher wrapper such as `goSend` delegates failure ownership to its callbacks; the guard does not follow those callers.
+
 ## Architecture
 
 Architecture documentation is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); architecture decisions are in [docs/adr/](docs/adr/).
