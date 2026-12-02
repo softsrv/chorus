@@ -77,25 +77,49 @@ type fakeFamilyGoogle struct {
 	// (/users/me/calendarList) the same way, signalling calListEntered first.
 	calListHold    chan struct{}
 	calListEntered chan struct{}
+	// holdExpired counts held requests that ended without a release.
+	holdExpired int
 }
 
-// refreshHoldDeadline caps how long the fake parks a held refresh grant.
-const refreshHoldDeadline = 30 * time.Second
+// refreshHoldDeadline caps how long the fake parks a held request. It is
+// shorter than the service's 10 s Google HTTP timeout, so the fake gives up
+// before the client does and a held call that was never released is told
+// apart from one the client abandoned: neither is mistaken for the refusal
+// the test configured (see parkRefresh).
+const refreshHoldDeadline = 8 * time.Second
 
 // parkRefresh signals entered (never blocking) and then waits for hold to be
 // closed. The wait is bounded: it also ends when the request is cancelled or
 // after refreshHoldDeadline, so a test that failed before it closed hold
-// never leaves server cleanup waiting forever. Callers must not hold a lock
-// the test needs while it waits.
-func parkRefresh(r *http.Request, hold <-chan struct{}, entered chan<- struct{}) {
+// never leaves server cleanup waiting forever. It reports false when the
+// wait ended any way but the release: the caller must then answer 504
+// instead of the configured response and count the expiry
+// (fakeFamilyGoogle.holdExpired, failed by requireNoHoldExpired), so a held
+// call that timed out cannot pass for one whose refusal was processed.
+// Callers must not hold a lock the test needs while it waits.
+func parkRefresh(r *http.Request, hold <-chan struct{}, entered chan<- struct{}) bool {
 	select {
 	case entered <- struct{}{}:
 	default:
 	}
 	select {
 	case <-hold:
+		return true
 	case <-r.Context().Done():
 	case <-time.After(refreshHoldDeadline):
+	}
+	return false
+}
+
+// requireNoHoldExpired fails the test when a held request ended without the
+// test releasing it.
+func (f *fakeFamilyGoogle) requireNoHoldExpired(t *testing.T) {
+	t.Helper()
+	f.mu.Lock()
+	n := f.holdExpired
+	f.mu.Unlock()
+	if n != 0 {
+		t.Errorf("%d held request(s) expired or were cancelled before the test released them: the held call's outcome proves nothing", n)
 	}
 }
 
@@ -105,6 +129,7 @@ func newFakeFamilyGoogle(t *testing.T) *fakeFamilyGoogle {
 		staleTokens: map[string]bool{}, refreshOwner: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
+	t.Cleanup(func() { f.requireNoHoldExpired(t) })
 	return f
 }
 
@@ -182,8 +207,13 @@ func (f *fakeFamilyGoogle) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/token":
 		if hold, entered := f.refreshHold, f.refreshEntered; hold != nil {
 			f.mu.Unlock()
-			parkRefresh(r, hold, entered)
+			released := parkRefresh(r, hold, entered)
 			f.mu.Lock()
+			if !released {
+				f.holdExpired++
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
 		}
 		if f.refreshStatus != 0 {
 			w.WriteHeader(f.refreshStatus)
@@ -208,8 +238,13 @@ func (f *fakeFamilyGoogle) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodGet && r.URL.Path == "/calendar/v3/users/me/calendarList":
 		if hold, entered := f.calListHold, f.calListEntered; hold != nil {
 			f.mu.Unlock()
-			parkRefresh(r, hold, entered)
+			released := parkRefresh(r, hold, entered)
 			f.mu.Lock()
+			if !released {
+				f.holdExpired++
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
 		}
 		if f.calListStatus != 0 {
 			w.WriteHeader(f.calListStatus)

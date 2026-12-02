@@ -39,6 +39,46 @@ type refusalGoogle struct {
 	getHold       *refusalHold // the next access-role lookup waits on it, once
 	listHold      *refusalHold // the next calendar-list call waits on it, once
 	noRefresh     bool         // the code exchange sends no refresh token (a repeat consent)
+	holdExpired   int          // held requests that ended without a release (see park)
+}
+
+// refusalHoldDeadline caps how long the fake parks a held request. It is
+// shorter than the service's 10 s Google HTTP timeout (googleHTTPTimeout), so
+// the fake gives up before the client does: a held call that outlived its
+// release can then only have ended by this watchdog, never by the client's own
+// timeout, and either one is reported by requireNoHoldExpired.
+const refusalHoldDeadline = 8 * time.Second
+
+// park signals that the held request arrived, then waits for its release. It
+// reports false when the request was cancelled or the watchdog fired instead:
+// the caller then answers 504 (never the configured refusal), so an expired
+// hold cannot pass for a refusal the service processed, and the expiry is
+// counted for requireNoHoldExpired. It is called with f.mu not held.
+func (f *refusalGoogle) park(ctx context.Context, h *refusalHold) bool {
+	close(h.entered)
+	select {
+	case <-h.release:
+		return true
+	case <-ctx.Done():
+	case <-time.After(refusalHoldDeadline):
+	}
+	f.mu.Lock()
+	f.holdExpired++
+	f.mu.Unlock()
+	return false
+}
+
+// requireNoHoldExpired fails the test when any held request expired or was
+// cancelled before the test released it: the call it held was then never
+// answered with the configured refusal, so nothing was proven about it.
+func (f *refusalGoogle) requireNoHoldExpired(t *testing.T) {
+	t.Helper()
+	f.mu.Lock()
+	n := f.holdExpired
+	f.mu.Unlock()
+	if n != 0 {
+		t.Errorf("%d held request(s) expired or were cancelled before the test released them: the held call's refusal was never processed", n)
+	}
 }
 
 // refusalHold stops one events request until release is closed.
@@ -100,10 +140,9 @@ func newRefusalGoogle(t *testing.T) *refusalGoogle {
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "minted", "token_type": "Bearer", "expires_in": 3600})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/users/me/calendarList/"):
 			if getHold != nil {
-				close(getHold.entered)
-				select {
-				case <-getHold.release:
-				case <-time.After(15 * time.Second):
+				if !f.park(r.Context(), getHold) {
+					w.WriteHeader(http.StatusGatewayTimeout)
+					return
 				}
 			}
 			if getStatus != 0 {
@@ -113,10 +152,9 @@ func newRefusalGoogle(t *testing.T) *refusalGoogle {
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": strings.TrimPrefix(r.URL.Path, "/users/me/calendarList/"), "accessRole": "owner"})
 		case r.Method == http.MethodGet && r.URL.Path == "/users/me/calendarList":
 			if listHold != nil {
-				close(listHold.entered)
-				select {
-				case <-listHold.release:
-				case <-time.After(15 * time.Second):
+				if !f.park(r.Context(), listHold) {
+					w.WriteHeader(http.StatusGatewayTimeout)
+					return
 				}
 			}
 			if listStatus != 0 {
@@ -130,10 +168,9 @@ func newRefusalGoogle(t *testing.T) *refusalGoogle {
 			_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 		case isEvents:
 			if hold != nil {
-				close(hold.entered)
-				select {
-				case <-hold.release:
-				case <-time.After(15 * time.Second):
+				if !f.park(r.Context(), hold) {
+					w.WriteHeader(http.StatusGatewayTimeout)
+					return
 				}
 			}
 			if evStatus != 0 {
@@ -146,6 +183,7 @@ func newRefusalGoogle(t *testing.T) *refusalGoogle {
 		}
 	}))
 	t.Cleanup(f.srv.Close)
+	t.Cleanup(func() { f.requireNoHoldExpired(t) })
 	return f
 }
 
@@ -331,28 +369,37 @@ func TestIntegration_RefusalAfterReconnectWithoutRefreshTokenRecordsNothing(t *t
 	for _, tc := range []struct {
 		name string
 		arm  func(f *refusalGoogle, hold *refusalHold)
-		call func(fx *refusalFixture, h uuid.UUID) error
+		call func(fx *refusalFixture, h uuid.UUID) (string, error)
 	}{
 		{"events listing 401", func(f *refusalGoogle, hold *refusalHold) { f.eventsStatus["cal-a"] = 401; f.hold = hold },
-			func(fx *refusalFixture, h uuid.UUID) error { _, err := fx.listing(h); return err }},
+			func(fx *refusalFixture, h uuid.UUID) (string, error) {
+				res, err := fx.listing(h)
+				return res.Status, err
+			}},
 		{"events listing 404", func(f *refusalGoogle, hold *refusalHold) { f.eventsStatus["cal-a"] = 404; f.hold = hold },
-			func(fx *refusalFixture, h uuid.UUID) error { _, err := fx.listing(h); return err }},
+			func(fx *refusalFixture, h uuid.UUID) (string, error) {
+				res, err := fx.listing(h)
+				return res.Status, err
+			}},
 		{"events listing 403", func(f *refusalGoogle, hold *refusalHold) { f.eventsStatus["cal-a"] = 403; f.hold = hold },
-			func(fx *refusalFixture, h uuid.UUID) error { _, err := fx.listing(h); return err }},
+			func(fx *refusalFixture, h uuid.UUID) (string, error) {
+				res, err := fx.listing(h)
+				return res.Status, err
+			}},
 		{"calendar list 401", func(f *refusalGoogle, hold *refusalHold) { f.calListStatus = 401; f.listHold = hold },
-			func(fx *refusalFixture, _ uuid.UUID) error {
-				_, err := fx.fam.ListMyCalendars(calendarCtx(fx.t), fx.user.ID)
-				return err
+			func(fx *refusalFixture, _ uuid.UUID) (string, error) {
+				res, err := fx.fam.ListMyCalendars(calendarCtx(fx.t), fx.user.ID)
+				return res.Status, err
 			}},
 		{"calendar list 403", func(f *refusalGoogle, hold *refusalHold) { f.calListStatus = 403; f.listHold = hold },
-			func(fx *refusalFixture, _ uuid.UUID) error {
-				_, err := fx.fam.ListMyCalendars(calendarCtx(fx.t), fx.user.ID)
-				return err
+			func(fx *refusalFixture, _ uuid.UUID) (string, error) {
+				res, err := fx.fam.ListMyCalendars(calendarCtx(fx.t), fx.user.ID)
+				return res.Status, err
 			}},
 		{"calendar list 404", func(f *refusalGoogle, hold *refusalHold) { f.calListStatus = 404; f.listHold = hold },
-			func(fx *refusalFixture, _ uuid.UUID) error {
-				_, err := fx.fam.ListMyCalendars(calendarCtx(fx.t), fx.user.ID)
-				return err
+			func(fx *refusalFixture, _ uuid.UUID) (string, error) {
+				res, err := fx.fam.ListMyCalendars(calendarCtx(fx.t), fx.user.ID)
+				return res.Status, err
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -368,8 +415,15 @@ func TestIntegration_RefusalAfterReconnectWithoutRefreshTokenRecordsNothing(t *t
 			release := func() { once.Do(func() { close(hold.release) }) }
 			t.Cleanup(release)
 			fx.google.set(func(f *refusalGoogle) { tc.arm(f, hold) })
-			done := make(chan error, 1)
-			go func() { done <- tc.call(fx, h) }()
+			type answer struct {
+				status string
+				err    error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				status, err := tc.call(fx, h)
+				done <- answer{status, err}
+			}()
 			select {
 			case <-hold.entered:
 			case <-time.After(10 * time.Second):
@@ -392,11 +446,21 @@ func TestIntegration_RefusalAfterReconnectWithoutRefreshTokenRecordsNothing(t *t
 			selReconnected := fx.selectionRow(h)
 
 			release()
+			// The held call must have been answered with its refusal, after
+			// the reconnect committed: it saw the refusal (status broken, as
+			// before recording existed), and no error. A call that timed out
+			// or was cut off answers with an error (the fake answers 504 when
+			// its hold expires, and requireNoHoldExpired fails on it), so it
+			// cannot pass for a refusal the stale-credential guard rejected.
 			select {
-			case <-done:
+			case got := <-done:
+				if got.err != nil || got.status != app.CalendarBroken {
+					t.Fatalf("held call answered %q, %v, want %q and no error: its refusal was not processed against the replaced credential", got.status, got.err, app.CalendarBroken)
+				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("the held call never returned")
 			}
+			fx.google.requireNoHoldExpired(t)
 			if after := fx.row(); !reflect.DeepEqual(after, replacement) {
 				t.Errorf("the old credential's refusal changed the reconnected row:\n before %+v\n after  %+v", replacement, after)
 			}
