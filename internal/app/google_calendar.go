@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,6 +68,22 @@ const (
 	CauseRefreshGrantRejected   = "refresh_grant_rejected"
 	CauseTokenUnauthorized      = "token_unauthorized"
 	CauseCalendarListRefused    = "calendar_list_refused"
+)
+
+// The fixed causes stored in household_calendars.refusal_cause (migration
+// 000030): Google refused the household's selected calendar, not the token.
+// Their owner is always the family-calendar setter.
+const (
+	CauseCalendarForbidden = "calendar_forbidden"
+	CauseCalendarNotFound  = "calendar_not_found"
+)
+
+// Who has to act on a recorded refusal, as refusalFor reports it. The
+// connection owner is stored by MarkGoogleCalendarConnectionBroken, the
+// family-calendar setter by RecordHouseholdCalendarRefusal.
+const (
+	OwnerConnectionOwner      = "connection_owner"
+	OwnerFamilyCalendarSetter = "family_calendar_setter"
 )
 
 // googleCalendarScopes are the calendar scopes the SDK client asks for, which
@@ -239,6 +256,17 @@ func (g *GoogleCalendar) Connect(ctx context.Context, userID uuid.UUID, code, pl
 		AccessLevel:     access,
 	}); err != nil {
 		return CalendarStatus{}, fmt.Errorf("upsert connection: %w", err)
+	}
+	// A reconnect leaves no setter-scoped refusal on the member's calendar
+	// selections either. It is a separate statement from the upsert, never
+	// one transaction with it: account deletion locks the selections first
+	// (the sole-member household cascade, AuthService.DeleteAccount) and the
+	// connection second (the user delete), so a transaction here that took
+	// the connection first would invert that order and could deadlock. The
+	// clear is idempotent: if it fails the connection is already reconnected,
+	// the caller gets the error, and the next Connect clears the selections.
+	if _, err := g.q.ClearHouseholdCalendarRefusalsBySetter(ctx, userID); err != nil {
+		return CalendarStatus{}, fmt.Errorf("clear selection refusals: %w", err)
 	}
 
 	return CalendarStatus{Status: CalendarConnected, Access: access}, nil
@@ -710,55 +738,122 @@ func refusedByGoogle(err error) bool {
 
 // refusalScope is what a Calendar API call was aimed at, which decides what
 // a refusal means: a 403 or 404 on the token owner's own calendar list is a
-// refusal of the token, but the same status on the family calendar or one of
-// its entries says nothing about the token.
+// refusal of the token, on the family calendar itself it is a refusal of that
+// calendar, and on one of its entries it says nothing about either.
 type refusalScope int
 
 const (
 	// scopeCalendarList is a call on the token owner's own calendar list
 	// (listing it): a 401, 403 or 404 is a refusal of the token.
 	scopeCalendarList refusalScope = iota
-	// scopeFamilyCalendar is a call on the family calendar or one of its
-	// entries (events listing, event GET or PATCH): only a 401 says anything
-	// about the connection.
+	// scopeFamilyCalendar is a call on the family calendar itself (the events
+	// listing, or the access-role lookup on the setter's calendar list entry
+	// for it): a 401 is a refusal of the token; a 403 or 404 is a refusal of
+	// the calendar, recorded on the household's selection.
 	scopeFamilyCalendar
+	// scopeFamilyEntry is a call on one entry of the family calendar (event
+	// GET or PATCH): only a 401 says anything, and about the token.
+	scopeFamilyEntry
 )
 
-// refusalFor maps a refused Calendar API call to the fixed cause to store,
-// from where the call was aimed and the answer's status alone, never Google's
-// text. ok is false for anything that is not a lasting refusal of the token:
-// a rate limit, 429, 5xx, a network error, or a status the scope says nothing
-// about.
-func refusalFor(scope refusalScope, err error) (cause string, ok bool) {
+// refusalFor maps a refused Calendar API call to the fixed cause to store and
+// who has to act, from where the call was aimed and the answer's status
+// alone, never Google's text. ok is false for anything that is not a lasting
+// refusal: a rate limit, 429, 5xx, a network error, or a status the scope says
+// nothing about.
+func refusalFor(scope refusalScope, err error) (cause, owner string, ok bool) {
 	var apiErr *googleAPIError
 	if !errors.As(err, &apiErr) || transientByGoogle(err) {
-		return "", false
+		return "", "", false
 	}
 	if apiErr.status == http.StatusUnauthorized {
-		return CauseTokenUnauthorized, true
+		return CauseTokenUnauthorized, OwnerConnectionOwner, true
 	}
-	if scope == scopeCalendarList && (apiErr.status == http.StatusForbidden || apiErr.status == http.StatusNotFound) {
-		return CauseCalendarListRefused, true
+	switch {
+	case scope == scopeCalendarList && (apiErr.status == http.StatusForbidden || apiErr.status == http.StatusNotFound):
+		return CauseCalendarListRefused, OwnerConnectionOwner, true
+	case scope == scopeFamilyCalendar && apiErr.status == http.StatusForbidden:
+		return CauseCalendarForbidden, OwnerFamilyCalendarSetter, true
+	case scope == scopeFamilyCalendar && apiErr.status == http.StatusNotFound:
+		return CauseCalendarNotFound, OwnerFamilyCalendarSetter, true
 	}
-	return "", false
+	return "", "", false
 }
 
-// recordRefusal marks userID's connection broken with the cause refusalFor
-// gives, when err is a lasting refusal of the token. cred is the refresh
-// token withToken returned: the credential the refused call was made with.
-// The write is conditioned on it, so a reconnect that replaced the credential
-// while the call was in flight is left untouched, and that is not an error.
-// The first recorded cause stays until a reconnect. Anything else is no
-// write. A failed write is returned.
-func (g *GoogleCalendar) recordRefusal(ctx context.Context, userID uuid.UUID, cred []byte, scope refusalScope, err error) error {
-	cause, ok := refusalFor(scope, err)
+// selectionRef identifies a household's calendar selection: the exact row
+// (household, setter, calendar) a calendar-scoped refusal is about. The zero
+// value is for calls that are not about a selection.
+type selectionRef struct {
+	householdID uuid.UUID
+	setBy       uuid.UUID
+	calendarID  string
+}
+
+// credentialFingerprint is the sha256 of a stored refresh token (the
+// ciphertext withToken returns): it identifies the credential a call was made
+// with without storing the token, and is what selection refusals are bound to.
+func credentialFingerprint(cred []byte) []byte {
+	sum := sha256.Sum256(cred)
+	return sum[:]
+}
+
+// recordRefusal stores why Google refused a call, when err is a lasting
+// refusal. cred is the refresh token withToken returned: the credential the
+// refused call was made with. A refusal of the token marks userID's
+// connection broken. A refusal of the family calendar (owner: the
+// family-calendar setter) is stored on sel, the household's selection, and
+// leaves the connection usable. Both writes are conditioned on that
+// credential still being the stored one, so a reconnect that replaced it
+// while the call was in flight is left untouched, and the selection write on
+// sel still being the selection, so a refusal about a calendar that stopped
+// being it is dropped; neither is an error. The first recorded cause stays
+// until a reconnect (the connection) or a newer credential (the selection).
+// Anything else is no write. A failed write is returned.
+func (g *GoogleCalendar) recordRefusal(ctx context.Context, userID uuid.UUID, cred []byte, scope refusalScope, sel selectionRef, err error) error {
+	cause, owner, ok := refusalFor(scope, err)
 	if !ok {
+		return nil
+	}
+	if owner == OwnerFamilyCalendarSetter {
+		if _, rerr := g.q.RecordHouseholdCalendarRefusal(ctx, db.RecordHouseholdCalendarRefusalParams{
+			RefusalCause: pgtype.Text{String: cause, Valid: true},
+			Credential:   credentialFingerprint(cred),
+			HouseholdID:  sel.householdID,
+			SetBy:        sel.setBy,
+			CalendarID:   sel.calendarID,
+		}); rerr != nil {
+			return fmt.Errorf("record calendar refusal: %w", rerr)
+		}
 		return nil
 	}
 	// markBroken reads only the user and the credential of conn.
 	_, merr := g.markBroken(ctx, db.GoogleCalendarConnection{UserID: userID, RefreshTokenEnc: cred}, cause)
 	return merr
 }
+
+// clearRefusal clears the household's selection refusal after a good call on
+// its calendar made with cred. Only that selection, and only while cred is
+// the setter's current credential. A failed write is returned.
+func (g *GoogleCalendar) clearRefusal(ctx context.Context, cred []byte, sel selectionRef) error {
+	if _, err := g.q.ClearHouseholdCalendarRefusal(ctx, db.ClearHouseholdCalendarRefusalParams{
+		HouseholdID: sel.householdID,
+		SetBy:       sel.setBy,
+		CalendarID:  sel.calendarID,
+		Credential:  credentialFingerprint(cred),
+	}); err != nil {
+		return fmt.Errorf("clear calendar refusal: %w", err)
+	}
+	return nil
+}
+
+// calendarLookupError is an error from the family calendar's own entry on
+// the setter's calendar list. It keeps the *googleAPIError reachable, so the
+// mapping of the answer is the same, and lets a caller tell this lookup
+// (about the calendar) from an event GET or PATCH (about the entry).
+type calendarLookupError struct{ err error }
+
+func (e *calendarLookupError) Error() string { return e.err.Error() }
+func (e *calendarLookupError) Unwrap() error { return e.err }
 
 // googleRateLimited reports whether a Calendar API error body names a rate
 // limit or quota reason. Only the reason codes are read; the body is never passed on.
@@ -843,13 +938,14 @@ func eventPath(calendarID, eventID string) string {
 }
 
 // calendarAccessRole returns the token owner's accessRole on calendarID
-// (owner, writer, reader or freeBusyReader), from their calendar list.
+// (owner, writer, reader or freeBusyReader), from their calendar list. A
+// refusal comes back as a *calendarLookupError.
 func (g *GoogleCalendar) calendarAccessRole(ctx context.Context, token, calendarID string) (string, error) {
 	var out struct {
 		AccessRole string `json:"accessRole"`
 	}
 	if err := g.apiGet(ctx, token, "/users/me/calendarList/"+url.PathEscape(calendarID), nil, &out); err != nil {
-		return "", err
+		return "", &calendarLookupError{err: err}
 	}
 	return out.AccessRole, nil
 }

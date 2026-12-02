@@ -23,6 +23,25 @@ func (g *GoogleCalendar) MarkBroken(ctx context.Context, conn db.GoogleCalendarC
 // package app_test. scope is "calendar_list" or "family_calendar"; cred is the
 // refresh token the refused call was made with.
 func (g *GoogleCalendar) RecordRefusal(ctx context.Context, userID uuid.UUID, cred []byte, scope string, status int) error {
-	sc := map[string]refusalScope{"calendar_list": scopeCalendarList, "family_calendar": scopeFamilyCalendar}[scope]
-	return g.recordRefusal(ctx, userID, cred, sc, &googleAPIError{status: status})
+	return g.recordRefusal(ctx, userID, cred, testScope(scope), selectionRef{}, &googleAPIError{status: status})
+}
+
+// RecordSelectionRefusal is RecordRefusal for a call aimed at the household's
+// selected calendar (household, setter, calendar), so a 403 or 404 on scope
+// "family_calendar" is stored on that selection.
+func (g *GoogleCalendar) RecordSelectionRefusal(ctx context.Context, householdID, setBy uuid.UUID, calendarID string, cred []byte, scope string, status int) error {
+	sel := selectionRef{householdID: householdID, setBy: setBy, calendarID: calendarID}
+	return g.recordRefusal(ctx, setBy, cred, testScope(scope), sel, &googleAPIError{status: status})
+}
+
+// ClearSelectionRefusal exposes clearRefusal to package app_test.
+func (g *GoogleCalendar) ClearSelectionRefusal(ctx context.Context, householdID, setBy uuid.UUID, calendarID string, cred []byte) error {
+	return g.clearRefusal(ctx, cred, selectionRef{householdID: householdID, setBy: setBy, calendarID: calendarID})
+}
+
+// CredentialFingerprint exposes credentialFingerprint to package app_test.
+var CredentialFingerprint = credentialFingerprint
+
+func testScope(scope string) refusalScope {
+	return map[string]refusalScope{"calendar_list": scopeCalendarList, "family_calendar": scopeFamilyCalendar, "family_entry": scopeFamilyEntry}[scope]
 }

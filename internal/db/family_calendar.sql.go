@@ -74,9 +74,12 @@ VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
 ON CONFLICT (household_id) DO UPDATE SET
     calendar_id   = EXCLUDED.calendar_id,
     calendar_name = EXCLUDED.calendar_name,
+    refusal_cause      = NULL,
+    refusal_owner      = NULL,
+    refusal_credential = NULL,
     updated_at    = NOW()
 WHERE household_calendars.set_by = EXCLUDED.set_by
-RETURNING id, household_id, set_by, calendar_id, calendar_name, created_at, updated_at
+RETURNING id, household_id, set_by, calendar_id, calendar_name, created_at, updated_at, refusal_cause, refusal_owner, refusal_credential
 `
 
 type UpsertHouseholdCalendarParams struct {
@@ -89,7 +92,8 @@ type UpsertHouseholdCalendarParams struct {
 
 // Sets the household's family calendar. An existing one is only replaced when
 // it was set by the same member: for anyone else the guarded DO UPDATE
-// matches nothing and no row is returned.
+// matches nothing and no row is returned. The refusal columns are cleared: a
+// new selection (even the same calendar again) starts with none.
 func (q *Queries) UpsertHouseholdCalendar(ctx context.Context, arg UpsertHouseholdCalendarParams) (HouseholdCalendar, error) {
 	row := q.db.QueryRow(ctx, upsertHouseholdCalendar,
 		arg.ID,
@@ -107,6 +111,9 @@ func (q *Queries) UpsertHouseholdCalendar(ctx context.Context, arg UpsertHouseho
 		&i.CalendarName,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.RefusalCause,
+		&i.RefusalOwner,
+		&i.RefusalCredential,
 	)
 	return i, err
 }

@@ -305,8 +305,10 @@ func TestFamilyCalendar_TagCheckCatchesFullUpdate(t *testing.T) {
 // own server, setter and connection, and also asserts what the connection
 // stores: a 401 (the retry's token, or a fresh one) breaks it with
 // token_unauthorized; nothing else is recorded, not a rate limit, a 5xx, a
-// network error, nor a 403, 404 or 410 on the family calendar's access-role
-// lookup or on the one entry (its GET or its PATCH).
+// network error, nor a 403, 404 or 410 on the one entry (its GET or its
+// PATCH). A 403 or 404 on the family calendar's access-role lookup is about
+// the calendar: it is stored on the household's selection for the setter
+// (calendar_forbidden, calendar_not_found) and the connection stays unmarked.
 func TestFamilyCalendar_TagGoogleRefusal(t *testing.T) {
 	const (
 		onPatch  = "PATCH"
@@ -324,7 +326,8 @@ func TestFamilyCalendar_TagGoogleRefusal(t *testing.T) {
 		code         string
 		broken       bool
 		cause        string
-		patches      int // PATCH requests expected (a fresh token is refused before any)
+		selection    string // the refusal stored on the household's selection
+		patches      int    // PATCH requests expected (a fresh token is refused before any)
 	}{
 		{name: "PATCH 404", on: onPatch, googleStatus: 404, want: 404, code: "entry_gone", patches: 1},
 		{name: "PATCH 410", on: onPatch, googleStatus: 410, want: 404, code: "entry_gone", patches: 1},
@@ -344,9 +347,9 @@ func TestFamilyCalendar_TagGoogleRefusal(t *testing.T) {
 		{name: "event GET 429", on: onGet, googleStatus: 429, want: 503, code: "google_unavailable"},
 		{name: "event GET 503", on: onGet, googleStatus: 503, want: 503, code: "google_unavailable"},
 		{name: "event GET 401", on: onGet, googleStatus: 401, want: 403, code: "forbidden", broken: true, cause: "token_unauthorized"},
-		{name: "lookup 404", on: onLookup, googleStatus: 404, want: 404, code: "entry_gone"},
-		{name: "lookup 403 forbidden", on: onLookup, googleStatus: 403, body: forbiddenReason, want: 403, code: "forbidden"},
-		{name: "lookup 403 insufficientPermissions", on: onLookup, googleStatus: 403, body: insufficient403, want: 403, code: "forbidden"},
+		{name: "lookup 404", on: onLookup, googleStatus: 404, want: 404, code: "entry_gone", selection: "calendar_not_found"},
+		{name: "lookup 403 forbidden", on: onLookup, googleStatus: 403, body: forbiddenReason, want: 403, code: "forbidden", selection: "calendar_forbidden"},
+		{name: "lookup 403 insufficientPermissions", on: onLookup, googleStatus: 403, body: insufficient403, want: 403, code: "forbidden", selection: "calendar_forbidden"},
 		{name: "lookup 403 rateLimitExceeded", on: onLookup, googleStatus: 403, body: rateLimit403, want: 503, code: "google_unavailable"},
 		{name: "lookup 429", on: onLookup, googleStatus: 429, want: 503, code: "google_unavailable"},
 		{name: "lookup 503", on: onLookup, googleStatus: 503, want: 503, code: "google_unavailable"},
@@ -393,6 +396,7 @@ func TestFamilyCalendar_TagGoogleRefusal(t *testing.T) {
 				}
 			}
 			requireFailure(t, s, mom.User.ID, tc.broken, tc.cause)
+			requireSelection(t, s, hp, mom.User.ID, tc.selection)
 			if tc.on == network {
 				return
 			}

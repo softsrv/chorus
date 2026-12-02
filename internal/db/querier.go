@@ -95,6 +95,12 @@ type Querier interface {
 	// today (quest_claim_expires_at), after which the expiry sweep returns the
 	// quest to the pool.
 	ClaimQuest(ctx context.Context, arg ClaimQuestParams) (HouseholdQuest, error)
+	// Clears the household's selection refusal after a good call on its calendar,
+	// when that call used the setter's current credential (sha256 of
+	// refresh_token_enc). Only that selection: another household's is untouched.
+	ClearHouseholdCalendarRefusal(ctx context.Context, arg ClearHouseholdCalendarRefusalParams) (int64, error)
+	// Clears every selection refusal of one setter, after their reconnect.
+	ClearHouseholdCalendarRefusalsBySetter(ctx context.Context, setBy uuid.UUID) (int64, error)
 	CountHouseholdQuestsByIDs(ctx context.Context, arg CountHouseholdQuestsByIDsParams) (int64, error)
 	CountRecentPasswordResetsByEmail(ctx context.Context, email string) (int64, error)
 	CountRecentVerificationCodesByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -511,6 +517,15 @@ type Querier interface {
 	// quest_completions: never the quest or its cooldown. The caller holds the
 	// member row's lock.
 	RecomputeMemberQuestStreak(ctx context.Context, arg RecomputeMemberQuestStreakParams) error
+	// Stores on the household's selection why Google refused its calendar and who
+	// has to act (the family-calendar setter). Guarded on the selection's identity
+	// (household, setter, calendar), so a refusal about a calendar that stopped
+	// being the selection is never written; on the setter's connection being
+	// healthy and still on the credential (sha256 of refresh_token_enc) the call
+	// was made with, so a broken connection keeps its own cause and a replaced
+	// credential's late answer is dropped; and on no refusal held under that
+	// credential yet, so the first cause stays. Zero rows is not an error.
+	RecordHouseholdCalendarRefusal(ctx context.Context, arg RecordHouseholdCalendarRefusalParams) (int64, error)
 	// Rejects one pending completion: no points. If it started the quest's
 	// running cooldown (the quest's completed_at is its done_at) and that
 	// cooldown has not ended, the cooldown is cancelled so the chore is available
@@ -583,7 +598,8 @@ type Querier interface {
 	UpsertGoogleCalendarConnection(ctx context.Context, arg UpsertGoogleCalendarConnectionParams) (GoogleCalendarConnection, error)
 	// Sets the household's family calendar. An existing one is only replaced when
 	// it was set by the same member: for anyone else the guarded DO UPDATE
-	// matches nothing and no row is returned.
+	// matches nothing and no row is returned. The refusal columns are cleared: a
+	// new selection (even the same calendar again) starts with none.
 	UpsertHouseholdCalendar(ctx context.Context, arg UpsertHouseholdCalendarParams) (HouseholdCalendar, error)
 }
 

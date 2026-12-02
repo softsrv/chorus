@@ -112,7 +112,7 @@ func (s *FamilyCalendar) ListMyCalendars(ctx context.Context, userID uuid.UUID) 
 		return MyCalendars{Status: FamilyCalendarUnavailable, Calendars: []GoogleCalendarInfo{}}, nil
 	}
 	cals, cred, err := s.myCalendars(ctx, userID)
-	if rerr := s.gc.recordRefusal(ctx, userID, cred, scopeCalendarList, err); rerr != nil {
+	if rerr := s.gc.recordRefusal(ctx, userID, cred, scopeCalendarList, selectionRef{}, err); rerr != nil {
 		return MyCalendars{}, rerr
 	}
 	switch {
@@ -166,7 +166,7 @@ func (s *FamilyCalendar) Set(ctx context.Context, userID, householdID uuid.UUID,
 	}
 
 	cals, cred, err := s.myCalendars(ctx, userID)
-	if rerr := s.gc.recordRefusal(ctx, userID, cred, scopeCalendarList, err); rerr != nil {
+	if rerr := s.gc.recordRefusal(ctx, userID, cred, scopeCalendarList, selectionRef{}, err); rerr != nil {
 		return HouseholdCalendarStatus{}, rerr
 	}
 	switch {
@@ -305,6 +305,7 @@ func (s *FamilyCalendar) ListEntries(ctx context.Context, userID, householdID uu
 		}
 		return HouseholdEntries{}, fmt.Errorf("get household calendar: %w", err)
 	}
+	sel := selectionRef{householdID: row.HouseholdID, setBy: row.SetBy, calendarID: row.CalendarID}
 	var entries []GoogleEntry
 	var access string
 	cred, err := s.gc.withToken(ctx, row.SetBy, func(token, acc string) error {
@@ -329,12 +330,17 @@ func (s *FamilyCalendar) ListEntries(ctx context.Context, userID, householdID uu
 		if refusedByGoogle(err) {
 			// The token or the calendar no longer works: only the setter
 			// can fix it by reconnecting or choosing again. A refused token
-			// is recorded on the connection.
-			if rerr := s.gc.recordRefusal(ctx, row.SetBy, cred, scopeFamilyCalendar, err); rerr != nil {
+			// is recorded on the connection, a refused calendar on this
+			// household's selection (the setter's, not the caller's).
+			if rerr := s.gc.recordRefusal(ctx, row.SetBy, cred, scopeFamilyCalendar, sel, err); rerr != nil {
 				return HouseholdEntries{}, rerr
 			}
 			return none(FamilyCalendarBroken), nil
 		}
+		return HouseholdEntries{}, err
+	}
+	// A good call on the setter's current credential ends a stale refusal.
+	if err := s.gc.clearRefusal(ctx, cred, sel); err != nil {
 		return HouseholdEntries{}, err
 	}
 	out := make([]FamilyEntry, 0, len(entries))
@@ -418,7 +424,15 @@ func (s *FamilyCalendar) SetEntryTags(ctx context.Context, userID, householdID u
 		stored, err = s.gc.patchEventSummary(ctx, token, row.CalendarID, eventID, composeTagTitle(base, names, kept))
 		return err
 	})
-	if rerr := s.gc.recordRefusal(ctx, row.SetBy, cred, scopeFamilyCalendar, err); rerr != nil {
+	// The access-role lookup is about the family calendar itself; an event
+	// GET or PATCH is about one entry. The mapping below stays as it is.
+	scope := scopeFamilyEntry
+	var lookup *calendarLookupError
+	if errors.As(err, &lookup) {
+		scope = scopeFamilyCalendar
+	}
+	sel := selectionRef{householdID: row.HouseholdID, setBy: row.SetBy, calendarID: row.CalendarID}
+	if rerr := s.gc.recordRefusal(ctx, row.SetBy, cred, scope, sel, err); rerr != nil {
 		return TaggedEntry{}, rerr
 	}
 	switch {
