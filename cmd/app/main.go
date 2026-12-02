@@ -227,7 +227,12 @@ type config struct {
 }
 
 func mustLoadConfig() config {
-	cfg, err := loadConfig(os.Getenv, slog.Default())
+	getenv, err := withEnvFile(os.LookupEnv)
+	if err != nil {
+		slog.Error("configuration error", "error", err)
+		os.Exit(1)
+	}
+	cfg, err := loadConfig(getenv, slog.Default())
 	if err != nil {
 		slog.LogAttrs(context.Background(), slog.LevelError, "configuration error", slog.Any("error", err))
 		os.Exit(1) //nolint:forbidigo // The process cannot start with invalid application configuration.
