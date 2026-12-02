@@ -176,6 +176,7 @@ func TestFamilyCalendar_ListingRateLimitNotBroken(t *testing.T) {
 				fake.srv.Close()
 			}
 			n := len(fake.recorded())
+			connBefore, selBefore := s.rowsJSON(setter.User.ID, hp)
 			resp := s.doResp("GET", hp+"/events?"+rangeQuery(novFrom, novTo), setter.AccessToken, nil)
 			if resp.status != tc.want {
 				t.Fatalf("events: %d %s, want %d", resp.status, resp.body, tc.want)
@@ -198,6 +199,11 @@ func TestFamilyCalendar_ListingRateLimitNotBroken(t *testing.T) {
 			requireFailure(t, s, setter.User.ID, tc.broken, tc.cause)
 			requireFailure(t, s, outsider.User.ID, false, "")
 			requireSelection(t, s, hp, setter.User.ID, tc.selection)
+			if !tc.broken && tc.selection == "" {
+				// Nothing is recorded: the whole connection and selection rows
+				// are exactly what they were, not only their cause columns.
+				s.requireRowsUnchanged(tc.name, setter.User.ID, hp, connBefore, selBefore)
+			}
 			if tc.network {
 				return
 			}

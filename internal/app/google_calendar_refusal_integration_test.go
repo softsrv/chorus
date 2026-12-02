@@ -251,6 +251,7 @@ func TestIntegration_CalendarRefusalOfReplacedCredentialRecordsNothing(t *testin
 			h := fx.household("Race", "cal-a")
 			fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = tc.status })
 			fx.connect("access", "refresh", true)
+			selBefore := fx.selectionRow(h)
 
 			hold := &refusalHold{entered: make(chan struct{}), release: make(chan struct{})}
 			fx.google.set(func(f *refusalGoogle) { f.hold = hold })
@@ -285,6 +286,9 @@ func TestIntegration_CalendarRefusalOfReplacedCredentialRecordsNothing(t *testin
 				t.Errorf("listing status %q, want broken (what the old call saw)", r.res.Status)
 			}
 			fx.requireClean("after the old credential's refusal")
+			if got := fx.selectionRow(h); got != selBefore {
+				t.Errorf("the old credential's refusal changed the selection row:\n before %s\n after  %s", selBefore, got)
+			}
 			want, _ := fx.cipher.Decrypt(fx.row().RefreshTokenEnc)
 			if want != "refresh2" {
 				t.Errorf("stored refresh token %q, want the reconnect's", want)

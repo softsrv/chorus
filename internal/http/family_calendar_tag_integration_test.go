@@ -380,6 +380,7 @@ func TestFamilyCalendar_TagGoogleRefusal(t *testing.T) {
 				fake.srv.Close()
 			}
 			n := len(fake.recorded())
+			connBefore, selBefore := s.rowsJSON(mom.User.ID, hp)
 			resp := s.tagResp(hp, mom.AccessToken, "E", momID)
 			var e apiError
 			_ = json.Unmarshal([]byte(resp.body), &e)
@@ -397,6 +398,11 @@ func TestFamilyCalendar_TagGoogleRefusal(t *testing.T) {
 			}
 			requireFailure(t, s, mom.User.ID, tc.broken, tc.cause)
 			requireSelection(t, s, hp, mom.User.ID, tc.selection)
+			if !tc.broken && tc.selection == "" {
+				// Nothing is recorded: the whole connection and selection rows
+				// are exactly what they were, not only their cause columns.
+				s.requireRowsUnchanged(tc.name, mom.User.ID, hp, connBefore, selBefore)
+			}
 			if tc.on == network {
 				return
 			}
