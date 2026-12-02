@@ -209,7 +209,13 @@ jobs:
     permissions:
       contents: read
     env:
-      IMAGE: docker.io/trriplejay/chorus:sha-${{ github.sha }}
+      # Cloud Run can't reliably pull a fresh Docker Hub tag: it resolves
+      # docker.io images through mirror.gcr.io, a cache that doesn't have a
+      # just-pushed tag ("Image 'mirror.gcr.io/...' not found"). So it pulls
+      # the same tag through the Artifact Registry remote repository
+      # `dockerhub` (us-central1), which proxies Docker Hub and fetches on a
+      # miss. The image is still the one docker-build-push tested and pushed.
+      IMAGE: us-central1-docker.pkg.dev/softsrv-206519/dockerhub/trriplejay/chorus:sha-${{ github.sha }}
     steps:
       - uses: actions/checkout@v7
 
