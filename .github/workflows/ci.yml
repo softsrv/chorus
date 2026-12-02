@@ -17,7 +17,74 @@ defaults:
     shell: bash
 
 jobs:
-  ci:
+  # The checks run as parallel jobs; `ci` at the end is the single gate the
+  # "main merge gate" ruleset requires, so keep that job name.
+
+  # Static checks. Full history only for the gitleaks history scan.
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      # Pinned, checksummed release binaries instead of compiling them with
+      # `go run`. Versions match GITLEAKS_VERSION / SQLC_VERSION in the Makefile.
+      - name: Install gitleaks and sqlc
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/gitleaks/gitleaks/releases/download/v8.24.0/gitleaks_8.24.0_linux_x64.tar.gz
+          curl -fsSLO https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_amd64.tar.gz
+          sha256sum -c <<'SUMS'
+          cb49b7de5ee986510fe8666ca0273a6cc15eb82571f2f14832c9e8920751f3a4  gitleaks_8.24.0_linux_x64.tar.gz
+          497ae4fcdfa64c5b0c311ffe4c2bd991e43991e82e5367792ed78bc2dca27354  sqlc_1.31.1_linux_amd64.tar.gz
+          SUMS
+          tar xzf gitleaks_8.24.0_linux_x64.tar.gz gitleaks
+          tar xzf sqlc_1.31.1_linux_amd64.tar.gz sqlc
+      - name: Verify modules against go.sum (go mod download && go mod verify)
+        run: make mod-verify
+      - name: Secret scan
+        run: make secret-scan GITLEAKS="$RUNNER_TEMP/gitleaks"
+      - name: Verify sqlc output is up to date
+        run: make sqlc-check SQLC="$RUNNER_TEMP/sqlc"
+      - run: make fmt-check
+      - run: go vet ./... && go vet -tags integration ./... && go vet -tags systest ./...
+      - name: Check part boundaries
+        run: go test -run 'TestImportBoundaries|TestWebClientImportsStayInWeb|TestCodeowners' ./internal/archtest/
+      - run: make vulncheck
+
+  # golangci-lint is compiled with go run (see Makefile), so it gets its own
+  # job rather than lengthening lint.
+  go-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Go lint
+        timeout-minutes: 10
+        run: |
+          make lint
+          make lint-fixtures
+
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test -race ./...
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: make test-js
+
+  integration:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -34,38 +101,39 @@ jobs:
       TEST_DATABASE_URL: postgres://chorus:chorus@localhost:5432/chorus_test?sslmode=disable
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Verify modules against go.sum (go mod download && go mod verify)
-        run: make mod-verify
-      - name: Secret scan
-        run: make secret-scan
-      - name: Verify sqlc output is up to date
-        run: make sqlc-check
       - name: Migrate
         run: go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1 -path db/migrations -database "$TEST_DATABASE_URL" up
       - name: Migrate round-trip
         run: |
           go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1 -path db/migrations -database "$TEST_DATABASE_URL" down -all
           go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1 -path db/migrations -database "$TEST_DATABASE_URL" up
-      - run: make fmt-check
-      - name: Go lint
-        timeout-minutes: 10
-        run: |
-          make lint
-          make lint-fixtures
-      - run: go vet ./... && go vet -tags integration ./... && go vet -tags systest ./...
-      - name: Check part boundaries
-        run: go test -run 'TestImportBoundaries|TestWebClientImportsStayInWeb|TestCodeowners' ./internal/archtest/
-      - run: go test -race ./...
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - run: make test-js
       - run: go test -race -tags integration -timeout 20m -p 1 ./...
+
+  systest:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: chorus
+          POSTGRES_PASSWORD: chorus
+          POSTGRES_DB: chorus_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U chorus"
+          --health-interval 2s --health-timeout 3s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://chorus:chorus@localhost:5432/chorus_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Migrate
+        run: go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1 -path db/migrations -database "$TEST_DATABASE_URL" up
       # The binary-mode system test asserts the generated stylesheet loads, so
       # build it first with the same pinned, checksummed Tailwind CLI the
       # Dockerfile uses.
@@ -76,12 +144,29 @@ jobs:
           chmod +x "$RUNNER_TEMP/tailwindcss"
           PATH="$RUNNER_TEMP:$PATH" make tailwind
       - run: go test -race -tags systest -p 1 ./systest/...
-      - run: make vulncheck
+
+  # Required status check. Fails unless every check job succeeded (a skipped
+  # or cancelled job counts as a failure).
+  ci:
+    if: always()
+    needs: [lint, go-lint, unit, integration, systest]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All check jobs passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "results: $RESULTS"
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "::error::a check job did not succeed ($r)"; exit 1; }
+          done
 
   # Both image jobs call docker-image.yml, which builds the image (load, no push)
   # and runs the system tests against it (SYSTEST_IMAGE) on every run.
-  # docker-build-only runs that on every pull request; docker-build-push runs it on
-  # pushes to main and pushes the two tags only after those tests pass.
+  # docker-build-only runs that on every pull request, in parallel with the
+  # check jobs since it pushes nothing; docker-build-push runs it on pushes to
+  # main only after `ci` passes, and pushes the two tags only after those tests
+  # pass.
   docker-build-push:
     name: Docker image (build and push)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -98,9 +183,57 @@ jobs:
   docker-build-only:
     name: Docker image (build only, no push)
     if: github.event_name == 'pull_request'
-    needs: ci
     permissions:
       contents: read
     uses: ./.github/workflows/docker-image.yml
     with:
       push: false
+
+  # Deploys the image docker-build-push just tested and pushed (the immutable
+  # sha-<commit> tag, never :latest) to Cloud Run. Migrations are NOT run here:
+  # run `make migrate-up` against production before merging a change that
+  # needs them (see README "Migrations"). The `production` environment is
+  # where the GCP secret lives and where required reviewers can be added to
+  # hold a deploy, e.g. for a no-overlap migration like 000027.
+  deploy:
+    name: Deploy to Cloud Run
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: docker-build-push
+    runs-on: ubuntu-latest
+    environment: production
+    # One deploy at a time, in order; a newer merge waits instead of cancelling
+    # a deploy that's mid-rollout.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      IMAGE: docker.io/trriplejay/chorus:sha-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check deploy/service.yaml has no unfilled values
+        run: |
+          if grep -n '__SET_ME__' deploy/service.yaml; then
+            echo "::error file=deploy/service.yaml::fill in the __SET_ME__ values above before deploying"
+            exit 1
+          fi
+
+      - name: GCloud Auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          credentials_json: "${{ secrets.GCP_ACCOUNT_JSON }}"
+
+      - name: Set up gcloud SDK
+        uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+      # deploy/service.yaml holds all service config; only the image changes
+      # per deploy, so it's substituted here rather than edited by hand.
+      - name: Render Cloud Run service YAML
+        run: sed "s|__IMAGE__|${IMAGE}|" deploy/service.yaml > "$RUNNER_TEMP/service.yaml"
+
+      # `services replace` sets the live service to exactly this spec and waits
+      # for the new revision to become ready.
+      - name: Deploy to Cloud Run
+        run: gcloud run services replace "$RUNNER_TEMP/service.yaml" --region us-central1

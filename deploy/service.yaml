@@ -1,0 +1,101 @@
+# Cloud Run service definition: the single source of truth for how chorus is
+# deployed. The deploy job in .github/workflows/ci.yml applies it with
+# `gcloud run services replace`, which sets the service to exactly this spec
+# (it does not merge with what's already configured). Anything changed by hand
+# in the Cloud Run console is overwritten by the next deploy unless it is also
+# here.
+#
+# The deploy job substitutes the __IMAGE__ placeholder with the image it just
+# tested and pushed (docker.io/trriplejay/chorus:sha-<commit>). Don't fill it
+# in by hand. The deploy job refuses to run while any SET_ME placeholder
+# remains in this file.
+#
+# Reference: https://cloud.google.com/run/docs/reference/yaml/v1
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: chorus
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/invoker-iam-disabled: "true"
+spec:
+  template:
+    metadata:
+      annotations:
+        # Scale to zero, CPU only while serving requests:
+        # - Quest reads and Accept catch their own household up first
+        #   (internal/app/quest_catchup.go), so quest expiry and rollover
+        #   don't depend on the in-process background loops. Those loops
+        #   (and the 03:00 token cleanup) only make progress while an
+        #   instance has CPU; stale tokens are purged late, which is harmless.
+        # - The rate limiters are in memory (per instance), so with two
+        #   instances running a client can get up to twice the configured
+        #   limit (see CLAUDE.md).
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "2"
+        run.googleapis.com/cpu-throttling: "true"
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 60
+      serviceAccountName: cloud-run-deployer@softsrv-206519.iam.gserviceaccount.com
+      containers:
+        - image: __IMAGE__
+          ports:
+            - containerPort: 8080
+          # All app config (secret or not) lives in the Secret Manager secret
+          # chorus-env, a dotenv file mounted below at /etc/chorus/chorus.env.
+          # The app reads it itself with godotenv (cmd/app/envfile.go):
+          # ENV_FILE names the file, which must then exist. The runtime
+          # service account above needs roles/secretmanager.secretAccessor
+          # on chorus-env. See .env.example for the keys; production needs
+          # at least APP_BASE_URL, DATABASE_URL, JWT_SECRET, SMTP_HOST,
+          # SMTP_USERNAME, SMTP_PASSWORD and SMTP_FROM_EMAIL.
+          #
+          # A variable set here wins over the same key in the file, so only
+          # values tied to how Cloud Run runs the app are set inline.
+          env:
+            - name: ENV_FILE
+              value: /etc/chorus/chorus.env
+            - name: APP_ENV
+              value: production
+            # Cloud Run's front end is one proxy hop in front of the app; without
+            # this every client shares the front end's IP for rate limiting.
+            - name: TRUSTED_PROXY_COUNT
+              value: "1"
+            # Cloud Run blocks outbound port 25. The mailer (net/smtp
+            # SendMail) upgrades with STARTTLS but can't do implicit TLS, so
+            # use port 587, not 465.
+            - name: SMTP_PORT
+              value: "587"
+          volumeMounts:
+            - name: chorus-env
+              mountPath: /etc/chorus
+              readOnly: true
+          resources:
+            limits:
+              cpu: "1"
+              # Allowed only because CPU is throttled; with CPU always
+              # allocated Cloud Run requires at least 512Mi.
+              memory: 128Mi
+          # /ready pings the database, so a revision that can't reach it
+          # (wrong DATABASE_URL, secret, or network) never takes traffic and
+          # the deploy fails instead of going live broken.
+          startupProbe:
+            timeoutSeconds: 5
+            periodSeconds: 5
+            failureThreshold: 6
+            httpGet:
+              path: /ready
+              port: 8080
+      volumes:
+        # The latest version of chorus-env, as a single file. The app reads
+        # it once at startup, so a new secret version takes effect on the
+        # next deploy or instance restart. Optional Google sign-in/Calendar
+        # keys (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_TOKEN_KEY) go
+        # in the same file.
+        - name: chorus-env
+          secret:
+            secretName: chorus-env
+            items:
+              - key: latest
+                path: chorus.env

@@ -36,7 +36,7 @@ make migrate-roundtrip-test # round-trip migrations test (down -all then up)
 make test-system        # system tests: build the stylesheet (needs tailwindcss), run the real app binary against Postgres and a capture SMTP server
 make test-system-image  # same tests against the built Docker image (Linux-only: host networking)
 make lint               # pinned golangci-lint with the repo's .golangci.yml
-make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtures, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, JS, integration, system tests, govulncheck and secret-scan (everything CI's `ci` job runs; the image workflows also run the system tests against the built image)
+make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtures, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, JS, integration, system tests, govulncheck and secret-scan (everything CI's check jobs run, gated by its `ci` job; the image workflows also run the system tests against the built image)
 ```
 
 ## Migrations
@@ -49,7 +49,15 @@ Migration `000028_google_calendar_failure_metadata` also requires a no-overlap d
 
 ## CI and images
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the full test suite and system tests (job `ci`) against Postgres on pushes to `main` and on every pull request before any image build or push. CI runs gitleaks via `make secret-scan` and `.gitleaks.toml` holds the dev/test allowlist. Fixtures and config must use obviously fake values or be added to `.gitleaks.toml` on purpose. Both image jobs (PR build-only and `main` build-push) run the system tests against the built image beside Postgres and a capture SMTP server. Passing merges to `main` push the tested image (`trriplejay/chorus:latest` and `trriplejay/chorus:sha-<commit>`) to Docker Hub only after they pass. The repo needs the secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD` (a Docker Hub access token).
+GitHub Actions (`.github/workflows/ci.yml`) runs the full test suite and system tests against Postgres on pushes to `main` and on every pull request, as parallel jobs (`lint`, `go-lint`, `unit`, `integration`, `systest`) gated by a final `ci` job, which is the required status check. The PR image build runs alongside them; the `main` image build and push waits for `ci`. CI runs gitleaks via `make secret-scan` and `.gitleaks.toml` holds the dev/test allowlist. Fixtures and config must use obviously fake values or be added to `.gitleaks.toml` on purpose. Both image jobs (PR build-only and `main` build-push) run the system tests against the built image beside Postgres and a capture SMTP server. Passing merges to `main` push the tested image (`trriplejay/chorus:latest` and `trriplejay/chorus:sha-<commit>`) to Docker Hub only after they pass. The repo needs the secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD` (a Docker Hub access token).
+
+## Deploying (Cloud Run)
+
+After `docker-build-push` succeeds on `main`, the `deploy` job in `ci.yml` deploys that exact image (`trriplejay/chorus:sha-<commit>`) to the Cloud Run service `chorus` in `us-central1`. It renders `deploy/service.yaml` with the image and applies it with `gcloud run services replace`, which also creates the service on the first deploy. `deploy/service.yaml` holds the whole service config, so a console edit that isn't copied into it is lost on the next deploy. The job runs in the GitHub environment `production` and needs the secret `GCP_ACCOUNT_JSON` (the same deployer service-account key rowbot uses). It fails if `deploy/service.yaml` contains a `__SET_ME__` value.
+
+App config comes from one Secret Manager secret, `chorus-env`: a dotenv file (same keys as `.env.example`) that Cloud Run mounts at `/etc/chorus/chorus.env`. `ENV_FILE` points the app at that file, which it reads with godotenv at startup. Production needs at least `APP_BASE_URL`, `DATABASE_URL`, `JWT_SECRET`, `SMTP_HOST`, `SMTP_USERNAME`, `SMTP_PASSWORD` and `SMTP_FROM_EMAIL` in it, plus the optional `GOOGLE_*` keys. `deploy/service.yaml` sets only `ENV_FILE`, `APP_ENV`, `TRUSTED_PROXY_COUNT` and `SMTP_PORT` inline, and those override the same keys in the file. To change config, add a new version of `chorus-env` and redeploy (or restart the instance). The runtime service account needs `roles/secretmanager.secretAccessor` on `chorus-env`. The service runs exactly one always-on instance, because the rate limiters live in memory and the background sweeps (quest expiry, rollover, token cleanup) need CPU between requests. The startup probe is `/ready`, so a revision that can't reach the database never takes traffic.
+
+Deploys don't run migrations. Run `make migrate-up` with `DATABASE_URL` set to the production URL before you merge a change that needs a migration. For a no-overlap migration (`000027`, `000028`), add required reviewers to the `production` environment so the deploy waits while you migrate. Cloud Run still overlaps old and new revisions for a moment during rollout.
 
 ## Review
 
