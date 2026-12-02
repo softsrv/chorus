@@ -6,8 +6,10 @@
 # here.
 #
 # The deploy job substitutes the __IMAGE__ placeholder with the image it just
-# tested and pushed (docker.io/trriplejay/chorus:sha-<commit>). Don't fill it
-# in by hand. The deploy job refuses to run while any SET_ME placeholder
+# tested and pushed to Docker Hub (trriplejay/chorus:sha-<commit>), pulled
+# through the Artifact Registry remote repository that proxies Docker Hub
+# (us-central1-docker.pkg.dev/softsrv-206519/dockerhub/...). Don't fill it in
+# by hand. The deploy job refuses to run while any SET_ME placeholder
 # remains in this file.
 #
 # Reference: https://cloud.google.com/run/docs/reference/yaml/v1
