@@ -7,8 +7,8 @@
 #
 # The deploy job substitutes the __IMAGE__ placeholder with the image it just
 # tested and pushed (docker.io/trriplejay/chorus:sha-<commit>). Don't fill it
-# in by hand. Values marked __SET_ME__ must be filled in before the first
-# deploy; the deploy job refuses to run while any remain.
+# in by hand. The deploy job refuses to run while any SET_ME placeholder
+# remains in this file.
 #
 # Reference: https://cloud.google.com/run/docs/reference/yaml/v1
 apiVersion: serving.knative.dev/v1
@@ -40,64 +40,35 @@ spec:
         - image: __IMAGE__
           ports:
             - containerPort: 8080
-          # The app reads its config from environment variables only (the
-          # image ships no .env and ENV_FILE is unset). Non-secret values sit
-          # inline; secrets come from Secret Manager. The runtime service
-          # account above needs roles/secretmanager.secretAccessor on each
-          # chorus-* secret.
+          # All app config (secret or not) lives in the Secret Manager secret
+          # chorus-env, a dotenv file mounted below at /etc/chorus/chorus.env.
+          # The app reads it itself with godotenv (cmd/app/envfile.go):
+          # ENV_FILE names the file, which must then exist. The runtime
+          # service account above needs roles/secretmanager.secretAccessor
+          # on chorus-env. See .env.example for the keys; production needs
+          # at least APP_BASE_URL, DATABASE_URL, JWT_SECRET, SMTP_HOST,
+          # SMTP_USERNAME, SMTP_PASSWORD and SMTP_FROM_EMAIL.
+          #
+          # A variable set here wins over the same key in the file, so only
+          # values tied to how Cloud Run runs the app are set inline.
           env:
+            - name: ENV_FILE
+              value: /etc/chorus/chorus.env
             - name: APP_ENV
               value: production
-            # Public URL of the web client, used to build links in emails.
-            - name: APP_BASE_URL
-              value: __SET_ME__
             # Cloud Run's front end is one proxy hop in front of the app; without
             # this every client shares the front end's IP for rate limiting.
             - name: TRUSTED_PROXY_COUNT
               value: "1"
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: chorus-database-url
-                  key: latest
-            - name: JWT_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: chorus-jwt-secret
-                  key: latest
             # Cloud Run blocks outbound port 25. The mailer (net/smtp
             # SendMail) upgrades with STARTTLS but can't do implicit TLS, so
             # use port 587, not 465.
-            - name: SMTP_HOST
-              value: __SET_ME__
             - name: SMTP_PORT
               value: "587"
-            - name: SMTP_USERNAME
-              value: __SET_ME__
-            - name: SMTP_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: chorus-smtp-password
-                  key: latest
-            - name: SMTP_FROM_EMAIL
-              value: __SET_ME__
-            - name: SMTP_FROM_NAME
-              value: Chorus
-            # Google sign-in and Calendar are optional. To enable them, create
-            # the two secrets and uncomment this block. A secretKeyRef to a
-            # secret that doesn't exist fails the deploy.
-            # - name: GOOGLE_CLIENT_ID
-            #   value: __SET_ME__
-            # - name: GOOGLE_CLIENT_SECRET
-            #   valueFrom:
-            #     secretKeyRef:
-            #       name: chorus-google-client-secret
-            #       key: latest
-            # - name: GOOGLE_TOKEN_KEY
-            #   valueFrom:
-            #     secretKeyRef:
-            #       name: chorus-google-token-key
-            #       key: latest
+          volumeMounts:
+            - name: chorus-env
+              mountPath: /etc/chorus
+              readOnly: true
           resources:
             limits:
               cpu: "1"
@@ -112,3 +83,15 @@ spec:
             httpGet:
               path: /ready
               port: 8080
+      volumes:
+        # The latest version of chorus-env, as a single file. The app reads
+        # it once at startup, so a new secret version takes effect on the
+        # next deploy or instance restart. Optional Google sign-in/Calendar
+        # keys (GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_TOKEN_KEY) go
+        # in the same file.
+        - name: chorus-env
+          secret:
+            secretName: chorus-env
+            items:
+              - key: latest
+                path: chorus.env
