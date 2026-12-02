@@ -229,8 +229,8 @@ type config struct {
 func mustLoadConfig() config {
 	getenv, err := withEnvFile(os.LookupEnv)
 	if err != nil {
-		slog.Error("configuration error", "error", err)
-		os.Exit(1)
+		slog.LogAttrs(context.Background(), slog.LevelError, "configuration error", slog.Any("error", err))
+		os.Exit(1) //nolint:forbidigo // The process cannot start without its environment file.
 	}
 	cfg, err := loadConfig(getenv, slog.Default())
 	if err != nil {
