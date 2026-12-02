@@ -94,8 +94,8 @@ func (v *idTokenVerifier) verify(ctx context.Context, raw string) (googleUserInf
 	}
 	var c googleIDClaims
 	_, err := jwt.ParseWithClaims(raw, &c, func(t *jwt.Token) (any, error) {
-		kid, _ := t.Header["kid"].(string)
-		if kid == "" {
+		kid, ok := t.Header["kid"].(string)
+		if !ok || kid == "" {
 			return nil, errors.New("token has no key id")
 		}
 		return v.key(ctx, kid)
@@ -185,7 +185,7 @@ func (v *idTokenVerifier) refresh(ctx context.Context, f *keyFetch) {
 	defer cancel()
 	keys, err := v.fetch(ctx)
 	if err != nil {
-		slog.ErrorContext(ctx, "google sign-in: fetch signing keys", "error", err)
+		slog.LogAttrs(ctx, slog.LevelError, "google sign-in: fetch signing keys", slog.Any("error", err))
 	}
 	v.mu.Lock()
 	if err != nil {
@@ -217,7 +217,7 @@ func (v *idTokenVerifier) fetch(ctx context.Context) (map[string]*rsa.PublicKey,
 	if err != nil {
 		return nil, fmt.Errorf("jwks request: %w", err)
 	}
-	defer resp.Body.Close()
+	defer closeGoogleResponse(ctx, resp.Body, "ID token keys")
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("jwks status %d", resp.StatusCode)
 	}
@@ -251,7 +251,7 @@ func (v *idTokenVerifier) fetch(ctx context.Context) (map[string]*rsa.PublicKey,
 func (g *GoogleSignIn) SignIn(ctx context.Context, idToken string, meta DeviceMeta) (TokenResult, error) {
 	user, err := g.signInUser(ctx, strings.TrimSpace(idToken))
 	if err != nil {
-		slog.WarnContext(ctx, "google sign-in refused", "error", err)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google sign-in refused", slog.Any("error", err))
 		return TokenResult{}, ErrGoogleSignInFailed
 	}
 	return g.authSvc.issueTokenPair(ctx, user, meta)

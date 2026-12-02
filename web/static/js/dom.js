@@ -165,9 +165,23 @@ export function form({ fields, submit, onSubmit, inline = false }) {
   return $form;
 }
 
+// Keep diagnostics bounded; the UI, not this sink, owns display copy.
+export function logClientError(operation, err) {
+  let record;
+  if (err instanceof ApiError && err.status === 0) {
+    record = { operation, cause: 'network' };
+  } else if (err instanceof ApiError && Number.isInteger(err.status) && err.status >= 100 && err.status <= 599) {
+    record = { operation, cause: 'http', status: err.status, code_present: typeof err.code === 'string' && err.code.trim().length > 0 };
+  } else {
+    const name = err instanceof Error && !(err instanceof ApiError) ? err.name : null;
+    record = { operation, cause: name === 'TypeError' || name === 'SyntaxError' ? name : 'Error' };
+  }
+  console.error(record);
+}
+
 export function showError($target, err, hints = {}) {
   if (!(err instanceof ApiError)) {
-    console.error(err);
+    logClientError('show_error', err);
     $target.replaceChildren(alertBox('error', String(err)));
     return;
   }
@@ -215,15 +229,17 @@ const redact = (v) => JSON.stringify(v, (k, val) => (k && SECRET_KEYS.test(k) &&
 // wires its Clear button. app.js calls it once per load.
 export function installApiLog() {
   const $log = document.getElementById('log');
-  setLogger(({ method, path, status, ms, request, response }) => {
+  setLogger(({ method, path, status, ms, request, response, diagnostic }) => {
     const ok = status >= 200 && status < 300;
-    const entry = el('li', { class: 'border-b border-base-300 pb-2' },
-      el('details', {},
-        el('summary', { class: 'cursor-pointer font-mono' },
-          el('span', { class: `badge badge-sm mr-1 ${ok ? 'badge-success' : 'badge-error'}`, text: status || 'ERR' }),
-          `${method} ${path} `, el('span', { class: 'opacity-50', text: `${ms}ms` })),
-        request !== undefined && el('pre', { class: 'bg-base-200 p-2 mt-1 overflow-x-auto', text: '→ ' + redact(request) }),
-        response !== null && response !== undefined && el('pre', { class: 'bg-base-200 p-2 mt-1 overflow-x-auto', text: '← ' + redact(response) })));
+    const entry = diagnostic
+      ? el('li', { class: 'border-b border-base-300 pb-2 font-mono', text: status === undefined ? diagnostic : `${diagnostic} (HTTP ${status})` })
+      : el('li', { class: 'border-b border-base-300 pb-2' },
+        el('details', {},
+          el('summary', { class: 'cursor-pointer font-mono' },
+            el('span', { class: `badge badge-sm mr-1 ${ok ? 'badge-success' : 'badge-error'}`, text: status || 'ERR' }),
+            `${method} ${path} `, el('span', { class: 'opacity-50', text: `${ms}ms` })),
+          request !== undefined && el('pre', { class: 'bg-base-200 p-2 mt-1 overflow-x-auto', text: '→ ' + redact(request) }),
+          response !== null && response !== undefined && el('pre', { class: 'bg-base-200 p-2 mt-1 overflow-x-auto', text: '← ' + redact(response) })));
     $log.prepend(entry);
     while ($log.children.length > 50) $log.lastChild.remove();
   });

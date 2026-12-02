@@ -32,26 +32,6 @@ const (
 	calBothScopes    = calScopeList + " " + calScopeEvents
 )
 
-// refreshHoldDeadline caps how long the fake parks a held refresh grant.
-const refreshHoldDeadline = 30 * time.Second
-
-// parkRefresh signals entered (never blocking) and then waits for hold to be
-// closed. The wait is bounded: it also ends when the request is cancelled or
-// after refreshHoldDeadline, so a test that failed before it closed hold
-// never leaves server cleanup waiting forever. Callers must not hold a lock
-// the test needs while it waits.
-func parkRefresh(r *http.Request, hold <-chan struct{}, entered chan<- struct{}) {
-	select {
-	case entered <- struct{}{}:
-	default:
-	}
-	select {
-	case <-hold:
-	case <-r.Context().Done():
-	case <-time.After(refreshHoldDeadline):
-	}
-}
-
 // calendarKey is the 32-byte token key the test service encrypts with.
 var calendarKey = []byte("0123456789abcdef0123456789abcdef")
 
@@ -65,10 +45,11 @@ type codeExchange struct {
 // fakeCalendarGoogle serves Google's token endpoint (code exchange and
 // refresh) and revoke endpoint, counting hits on each.
 type fakeCalendarGoogle struct {
-	srv         *httptest.Server
-	codeHits    atomic.Int64
-	refreshHits atomic.Int64
-	revokeHits  atomic.Int64
+	refreshPause *calendarRefreshPause // immutable; only set before starting the fake
+	srv          *httptest.Server
+	codeHits     atomic.Int64
+	refreshHits  atomic.Int64
+	revokeHits   atomic.Int64
 
 	mu            sync.Mutex
 	tokenStatus   int    // code exchange: 0 = 200
@@ -82,11 +63,6 @@ type fakeCalendarGoogle struct {
 	issued        []string // access tokens handed out, in order
 	refreshedWith []string // refresh tokens sent to the refresh endpoint
 	exchanges     []codeExchange
-	// refreshHold, when set, parks every refresh grant after it is counted
-	// (signalling refreshEntered first) until refreshHold is closed, the request is cancelled or
-	// refreshHoldDeadline passes.
-	refreshHold    chan struct{}
-	refreshEntered chan struct{}
 	// Google account identity, for the tokeninfo endpoint: codeSub is the
 	// account a code exchange's access token belongs to; refreshSubs maps a
 	// refresh token to its account, and tokens minted from it carry that sub.
@@ -95,17 +71,45 @@ type fakeCalendarGoogle struct {
 	accessSubs  map[string]string // access token -> sub, filled as issued
 }
 
+type calendarRefreshPause struct {
+	entered, release chan struct{}
+	onEntry          sync.Once
+	timedOut         atomic.Bool
+}
+
+func (p *calendarRefreshPause) wait(ctx context.Context) bool {
+	p.onEntry.Do(func() { close(p.entered) })
+	select {
+	case <-p.release:
+		return true
+	case <-ctx.Done():
+	case <-time.After(3 * time.Second):
+	}
+	p.timedOut.Store(true)
+	return false
+}
+
 func newFakeCalendarGoogle(t *testing.T) *fakeCalendarGoogle {
 	t.Helper()
-	f := &fakeCalendarGoogle{grantedScope: calBothScopes, refreshToken: "refresh-" + uuid.NewString(),
+	return newFakeCalendarGoogleWithPause(t, nil)
+}
+
+func newFakeCalendarGoogleWithPause(t *testing.T, pause *calendarRefreshPause) *fakeCalendarGoogle {
+	t.Helper()
+	f := &fakeCalendarGoogle{refreshPause: pause, grantedScope: calBothScopes, refreshToken: "refresh-" + uuid.NewString(),
 		codeSub: "google-sub-A", refreshSubs: map[string]string{}, accessSubs: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
+		grant := r.Form.Get("grant_type")
+		if grant == "refresh_token" && f.refreshPause != nil && !f.refreshPause.wait(r.Context()) {
+			w.WriteHeader(http.StatusGatewayTimeout)
+			return
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
-		switch r.Form.Get("grant_type") {
+		switch grant {
 		case "authorization_code":
 			f.codeHits.Add(1)
 			clientID, clientSecret, _ := r.BasicAuth()
@@ -148,11 +152,6 @@ func newFakeCalendarGoogle(t *testing.T) *fakeCalendarGoogle {
 		case "refresh_token":
 			f.refreshHits.Add(1)
 			f.refreshedWith = append(f.refreshedWith, r.Form.Get("refresh_token"))
-			if hold, entered := f.refreshHold, f.refreshEntered; hold != nil {
-				f.mu.Unlock()
-				parkRefresh(r, hold, entered)
-				f.mu.Lock()
-			}
 			if f.refreshStatus != 0 && f.refreshStatus != http.StatusOK {
 				w.WriteHeader(f.refreshStatus)
 				if f.refreshError != "" {
@@ -416,20 +415,20 @@ func (s *calendarServer) seedConnection(userID uuid.UUID, access, refresh, level
 	ae, _ := s.cipher.Encrypt(access)
 	re, _ := s.cipher.Encrypt(refresh)
 	q := db.New(s.pool)
-	if _, err := q.UpsertGoogleCalendarConnection(ctx, db.UpsertGoogleCalendarConnectionParams{
+	conn, err := q.UpsertGoogleCalendarConnection(ctx, db.UpsertGoogleCalendarConnectionParams{
 		ID: uuid.Must(uuid.NewV7()), UserID: userID, AccessTokenEnc: ae, RefreshTokenEnc: re,
 		TokenExpiry: pgtype.Timestamptz{Time: expiry, Valid: true}, AccessLevel: level,
-	}); err != nil {
+	})
+	if err != nil {
 		s.t.Fatalf("seed connection: %v", err)
 	}
 	if broken {
-		if _, err := q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
-			UserID:          userID,
-			FailureCause:    pgtype.Text{String: "invalid_grant", Valid: true},
-			FailureActor:    pgtype.Text{String: "connecting_member", Valid: true},
-			RefreshTokenEnc: re,
-		}); err != nil {
-			s.t.Fatalf("mark broken: %v", err)
+		n, err := q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
+			UserID: userID, RefreshTokenEnc: conn.RefreshTokenEnc,
+			BrokenCause: pgtype.Text{String: "refresh_grant_rejected", Valid: true},
+		})
+		if err != nil || n != 1 {
+			s.t.Fatalf("mark broken: rows=%d, error=%v", n, err)
 		}
 	}
 }

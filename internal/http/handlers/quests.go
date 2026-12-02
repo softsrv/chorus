@@ -135,7 +135,7 @@ func (h *QuestHandler) List(w http.ResponseWriter, r *http.Request) {
 		next := p.Offset + len(quests)
 		resp.NextOffset = &next
 	}
-	respond.JSON(w, http.StatusOK, resp)
+	respond.JSON(r.Context(), w, http.StatusOK, resp)
 }
 
 // Get returns one quest.
@@ -149,7 +149,7 @@ func (h *QuestHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toQuest(quest))
+	respond.JSON(r.Context(), w, http.StatusOK, toQuest(quest))
 }
 
 // Create adds a quest.
@@ -167,7 +167,7 @@ func (h *QuestHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusCreated, toQuest(quest))
+	respond.JSON(r.Context(), w, http.StatusCreated, toQuest(quest))
 }
 
 // Update replaces a quest's editable fields.
@@ -185,7 +185,7 @@ func (h *QuestHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toQuest(quest))
+	respond.JSON(r.Context(), w, http.StatusOK, toQuest(quest))
 }
 
 // Delete removes a quest.
@@ -220,7 +220,7 @@ func (h *QuestHandler) CopyFromLibrary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusCreated, toQuest(quest))
+	respond.JSON(r.Context(), w, http.StatusCreated, toQuest(quest))
 }
 
 // questActionRequest is the body of a member's quest action: the acting
@@ -264,7 +264,7 @@ func (h *QuestHandler) Accept(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toQuest(quest))
+	respond.JSON(r.Context(), w, http.StatusOK, toQuest(quest))
 }
 
 // memberAction runs one of the acting member's quest actions (abandon, mark
@@ -284,7 +284,7 @@ func (h *QuestHandler) memberAction(w http.ResponseWriter, r *http.Request,
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toQuest(quest))
+	respond.JSON(r.Context(), w, http.StatusOK, toQuest(quest))
 }
 
 // Abandon puts the acting member's quest back in the pool:
@@ -347,7 +347,7 @@ func (h *QuestHandler) Share(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toQuest(quest))
+	respond.JSON(r.Context(), w, http.StatusOK, toQuest(quest))
 }
 
 // Pending lists the completions waiting for approval, one per mark-done,
@@ -363,7 +363,7 @@ func (h *QuestHandler) Pending(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[pendingCompletionJSON]{Items: mapSlice(rows, toPendingCompletion)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[pendingCompletionJSON]{Items: mapSlice(rows, toPendingCompletion)})
 }
 
 func parseCompletionIDs(w http.ResponseWriter, r *http.Request) (hid, cid uuid.UUID, ok bool) {
@@ -439,7 +439,7 @@ func (h *QuestHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, approveResponse{
+	respond.JSON(r.Context(), w, http.StatusOK, approveResponse{
 		Completion:   toCompletion(completion),
 		Member:       toFamilyMember(member),
 		ComboBonuses: mapSlice(bonuses, toComboAward),
@@ -461,7 +461,7 @@ func (h *QuestHandler) Reject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, completionResponse{Completion: toCompletion(completion)})
+	respond.JSON(r.Context(), w, http.StatusOK, completionResponse{Completion: toCompletion(completion)})
 }
 
 // Library lists the global quest library.
@@ -471,5 +471,5 @@ func (h *QuestHandler) Library(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[libraryQuestJSON]{Items: mapSlice(items, toLibraryQuest)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[libraryQuestJSON]{Items: mapSlice(items, toLibraryQuest)})
 }

@@ -23,6 +23,8 @@ Single Page Application (SPA) frameworks (React, Vue, Angular) and heavy client 
    - Section modules import flat utility modules (`api.js`, `state.js`, `dom.js`) but never import `app.js`.
    - Web client scripts remain strictly within `web/` and do not leak into backend packages.
 
+The family app (`web/app/`, served at `/app/`) is held to the same decision: vanilla ES modules, no framework or bundler, hand-written CSS (no Tailwind build), fonts self-hosted because `font-src` is `'self'`, and API data inserted with `textContent` only. Per-element animation delays and progress widths are set through the CSSOM (`el.style.x = …`), which the CSP allows; `style=` attributes are not.
+
 ## Consequences
 
 - Attack surface for XSS is minimized structurally via browser-enforced CSP and DOM textContent usage.
@@ -33,5 +35,6 @@ Single Page Application (SPA) frameworks (React, Vue, Angular) and heavy client 
 
 - `internal/http/middleware/securityheaders_test.go`: `TestSecurityHeaders_CSPDirectives`
 - `web/client_guards_test.go`: `TestClient_NoInlineMarkupStylesOrScripts`, `TestClientFiles_UnderSizeBar`, `TestClientJS_ImportGraph`
+- `web/app_guards_test.go`: the same rules for the family app (`web/app/`): `TestApp_NoInlineMarkupStylesOrScripts`, `TestApp_ReferencedAssetsExist`, `TestApp_PinsNeverPersisted`, `TestApp_FilesUnderSizeBar`, `TestApp_ImportGraph`
 - `internal/archtest/boundaries_test.go`: `TestWebClientImportsStayInWeb`
 - `Makefile`: `test-js` (`node --test web/jstest/*.test.mjs`)

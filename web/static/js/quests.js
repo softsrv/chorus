@@ -1,6 +1,6 @@
 import { api, ApiError } from './api.js';
 import { state } from './state.js';
-import { action, alertBox, card, el, fmtDate, fmtDay, form, showError } from './dom.js';
+import { action, alertBox, card, el, fmtDate, fmtDay, form, showError, logClientError } from './dom.js';
 import { activeMemberAction, adminRequest, confirmClick, isAdminPinError, managementUnlocked, managementVisible, memberActionFailed, pinForm, unlockAdmin } from './household.js';
 
 // Quest list partitions come only from the server's fields: available says the
@@ -109,7 +109,7 @@ async function loadCombosData(h, firstPage) {
     }
     return { combos: comboPage.items || [], quests: all, error: null };
   } catch (err) {
-    console.error(err);
+    logClientError('load_combos', err);
     return { combos: [], quests: [], error: 'Could not load combos. Reload to try again.' };
   }
 }
@@ -145,16 +145,16 @@ async function takeCard(h, quests, members, rerender, member = state.activeMembe
   // same rules: once per selection, its own failure shown only in its own
   // section, a wrong_pin handed to memberActionFailed.
   if (state.memberHistory?.member !== member) {
-    const read = (path, label) => api('GET', `/households/${h.id}/family-members/${member.id}/${path}`, undefined, {
+    const read = (path, label, operation) => api('GET', `/households/${h.id}/family-members/${member.id}/${path}`, undefined, {
       headers: { 'X-Member-PIN': member.pin ?? '' },
     }).then(
       (res) => ({ items: res?.items || [], error: null, failure: null }),
       (err) => {
         if (err instanceof ApiError && err.code === 'wrong_pin') return { items: [], error: null, failure: err };
-        console.error(label, err);
+        logClientError(operation, err);
         return { items: [], error: `Could not load ${label}. Reload to try again.`, failure: null };
       });
-    const ready = Promise.all([read('points-history', 'points history'), read('reward-history', 'reward history')])
+    const ready = Promise.all([read('points-history', 'points history', 'member_points_history'), read('reward-history', 'reward history', 'member_reward_history')])
       .then(([points, rewards]) => ({ points, rewards, failure: points.failure || rewards.failure }));
     state.memberHistory = { member, ready };
   }
@@ -173,7 +173,7 @@ async function takeCard(h, quests, members, rerender, member = state.activeMembe
   const upcoming = await api('GET', `/households/${h.id}/family-members/${member.id}/upcoming-quests`).then(
     (res) => ({ items: res?.items || [], error: null }),
     (err) => {
-      console.error('upcoming quests', err);
+      logClientError('member_upcoming_quests', err);
       return { items: [], error: 'Could not load upcoming quests. Reload to try again.' };
     },
   );
@@ -446,7 +446,7 @@ async function approvalsCard(h, members, rerender) {
   if (rRead.status === 'fulfilled') {
     pendingRewards = rRead.value.items || [];
   } else {
-    console.error(rRead.reason);
+    logClientError('quest_reward_requests', rRead.reason);
     rewardsError = alertBox('error', `Could not load reward requests: ${rRead.reason?.message || rRead.reason}`);
   }
 

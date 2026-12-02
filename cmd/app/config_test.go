@@ -19,16 +19,16 @@ func requiredEnv() map[string]string {
 	}
 }
 
-func load(t *testing.T, env map[string]string) (config, error, string) {
+func load(t *testing.T, env map[string]string) (config, string, error) {
 	t.Helper()
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
 	cfg, err := loadConfig(func(k string) string { return env[k] }, logger)
-	return cfg, err, buf.String()
+	return cfg, buf.String(), err
 }
 
 func TestLoadConfig_GoogleUnsetIsDisabled(t *testing.T) {
-	cfg, err, logs := load(t, requiredEnv())
+	cfg, logs, err := load(t, requiredEnv())
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestLoadConfig_GoogleOnlyOneOfIDSecretStaysDisabledAndWarns(t *testing.T) {
 	for _, key := range []string{"GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"} {
 		env := requiredEnv()
 		env[key] = "x"
-		cfg, err, logs := load(t, env)
+		cfg, logs, err := load(t, env)
 		if err != nil {
 			t.Fatalf("%s: loadConfig: %v", key, err)
 		}
@@ -64,7 +64,7 @@ func TestLoadConfig_GoogleBothSetIsEnabled(t *testing.T) {
 	env := requiredEnv()
 	env["GOOGLE_CLIENT_ID"] = "id"
 	env["GOOGLE_CLIENT_SECRET"] = "secret"
-	cfg, err, logs := load(t, env)
+	cfg, logs, err := load(t, env)
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestLoadConfig_GoogleAudienceList(t *testing.T) {
 			env["GOOGLE_CLIENT_SECRET"] = "secret"
 			env["GOOGLE_IOS_CLIENT_ID"] = tc.ios
 			env["GOOGLE_ANDROID_CLIENT_ID"] = tc.android
-			cfg, err, logs := load(t, env)
+			cfg, logs, err := load(t, env)
 			if err != nil {
 				t.Fatalf("loadConfig: %v", err)
 			}
@@ -111,12 +111,12 @@ func TestLoadConfig_GoogleAudienceList(t *testing.T) {
 func TestLoadConfig_RequiredVarsStillRequired(t *testing.T) {
 	env := requiredEnv()
 	delete(env, "SMTP_HOST")
-	if _, err, _ := load(t, env); err == nil {
+	if _, _, err := load(t, env); err == nil {
 		t.Fatal("expected error for missing SMTP_HOST")
 	}
 	env = requiredEnv()
 	env["JWT_SECRET"] = "short"
-	if _, err, _ := load(t, env); err == nil {
+	if _, _, err := load(t, env); err == nil {
 		t.Fatal("expected error for short JWT_SECRET")
 	}
 }
@@ -125,14 +125,14 @@ func TestLoadConfig_GoogleTokenKeyValidation(t *testing.T) {
 	// Wrong decoded length (16 bytes base64)
 	env := requiredEnv()
 	env["GOOGLE_TOKEN_KEY"] = base64.StdEncoding.EncodeToString(make([]byte, 16))
-	if _, err, _ := load(t, env); err == nil || !strings.Contains(err.Error(), "GOOGLE_TOKEN_KEY must be standard base64 of 32 bytes") {
+	if _, _, err := load(t, env); err == nil || !strings.Contains(err.Error(), "GOOGLE_TOKEN_KEY must be standard base64 of 32 bytes") {
 		t.Fatalf("expected 32-byte error for 16-byte key, got %v", err)
 	}
 
 	// Undecodable base64
 	env = requiredEnv()
 	env["GOOGLE_TOKEN_KEY"] = "not base64!!"
-	if _, err, _ := load(t, env); err == nil || !strings.Contains(err.Error(), "GOOGLE_TOKEN_KEY must be standard base64 of 32 bytes") {
+	if _, _, err := load(t, env); err == nil || !strings.Contains(err.Error(), "GOOGLE_TOKEN_KEY must be standard base64 of 32 bytes") {
 		t.Fatalf("expected base64 error for invalid key, got %v", err)
 	}
 
@@ -142,7 +142,7 @@ func TestLoadConfig_GoogleTokenKeyValidation(t *testing.T) {
 	env["GOOGLE_CLIENT_ID"] = "id"
 	env["GOOGLE_CLIENT_SECRET"] = "secret"
 	env["GOOGLE_TOKEN_KEY"] = key32
-	cfg, err, logs := load(t, env)
+	cfg, logs, err := load(t, env)
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
@@ -159,7 +159,7 @@ func TestLoadConfig_GoogleTokenKeyValidation(t *testing.T) {
 	// Valid 32-byte key without id / secret -> CalendarDisabled, no error
 	env = requiredEnv()
 	env["GOOGLE_TOKEN_KEY"] = key32
-	cfg, err, logs = load(t, env)
+	cfg, logs, err = load(t, env)
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}

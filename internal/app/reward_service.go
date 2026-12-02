@@ -331,7 +331,7 @@ func (s *RewardService) Approve(ctx context.Context, userID, householdID, redemp
 	if err != nil {
 		return db.RewardRedemption{}, db.FamilyMember{}, fmt.Errorf("begin approve redemption: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 
 	red, err := lockPendingRedemption(ctx, qtx, householdID, redemptionID)
@@ -379,7 +379,7 @@ func (s *RewardService) Reject(ctx context.Context, userID, householdID, redempt
 	if err != nil {
 		return db.RewardRedemption{}, fmt.Errorf("begin reject redemption: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 
 	if _, err := lockPendingRedemption(ctx, qtx, householdID, redemptionID); err != nil {

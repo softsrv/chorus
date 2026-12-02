@@ -93,7 +93,7 @@ func NewAuthService(q *db.Queries, pool pgxBeginner, mailer email.Mailer, cfg Au
 	// leave it nil; Login handles that by skipping the comparison.
 	dummyHash, err := bcrypt.GenerateFromPassword([]byte("timing-equalizer-not-a-real-password"), cfg.BCryptCost)
 	if err != nil {
-		slog.Error("generate dummy password hash", "error", err)
+		slog.LogAttrs(context.Background(), slog.LevelError, "generate dummy password hash", slog.Any("error", err))
 	}
 
 	return &AuthService{
@@ -164,7 +164,7 @@ func (s *AuthService) Register(ctx context.Context, rawEmail, password, displayN
 			subj, html, text := email.AccountExistsEmail(s.cfg.AppName, s.cfg.AppBaseURL+"/forgot-password")
 			s.goSend(func() {
 				if sendErr := s.mailer.Send(normalizedEmail, subj, html, text); sendErr != nil {
-					slog.Error("send account exists email", "error", sendErr)
+					slog.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "send account exists email", slog.Any("error", sendErr))
 				}
 			})
 			return nil
@@ -174,7 +174,7 @@ func (s *AuthService) Register(ctx context.Context, rawEmail, password, displayN
 
 	s.goSend(func() {
 		if sendErr := s.sendVerificationEmail(context.Background(), user); sendErr != nil {
-			slog.Error("send verification email", "error", sendErr, "user_id", user.ID)
+			slog.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "send verification email", slog.Any("error", sendErr), slog.Any("user_id", user.ID))
 		}
 	})
 
@@ -191,7 +191,7 @@ func (s *AuthService) Login(ctx context.Context, rawEmail, password string, meta
 			// Spend comparable time to the real-password path so response
 			// latency doesn't reveal whether the email is registered.
 			if s.dummyHash != nil {
-				_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(password))
+				_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(password)) //nolint:errcheck // This comparison equalizes timing; login is refused regardless of its result.
 			}
 			return TokenResult{}, ErrInvalidCredentials
 		}
@@ -204,7 +204,7 @@ func (s *AuthService) Login(ctx context.Context, rawEmail, password string, meta
 	// such an account must neither count nor lock it.
 	if !hasPassword(user) {
 		if s.dummyHash != nil {
-			_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(password))
+			_ = bcrypt.CompareHashAndPassword(s.dummyHash, []byte(password)) //nolint:errcheck // This comparison equalizes timing; login is refused regardless of its result.
 		}
 		return TokenResult{}, ErrInvalidCredentials
 	}
@@ -216,7 +216,7 @@ func (s *AuthService) Login(ctx context.Context, rawEmail, password string, meta
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash.String), []byte(password)); err != nil {
 		if incrErr := s.q.IncrementFailedLoginAttempts(ctx, user.ID); incrErr != nil {
-			slog.Error("increment failed login attempts", "user_id", user.ID, "error", incrErr)
+			slog.LogAttrs(ctx, slog.LevelError, "increment failed login attempts", slog.Any("user_id", user.ID), slog.Any("error", incrErr))
 		}
 		if user.FailedLoginAttempts+1 >= maxFailedLoginAttempts {
 			lockedUntil := time.Now().Add(lockDuration)
@@ -224,14 +224,14 @@ func (s *AuthService) Login(ctx context.Context, rawEmail, password string, meta
 				ID:          user.ID,
 				LockedUntil: pgtype.Timestamptz{Time: lockedUntil, Valid: true},
 			}); lockErr != nil {
-				slog.Error("lock account", "user_id", user.ID, "error", lockErr)
+				slog.LogAttrs(ctx, slog.LevelError, "lock account", slog.Any("user_id", user.ID), slog.Any("error", lockErr))
 			}
 		}
 		return TokenResult{}, ErrInvalidCredentials
 	}
 
 	if err := s.q.ResetLoginAttempts(ctx, user.ID); err != nil {
-		slog.Error("reset login attempts", "error", err, "user_id", user.ID)
+		slog.LogAttrs(ctx, slog.LevelError, "reset login attempts", slog.Any("error", err), slog.Any("user_id", user.ID))
 	}
 
 	return s.issueTokenPair(ctx, user, meta)
@@ -278,7 +278,7 @@ func (s *AuthService) Refresh(ctx context.Context, rawRefreshToken string, meta 
 		IpAddress:  meta.IPAddress,
 		UserAgent:  pgtype.Text{String: meta.UserAgent, Valid: meta.UserAgent != ""},
 	}); err != nil {
-		slog.Error("update refresh token last used", "token_id", rt.ID, "error", err)
+		slog.LogAttrs(ctx, slog.LevelError, "update refresh token last used", slog.Any("token_id", rt.ID), slog.Any("error", err))
 	}
 
 	tp, err := auth.IssueAccessToken(user.ID, rt.ID, s.cfg.JWTSecret, s.cfg.AccessExpiry)
@@ -339,7 +339,7 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, rawEmail string)
 	subj, html, text := email.PasswordResetEmail(s.cfg.AppName, resetURL)
 	s.goSend(func() {
 		if sendErr := s.mailer.Send(normalizedEmail, subj, html, text); sendErr != nil {
-			slog.Error("send reset email", "error", sendErr, "user_id", user.ID)
+			slog.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "send reset email", slog.Any("error", sendErr), slog.Any("user_id", user.ID))
 		}
 	})
 
@@ -377,7 +377,7 @@ func (s *AuthService) CompletePasswordReset(ctx context.Context, rawToken, newPa
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
 	// Claim the token first; the conditional update means a concurrent
@@ -471,7 +471,7 @@ func (s *AuthService) ChangePassword(ctx context.Context, userID, currentSession
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
 	if err := qtx.UpdatePasswordHash(ctx, db.UpdatePasswordHashParams{
@@ -528,7 +528,7 @@ func (s *AuthService) DeleteAccount(ctx context.Context, userID, currentSessionI
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
 	if err := qtx.DeleteSoleMemberHouseholds(ctx, userID); err != nil {
@@ -645,13 +645,13 @@ func (s *AuthService) sendVerificationEmail(ctx context.Context, user db.User) e
 func (s *AuthService) notifyPasswordChanged(ctx context.Context, userID uuid.UUID) {
 	user, err := s.q.GetUserByID(ctx, userID)
 	if err != nil {
-		slog.Error("get user after password change", "user_id", userID, "error", err)
+		slog.LogAttrs(ctx, slog.LevelError, "get user after password change", slog.Any("user_id", userID), slog.Any("error", err))
 		return
 	}
 	subj, html, text := email.PasswordChangedEmail(s.cfg.AppName)
 	s.goSend(func() {
 		if sendErr := s.mailer.Send(user.Email, subj, html, text); sendErr != nil {
-			slog.Error("send password changed email", "error", sendErr, "user_id", user.ID)
+			slog.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "send password changed email", slog.Any("error", sendErr), slog.Any("user_id", user.ID))
 		}
 	})
 }

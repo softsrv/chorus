@@ -1,11 +1,16 @@
 APP_NAME         := chorus
 BIN_DIR          := ./bin
 
-# Load .env if present (for local dev convenience)
--include .env
-export
+# The Makefile never reads .env (the app loads it itself; see ENV_FILE in
+# .env.example). The database URLs below default to the local docker compose
+# stack; set them in the environment to point elsewhere, e.g.
+# `DATABASE_URL=postgres://... make migrate-up` against production.
+DATABASE_URL      ?= postgres://chorus:chorus@localhost:5433/chorus?sslmode=disable
+TEST_DATABASE_URL ?= postgres://chorus:chorus@localhost:5433/chorus_test?sslmode=disable
+# Exported so integration and system tests (which read TEST_DATABASE_URL) see it.
+export TEST_DATABASE_URL
 
-.PHONY: dev run build test test-js test-integration test-system test-system-image test-cover boundaries fmt fmt-check vet lint vulncheck secret-scan mod-verify sqlc-check check \
+.PHONY: dev run build test test-js test-integration test-system test-system-image test-cover boundaries fmt fmt-check vet lint lint-fixtures vulncheck secret-scan mod-verify sqlc-check check \
         services-up services-down services-reset \
         daisyui-install tailwind tailwind-watch app \
         migrate-up migrate-down migrate-create migrate-status require-test-db migrate-test migrate-roundtrip-test \
@@ -83,7 +88,15 @@ vet:
 	go vet -tags systest ./...
 
 lint:
-	golangci-lint run
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --config .golangci.yml
+	@output=$$(go test -count=1 -v -run '^TestNoUncheckedTypeAssertions$$' ./internal/archtest/) || { printf '%s\n' "$$output"; exit 1; }; \
+	case "$$output" in \
+	  *'--- PASS: TestNoUncheckedTypeAssertions ('*) ;; \
+	  *) printf 'assertion guard did not run\n%s\n' "$$output"; exit 1 ;; \
+	esac
+
+lint-fixtures:
+	bash scripts/test-go-error-lint.sh
 
 vulncheck:
 	go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
@@ -96,7 +109,7 @@ mod-verify:
 	go mod download && go mod verify
 
 # Everything CI runs.
-check: boundaries vet test test-js test-integration test-system vulncheck secret-scan fmt-check sqlc-check mod-verify
+check: boundaries vet test test-js test-integration test-system vulncheck secret-scan fmt-check lint lint-fixtures sqlc-check mod-verify
 
 ## ── CSS ──────────────────────────────────────────────────────────────────────
 
@@ -125,11 +138,11 @@ migrate-up:
 migrate-down:
 	migrate -path db/migrations -database "$(DATABASE_URL)" down 1
 
-# Every target that touches the test database needs TEST_DATABASE_URL, from
-# .env (copy .env.example) or the environment. Fail fast with that, rather
-# than running migrate against an empty URL.
+# Every target that touches the test database needs a non-empty
+# TEST_DATABASE_URL (it defaults to the compose stack's chorus_test). Fail fast
+# if the environment blanked it, rather than running migrate against "".
 require-test-db:
-	@test -n "$(TEST_DATABASE_URL)" || { echo "TEST_DATABASE_URL is not set: set it in .env (see .env.example) or the environment" >&2; exit 1; }
+	@test -n "$(TEST_DATABASE_URL)" || { echo "TEST_DATABASE_URL is empty: unset it to use the local compose default, or set it in the environment" >&2; exit 1; }
 
 # Migrates the way CI does (go run, pinned), so no migrate binary is needed.
 migrate-test: require-test-db

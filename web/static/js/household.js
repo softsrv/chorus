@@ -1,6 +1,6 @@
 import { api, ApiError } from './api.js';
 import { state, views } from './state.js';
-import { action, el, form, toast } from './dom.js';
+import { action, el, form, toast, logClientError } from './dom.js';
 
 // The household view's shared controls: the active member and admin unlock
 // (held in state.js), the admin-gated request, the PIN forms and the member bar.
@@ -158,7 +158,7 @@ export function memberBar(h) {
         const m = (r.items || []).find((x) => x.id === shown.id);
         if (m && state.activeMember === shown) $who.textContent = `Viewing as: ${m.name} · ${m.points} points`;
       })
-      .catch((err) => console.error('member points', err)); // the name alone stays; the tab surfaces API errors
+      .catch((err) => logClientError('member_points', err)); // the name alone stays; the tab surfaces API errors
   };
   state.memberBarPoints = showPoints;
   showPoints();

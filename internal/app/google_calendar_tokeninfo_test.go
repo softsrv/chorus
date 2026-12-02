@@ -39,13 +39,19 @@ func tokenInfoFailingCalendar(t *testing.T, fail func(*http.Request) (*http.Resp
 		case "/token":
 			rec := httptest.NewRecorder()
 			rec.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(rec, `{"access_token":%q,"token_type":"Bearer","expires_in":3600}`, storedAccessSecret)
+			if _, err := fmt.Fprintf(rec, `{"access_token":%q,"token_type":"Bearer","expires_in":3600}`, storedAccessSecret); err != nil {
+				return nil, fmt.Errorf("write test token response: %w", err)
+			}
 			return rec.Result(), nil
 		case "/tokeninfo":
 			if r.Method != http.MethodPost || r.URL.RawQuery != "" {
 				t.Errorf("tokeninfo request %s %s: want POST with no query", r.Method, r.URL)
 			}
-			body, _ := io.ReadAll(r.Body)
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read revocation request: %v", err)
+				return nil, err
+			}
 			if !strings.Contains(string(body), "access_token=") {
 				t.Errorf("tokeninfo body %q carries no access_token", body)
 			}

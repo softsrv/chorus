@@ -131,7 +131,7 @@ func connectCalendar(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, access,
 		ClientID: "client-id", ClientSecret: "client-secret",
 		TokenURL: f.srv.URL + "/token", RevokeURL: f.srv.URL + "/revoke", APIBaseURL: f.srv.URL,
 	})
-	return app.NewFamilyCalendar(q, pool, gc)
+	return app.NewFamilyCalendar(q, gc)
 }
 
 // CLM-10: retiring Chorus's own event editing deletes no data. Rows in the

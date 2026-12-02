@@ -131,7 +131,7 @@ func newRefusalFixture(t *testing.T, prefix string, expired bool) *refusalFixtur
 	gc := app.NewGoogleCalendar(q, cipher, app.GoogleCalendarConfig{
 		ClientID: "id", ClientSecret: "secret", TokenURL: f.srv.URL + "/token", RevokeURL: f.srv.URL + "/revoke", APIBaseURL: f.srv.URL,
 	})
-	fx := &refusalFixture{t: t, pool: pool, google: f, gc: gc, fam: app.NewFamilyCalendar(q, pool, gc), user: createPasswordlessUser(t, pool, prefix), cipher: cipher}
+	fx := &refusalFixture{t: t, pool: pool, google: f, gc: gc, fam: app.NewFamilyCalendar(q, gc), user: createPasswordlessUser(t, pool, prefix), cipher: cipher}
 	fx.connect("access", "refresh", expired)
 	return fx
 }
@@ -179,29 +179,20 @@ func (fx *refusalFixture) listing(h uuid.UUID) (app.HouseholdEntries, error) {
 // requireClean asserts the row is usable with nothing recorded.
 func (fx *refusalFixture) requireClean(what string) {
 	fx.t.Helper()
-	if c := fx.row(); c.Broken || c.FailureCause.Valid || c.FailureActor.Valid || c.FailureCalendarID.Valid {
-		fx.t.Errorf("%s: row broken=%v %+v/%+v/%+v, want usable with nothing recorded", what, c.Broken, c.FailureCause, c.FailureActor, c.FailureCalendarID)
-	}
-}
-
-// requireRecord asserts a usable row with a setter record about cal.
-func (fx *refusalFixture) requireRecord(what, cause, cal string) {
-	fx.t.Helper()
-	c := fx.row()
-	if c.Broken || c.FailureCause.String != cause || c.FailureActor.String != "family_calendar_setter" || c.FailureCalendarID.String != cal {
-		fx.t.Errorf("%s: row broken=%v %+v/%+v/%+v, want usable %s / family_calendar_setter / %s", what, c.Broken, c.FailureCause, c.FailureActor, c.FailureCalendarID, cause, cal)
+	if c := fx.row(); c.Broken || c.BrokenCause.Valid || c.BrokenOwner.Valid {
+		fx.t.Errorf("%s: row broken=%v %+v/%+v, want usable with nothing recorded", what, c.Broken, c.BrokenCause, c.BrokenOwner)
 	}
 }
 
 // failRecordWrites makes every update of this user's row that changes broken
-// or the failure record fail, as a database error would.
+// or the broken cause fail, as a database error would.
 func failRecordWrites(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) {
 	t.Helper()
 	name := "fail_calrec_" + strings.ReplaceAll(userID.String(), "-", "")
 	if _, err := pool.Exec(calendarCtx(t), fmt.Sprintf(`
 CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF NEW.user_id = '%[2]s' AND (NEW.broken IS DISTINCT FROM OLD.broken OR NEW.failure_cause IS DISTINCT FROM OLD.failure_cause) THEN
+  IF NEW.user_id = '%[2]s' AND (NEW.broken IS DISTINCT FROM OLD.broken OR NEW.broken_cause IS DISTINCT FROM OLD.broken_cause) THEN
     RAISE EXCEPTION 'injected record failure';
   END IF;
   RETURN NEW;
@@ -215,9 +206,9 @@ CREATE TRIGGER %[1]s BEFORE UPDATE ON google_calendar_connections
 	})
 }
 
-// A refusal of a call made with a credential that a reconnect replaced while
-// the call was in flight records nothing on the reconnected row: it is no
-// error either. The Calendar call is held open (bounded), the reconnect
+// A 401 on a call made with a credential that a reconnect replaced while the
+// call was in flight records nothing on the reconnected row: it is no error
+// either. The Calendar call is held open (bounded), the reconnect
 // completes, then the old call answers.
 func TestIntegration_CalendarRefusalOfReplacedCredentialRecordsNothing(t *testing.T) {
 	for _, tc := range []struct {
@@ -225,7 +216,6 @@ func TestIntegration_CalendarRefusalOfReplacedCredentialRecordsNothing(t *testin
 		status int
 	}{
 		{"401 would break the connection", 401},
-		{"404 would record for the setter", 404},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// An expired token: the call's token is fresh, so a 401 is final.
@@ -275,63 +265,9 @@ func TestIntegration_CalendarRefusalOfReplacedCredentialRecordsNothing(t *testin
 	}
 }
 
-// A record about one household's calendar is not erased by a success on
-// another calendar, whether a listing or a Set; a success on the same
-// calendar clears it.
-func TestIntegration_CalendarRefusalClearedOnlyBySameCalendar(t *testing.T) {
-	fx := newRefusalFixture(t, "calmulti", false)
-	a := fx.household("A", "cal-a")
-	b := fx.household("B", "cal-b")
-	ctx := calendarCtx(t)
-
-	fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = 404 })
-	if res, err := fx.listing(a); err != nil || res.Status != app.FamilyCalendarBroken {
-		t.Fatalf("A listing = %+v, %v, want broken", res, err)
-	}
-	fx.requireRecord("after A's 404", "calendar_not_found", "cal-a")
-
-	if res, err := fx.listing(b); err != nil || res.Status != app.FamilyCalendarOK {
-		t.Fatalf("B listing = %+v, %v, want ok", res, err)
-	}
-	fx.requireRecord("after B's successful listing", "calendar_not_found", "cal-a")
-	if _, err := fx.fam.Set(ctx, fx.user.ID, b, "cal-b"); err != nil {
-		t.Fatalf("B set: %v", err)
-	}
-	fx.requireRecord("after B's Set", "calendar_not_found", "cal-a")
-
-	fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = 0 })
-	if res, err := fx.listing(a); err != nil || res.Status != app.FamilyCalendarOK {
-		t.Fatalf("A listing again = %+v, %v, want ok", res, err)
-	}
-	fx.requireClean("after A's own success")
-}
-
-// Set saves the selection and clears the record about it in one transaction:
-// when the clear fails the error surfaces and the previous selection and the
-// previous record are both still there.
-func TestIntegration_FamilyCalendarSetIsAtomicWithClear(t *testing.T) {
-	fx := newRefusalFixture(t, "calsetatomic", false)
-	h := fx.household("Atomic", "cal-a")
-	ctx := calendarCtx(t)
-	if _, err := fx.pool.Exec(ctx, `UPDATE google_calendar_connections
-		SET failure_cause = 'calendar_not_found', failure_actor = 'family_calendar_setter', failure_calendar_id = 'cal-b' WHERE user_id = $1`, fx.user.ID); err != nil {
-		t.Fatalf("seed record: %v", err)
-	}
-	failRecordWrites(t, fx.pool, fx.user.ID)
-
-	if _, err := fx.fam.Set(ctx, fx.user.ID, h, "cal-b"); err == nil {
-		t.Fatal("Set with a failing clear returned no error")
-	}
-	var sel string
-	if err := fx.pool.QueryRow(ctx, `SELECT calendar_id FROM household_calendars WHERE household_id = $1`, h).Scan(&sel); err != nil || sel != "cal-a" {
-		t.Errorf("selection after a failed Set = %q, %v, want the previous cal-a", sel, err)
-	}
-	fx.requireRecord("after a failed Set", "calendar_not_found", "cal-b")
-}
-
 // A failing record write reaches the caller of the real entrypoint, and
 // leaves the row as it was: a refresh Google rejects, a listing refused with
-// 404 (the calendar's record), a listing's own clear, and a calendar-list 401.
+// 401 and a calendar-list 401.
 func TestIntegration_CalendarRecordWriteFailureReachesCallers(t *testing.T) {
 	t.Run("refresh rejected (invalid_grant)", func(t *testing.T) {
 		fx := newRefusalFixture(t, "calfailrefresh", false)
@@ -347,16 +283,6 @@ func TestIntegration_CalendarRecordWriteFailureReachesCallers(t *testing.T) {
 			t.Error("Status with a failing mark returned no error")
 		}
 	})
-	t.Run("listing 404", func(t *testing.T) {
-		fx := newRefusalFixture(t, "calfaillist404", false)
-		h := fx.household("L", "cal-a")
-		fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = 404 })
-		failRecordWrites(t, fx.pool, fx.user.ID)
-		if res, err := fx.listing(h); err == nil {
-			t.Fatalf("listing = %+v with a failing record write, want an error", res)
-		}
-		fx.requireClean("after a failed record of a 404")
-	})
 	t.Run("listing 401", func(t *testing.T) {
 		fx := newRefusalFixture(t, "calfaillist401", true)
 		h := fx.household("L", "cal-a")
@@ -367,19 +293,6 @@ func TestIntegration_CalendarRecordWriteFailureReachesCallers(t *testing.T) {
 			t.Fatalf("listing = %+v with a failing mark, want an error", res)
 		}
 		fx.requireClean("after a failed mark of a 401")
-	})
-	t.Run("listing clear", func(t *testing.T) {
-		fx := newRefusalFixture(t, "calfailclear", false)
-		h := fx.household("C", "cal-a")
-		if _, err := fx.pool.Exec(calendarCtx(t), `UPDATE google_calendar_connections
-			SET failure_cause = 'calendar_forbidden', failure_actor = 'family_calendar_setter', failure_calendar_id = 'cal-a' WHERE user_id = $1`, fx.user.ID); err != nil {
-			t.Fatalf("seed record: %v", err)
-		}
-		failRecordWrites(t, fx.pool, fx.user.ID)
-		if res, err := fx.listing(h); err == nil {
-			t.Fatalf("listing = %+v with a failing clear, want an error", res)
-		}
-		fx.requireRecord("after a failed clear", "calendar_forbidden", "cal-a")
 	})
 	t.Run("calendar list 401", func(t *testing.T) {
 		fx := newRefusalFixture(t, "calfaillist", false)
@@ -392,139 +305,4 @@ func TestIntegration_CalendarRecordWriteFailureReachesCallers(t *testing.T) {
 		}
 		fx.requireClean("after a failed mark of a calendar-list 401")
 	})
-}
-
-// Re-picking a calendar in the same household retires the record about the
-// calendar it replaces, so a later refusal of the new one is recorded (the
-// first cause wins, so a leftover record would hide it).
-func TestIntegration_CalendarRepickClearsRecordAboutReplacedCalendar(t *testing.T) {
-	fx := newRefusalFixture(t, "calrepick", false)
-	h := fx.household("Repick", "cal-a")
-	ctx := calendarCtx(t)
-
-	fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = 404 })
-	if res, err := fx.listing(h); err != nil || res.Status != app.FamilyCalendarBroken {
-		t.Fatalf("A listing = %+v, %v, want broken", res, err)
-	}
-	fx.requireRecord("after A's 404", "calendar_not_found", "cal-a")
-
-	if _, err := fx.fam.Set(ctx, fx.user.ID, h, "cal-b"); err != nil {
-		t.Fatalf("pick B: %v", err)
-	}
-	fx.requireClean("after picking B in place of A")
-
-	fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-b"] = 403 })
-	if res, err := fx.listing(h); err != nil || res.Status != app.FamilyCalendarBroken {
-		t.Fatalf("B listing = %+v, %v, want broken", res, err)
-	}
-	fx.requireRecord("after B's 403", "calendar_forbidden", "cal-b")
-}
-
-// Removing the selection retires the record about it too, with the same
-// rule as a re-pick.
-func TestIntegration_CalendarClearRetiresRecordAboutRemovedCalendar(t *testing.T) {
-	fx := newRefusalFixture(t, "calclearsel", false)
-	h := fx.household("Remove", "cal-a")
-	fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = 404 })
-	if _, err := fx.listing(h); err != nil {
-		t.Fatalf("listing: %v", err)
-	}
-	fx.requireRecord("after A's 404", "calendar_not_found", "cal-a")
-	if err := fx.fam.Clear(calendarCtx(t), fx.user.ID, h); err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-	fx.requireClean("after removing the selection")
-}
-
-// A record about a calendar the member also has selected in another
-// household stays when one household switches to a different calendar.
-func TestIntegration_CalendarRepickKeepsRecordStillSelectedElsewhere(t *testing.T) {
-	fx := newRefusalFixture(t, "calrepickelse", false)
-	h1 := fx.household("One", "cal-a")
-	h2 := fx.household("Two", "cal-a")
-	ctx := calendarCtx(t)
-
-	fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = 404 })
-	if _, err := fx.listing(h1); err != nil {
-		t.Fatalf("listing: %v", err)
-	}
-	fx.requireRecord("after A's 404", "calendar_not_found", "cal-a")
-
-	if _, err := fx.fam.Set(ctx, fx.user.ID, h2, "cal-b"); err != nil {
-		t.Fatalf("household 2 picks B: %v", err)
-	}
-	fx.requireRecord("after household 2 switched to B", "calendar_not_found", "cal-a")
-	if err := fx.fam.Clear(ctx, fx.user.ID, h2); err != nil {
-		t.Fatalf("household 2 Clear: %v", err)
-	}
-	fx.requireRecord("after household 2 removed its selection", "calendar_not_found", "cal-a")
-}
-
-// Set locks the connection row before it touches the selection row, the
-// order Disconnect's delete takes them in (the cascade reaches the selection
-// after the connection is locked). With the connection locked by another
-// transaction, a Set whose clear matches no row waits on it and has not yet
-// locked the selection; and Set racing Disconnect never ends in a deadlock.
-func TestIntegration_FamilyCalendarSetLocksConnectionBeforeSelection(t *testing.T) {
-	fx := newRefusalFixture(t, "calsetlock", false)
-	h := fx.household("Lock", "cal-a")
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-	defer cancel()
-
-	holder, err := fx.pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin: %v", err)
-	}
-	defer holder.Rollback(ctx) //nolint:errcheck
-	if _, err := holder.Exec(ctx, `SELECT 1 FROM google_calendar_connections WHERE user_id = $1 FOR UPDATE`, fx.user.ID); err != nil {
-		t.Fatalf("lock connection: %v", err)
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := fx.fam.Set(ctx, fx.user.ID, h, "cal-b")
-		done <- err
-	}()
-	select {
-	case err := <-done:
-		t.Fatalf("Set finished (%v) while the connection row was locked, want it waiting", err)
-	case <-time.After(500 * time.Millisecond):
-	}
-	// Set is waiting on the connection: the selection row is still free.
-	var sel string
-	if err := fx.pool.QueryRow(ctx, `SELECT calendar_id FROM household_calendars WHERE household_id = $1 FOR UPDATE NOWAIT`, h).Scan(&sel); err != nil {
-		t.Fatalf("selection row locked by a Set waiting on the connection: %v", err)
-	}
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatalf("release: %v", err)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Set after release: %v", err)
-		}
-	case <-ctx.Done():
-		t.Fatal("Set never finished after the lock was released")
-	}
-
-	// Concurrent Set and Disconnect on the same member, repeated: either
-	// order is fine, a deadlock (40P01) or any other error is not.
-	for i := 0; i < 20; i++ {
-		fx.connect("access", "refresh", false)
-		if _, err := fx.fam.Set(ctx, fx.user.ID, h, "cal-a"); err != nil {
-			t.Fatalf("round %d seed: %v", i, err)
-		}
-		var wg sync.WaitGroup
-		var setErr, discErr error
-		wg.Add(2)
-		go func() { defer wg.Done(); _, setErr = fx.fam.Set(ctx, fx.user.ID, h, "cal-b") }()
-		go func() { defer wg.Done(); discErr = fx.gc.Disconnect(ctx, fx.user.ID) }()
-		wg.Wait()
-		var ve *app.ValidationError
-		if discErr != nil {
-			t.Fatalf("round %d Disconnect: %v", i, discErr)
-		}
-		if setErr != nil && !errors.As(setErr, &ve) {
-			t.Fatalf("round %d Set: %v, want nil or the not-connected validation error", i, setErr)
-		}
-	}
 }

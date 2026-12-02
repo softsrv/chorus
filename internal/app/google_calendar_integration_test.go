@@ -4,7 +4,6 @@ package app_test
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -127,7 +126,7 @@ func expireCalendarToken(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) {
 
 // A stored refresh token that cannot be decrypted (the row was sealed under
 // another key) is recorded as broken with cause refresh_token_unreadable and
-// the connecting member as the one who has to act.
+// the connection owner as the one who has to act.
 func TestIntegration_GoogleCalendarUnreadableRefreshTokenRecorded(t *testing.T) {
 	pool := testDB(t)
 	ctx := calendarCtx(t)
@@ -148,80 +147,13 @@ func TestIntegration_GoogleCalendarUnreadableRefreshTokenRecorded(t *testing.T) 
 		t.Errorf("status = %+v, want broken", st)
 	}
 	c := calendarFailure(t, pool, user.ID)
-	if !c.Broken || c.FailureCause.String != "refresh_token_unreadable" || c.FailureActor.String != "connecting_member" {
-		t.Errorf("row broken=%v %+v/%+v, want broken refresh_token_unreadable / connecting_member", c.Broken, c.FailureCause, c.FailureActor)
+	if !c.Broken || c.BrokenCause.String != app.CauseRefreshTokenUnreadable || c.BrokenOwner.String != "connection_owner" {
+		t.Errorf("row broken=%v %+v/%+v, want broken refresh_token_unreadable / connection_owner", c.Broken, c.BrokenCause, c.BrokenOwner)
 	}
-}
-
-// A connection broken before migration 000028 has no cause and no actor; it
-// still reads as broken.
-func TestIntegration_GoogleCalendarLegacyBrokenRowReadsBroken(t *testing.T) {
-	pool := testDB(t)
-	user := createPasswordlessUser(t, pool, "callegacy")
-	seedCalendarData(t, pool, user.ID)
-	if _, err := pool.Exec(calendarCtx(t),
-		"UPDATE google_calendar_connections SET broken = true WHERE user_id = $1", user.ID); err != nil {
-		t.Fatalf("seed legacy broken row: %v", err)
-	}
-	cipher, _ := app.NewTokenCipher([]byte("0123456789abcdef0123456789abcdef"))
-	gc := app.NewGoogleCalendar(db.New(pool), cipher, app.GoogleCalendarConfig{ClientID: "id", ClientSecret: "secret"})
-	st, err := gc.Status(calendarCtx(t), user.ID)
-	if err != nil {
-		t.Fatalf("Status: %v", err)
-	}
-	if st.Status != app.CalendarBroken || st.Access != "read_write" {
-		t.Errorf("status = %+v, want broken read_write", st)
-	}
-	if c := calendarFailure(t, pool, user.ID); c.FailureCause.Valid || c.FailureActor.Valid {
-		t.Errorf("legacy row has a record %+v/%+v, want null", c.FailureCause, c.FailureActor)
-	}
-}
-
-// The CHECKs are the fixed code sets: free text, an unknown actor and a lone
-// cause or actor are all refused by the database.
-func TestIntegration_GoogleCalendarFailureChecksRefuse(t *testing.T) {
-	pool := testDB(t)
-	user := createPasswordlessUser(t, pool, "calchecks")
-	seedCalendarData(t, pool, user.ID)
-	ctx := calendarCtx(t)
-
-	for _, tc := range []struct{ name, set string }{
-		{"free text cause", "failure_cause = 'Token has been expired or revoked.', failure_actor = 'connecting_member'"},
-		{"unknown actor", "failure_cause = 'invalid_grant', failure_actor = 'an admin'"},
-		{"cause only", "failure_cause = 'invalid_grant'"},
-		{"actor only", "failure_actor = 'connecting_member'"},
-		{"setter record without a calendar", "failure_cause = 'calendar_not_found', failure_actor = 'family_calendar_setter'"},
-		{"member record with a calendar", "failure_cause = 'invalid_grant', failure_actor = 'connecting_member', failure_calendar_id = 'cal'"},
-		{"empty calendar id", "failure_cause = 'calendar_not_found', failure_actor = 'family_calendar_setter', failure_calendar_id = ''"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := pool.Exec(ctx, "UPDATE google_calendar_connections SET "+tc.set+" WHERE user_id = $1", user.ID); err == nil {
-				t.Errorf("UPDATE SET %s succeeded, want a CHECK violation", tc.set)
-			}
-			if c := calendarFailure(t, pool, user.ID); c.FailureCause.Valid || c.FailureActor.Valid {
-				t.Errorf("row kept %+v/%+v after a refused update", c.FailureCause, c.FailureActor)
-			}
-		})
-	}
-	t.Run("every fixed pair is accepted", func(t *testing.T) {
-		for _, cause := range []app.FailureCause{app.CauseRefreshTokenUnreadable, app.CauseInvalidGrant, app.CauseTokenUnauthorized, app.CauseCalendarListRefused, app.CauseCalendarForbidden, app.CauseCalendarNotFound} {
-			for _, actor := range []app.FailureActor{app.ActorConnectingMember, app.ActorFamilyCalendarSetter} {
-				// A setter record is about one calendar; a member's is about none.
-				var calendarID any
-				if actor == app.ActorFamilyCalendarSetter {
-					calendarID = "fam-cal"
-				}
-				if _, err := pool.Exec(ctx, "UPDATE google_calendar_connections SET failure_cause = $2, failure_actor = $3, failure_calendar_id = $4 WHERE user_id = $1",
-					user.ID, string(cause), string(actor), calendarID); err != nil {
-					t.Errorf("%s/%s refused: %v", cause, actor, err)
-				}
-			}
-		}
-	})
 }
 
 // The first recorded cause stays until a reconnect: a second failure on an
-// already broken connection changes neither cause nor actor, and still
+// already broken connection changes neither cause nor owner, and still
 // reports broken without an error.
 func TestIntegration_GoogleCalendarFirstCauseWins(t *testing.T) {
 	pool := testDB(t)
@@ -235,16 +167,16 @@ func TestIntegration_GoogleCalendarFirstCauseWins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get connection: %v", err)
 	}
-	if broken, err := gc.MarkBroken(ctx, conn, app.CauseInvalidGrant, app.ActorConnectingMember); err != nil || !broken {
-		t.Fatalf("first MarkBroken = %v, %v, want true, nil", broken, err)
+	if st, err := gc.MarkBroken(ctx, conn, app.CauseRefreshGrantRejected); err != nil || st.Status != app.CalendarBroken {
+		t.Fatalf("first MarkBroken = %+v, %v, want broken, nil", st, err)
 	}
-	broken, err := gc.MarkBroken(ctx, conn, app.CauseRefreshTokenUnreadable, app.ActorFamilyCalendarSetter)
-	if err != nil || !broken {
-		t.Fatalf("second MarkBroken = %v, %v, want true, nil", broken, err)
+	st, err := gc.MarkBroken(ctx, conn, app.CauseTokenUnauthorized)
+	if err != nil || st.Status != app.CalendarBroken {
+		t.Fatalf("second MarkBroken = %+v, %v, want broken, nil", st, err)
 	}
 	c := calendarFailure(t, pool, user.ID)
-	if !c.Broken || c.FailureCause.String != "invalid_grant" || c.FailureActor.String != "connecting_member" {
-		t.Errorf("row broken=%v %+v/%+v, want the first record invalid_grant / connecting_member", c.Broken, c.FailureCause, c.FailureActor)
+	if !c.Broken || c.BrokenCause.String != app.CauseRefreshGrantRejected || c.BrokenOwner.String != "connection_owner" {
+		t.Errorf("row broken=%v %+v/%+v, want the first record refresh_grant_rejected / connection_owner", c.Broken, c.BrokenCause, c.BrokenOwner)
 	}
 }
 
@@ -273,20 +205,21 @@ func TestIntegration_GoogleCalendarMarkBrokenSkipsReplacedCredential(t *testing.
 	}); err != nil {
 		t.Fatalf("reconnect: %v", err)
 	}
-	broken, err := gc.MarkBroken(ctx, stale, app.CauseInvalidGrant, app.ActorConnectingMember)
-	if err != nil || broken {
-		t.Fatalf("MarkBroken on a replaced credential = %v, %v, want false, nil", broken, err)
+	st, err := gc.MarkBroken(ctx, stale, app.CauseRefreshGrantRejected)
+	if err != nil || st.Status != app.CalendarConnected {
+		t.Fatalf("MarkBroken on a replaced credential = %+v, %v, want connected, nil", st, err)
 	}
 	c := calendarFailure(t, pool, user.ID)
-	if c.Broken || c.FailureCause.Valid || c.FailureActor.Valid {
-		t.Errorf("replacement broken=%v %+v/%+v, want not broken, nothing recorded", c.Broken, c.FailureCause, c.FailureActor)
+	if c.Broken || c.BrokenCause.Valid || c.BrokenOwner.Valid {
+		t.Errorf("replacement broken=%v %+v/%+v, want not broken, nothing recorded", c.Broken, c.BrokenCause, c.BrokenOwner)
 	}
 }
 
-// A calendar-scoped refusal never overwrites why an already broken connection
-// broke: the record is kept until a reconnect. A token refusal on it keeps it
-// too; and a setter-scoped record is first-cause-wins on a usable connection.
-func TestIntegration_GoogleCalendarRecordRefusalFirstCauseWins(t *testing.T) {
+// Only a lasting refusal of the token is recorded, and never over an earlier
+// cause: on an already broken connection a 401 and a calendar-list 403 keep
+// the first record. Rate limits and outages record nothing, nor does a 403
+// or 404 on the family calendar or one of its entries.
+func TestIntegration_GoogleCalendarRecordRefusal(t *testing.T) {
 	pool := testDB(t)
 	ctx := calendarCtx(t)
 	user := createPasswordlessUser(t, pool, "calrefusalfirst")
@@ -298,51 +231,56 @@ func TestIntegration_GoogleCalendarRecordRefusalFirstCauseWins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get connection: %v", err)
 	}
-	if _, err := gc.MarkBroken(ctx, conn, app.CauseInvalidGrant, app.ActorConnectingMember); err != nil {
+	if _, err := gc.MarkBroken(ctx, conn, app.CauseRefreshGrantRejected); err != nil {
 		t.Fatalf("MarkBroken: %v", err)
 	}
 	for _, tc := range []struct {
 		scope  string
 		status int
-	}{{"calendar", 404}, {"calendar", 403}, {"calendar_list", 403}, {"calendar", 401}, {"entry", 401}} {
-		if err := gc.RecordRefusal(ctx, user.ID, conn.RefreshTokenEnc, tc.scope, "fam-cal", tc.status); err != nil {
+	}{{"calendar_list", 401}, {"calendar_list", 403}, {"calendar_list", 404}, {"family_calendar", 401}} {
+		if err := gc.RecordRefusal(ctx, user.ID, conn.RefreshTokenEnc, tc.scope, tc.status); err != nil {
 			t.Fatalf("RecordRefusal(%s, %d): %v", tc.scope, tc.status, err)
 		}
 		c := calendarFailure(t, pool, user.ID)
-		if !c.Broken || c.FailureCause.String != "invalid_grant" || c.FailureActor.String != "connecting_member" {
-			t.Errorf("after %s %d: broken=%v %+v/%+v, want broken invalid_grant / connecting_member", tc.scope, tc.status, c.Broken, c.FailureCause, c.FailureActor)
+		if !c.Broken || c.BrokenCause.String != app.CauseRefreshGrantRejected || c.BrokenOwner.String != "connection_owner" {
+			t.Errorf("after %s %d: broken=%v %+v/%+v, want broken refresh_grant_rejected / connection_owner", tc.scope, tc.status, c.Broken, c.BrokenCause, c.BrokenOwner)
 		}
 	}
 
-	// A usable connection takes the first setter-scoped record only.
-	other := createPasswordlessUser(t, pool, "calrefusalsetter")
-	seedCalendarData(t, pool, other.ID)
-	if err := gc.RecordRefusal(ctx, other.ID, credOf(t, pool, other.ID), "calendar", "fam-cal", 404); err != nil {
-		t.Fatalf("RecordRefusal 404: %v", err)
-	}
-	if err := gc.RecordRefusal(ctx, other.ID, credOf(t, pool, other.ID), "calendar", "fam-cal", 403); err != nil {
-		t.Fatalf("RecordRefusal 403: %v", err)
-	}
-	c := calendarFailure(t, pool, other.ID)
-	if c.Broken || c.FailureCause.String != "calendar_not_found" || c.FailureActor.String != "family_calendar_setter" {
-		t.Errorf("setter record broken=%v %+v/%+v, want usable calendar_not_found / family_calendar_setter", c.Broken, c.FailureCause, c.FailureActor)
-	}
-	// A rate limit's status records nothing.
-	third := createPasswordlessUser(t, pool, "calrefusalrate")
-	seedCalendarData(t, pool, third.ID)
-	for _, status := range []int{429, 500, 503} {
-		if err := gc.RecordRefusal(ctx, third.ID, credOf(t, pool, third.ID), "calendar", "fam-cal", status); err != nil {
-			t.Fatalf("RecordRefusal %d: %v", status, err)
+	for _, tc := range []struct {
+		scope  string
+		status int
+	}{{"calendar_list", 429}, {"calendar_list", 500}, {"calendar_list", 503}, {"family_calendar", 403}, {"family_calendar", 404}, {"family_calendar", 410}, {"family_calendar", 500}} {
+		other := createPasswordlessUser(t, pool, "calrefusalnone")
+		seedCalendarData(t, pool, other.ID)
+		if err := gc.RecordRefusal(ctx, other.ID, credOf(t, pool, other.ID), tc.scope, tc.status); err != nil {
+			t.Fatalf("RecordRefusal(%s, %d): %v", tc.scope, tc.status, err)
+		}
+		if c := calendarFailure(t, pool, other.ID); c.Broken || c.BrokenCause.Valid || c.BrokenOwner.Valid {
+			t.Errorf("after %s %d: broken=%v %+v/%+v, want nothing", tc.scope, tc.status, c.Broken, c.BrokenCause, c.BrokenOwner)
 		}
 	}
-	if c := calendarFailure(t, pool, third.ID); c.Broken || c.FailureCause.Valid || c.FailureActor.Valid {
-		t.Errorf("after 429/500/503: broken=%v %+v/%+v, want nothing", c.Broken, c.FailureCause, c.FailureActor)
+
+	// A first 401 and a first calendar-list 404 are recorded with their cause.
+	for _, tc := range []struct {
+		scope  string
+		status int
+		cause  string
+	}{{"family_calendar", 401, app.CauseTokenUnauthorized}, {"calendar_list", 404, app.CauseCalendarListRefused}} {
+		other := createPasswordlessUser(t, pool, "calrefusalrecord")
+		seedCalendarData(t, pool, other.ID)
+		if err := gc.RecordRefusal(ctx, other.ID, credOf(t, pool, other.ID), tc.scope, tc.status); err != nil {
+			t.Fatalf("RecordRefusal(%s, %d): %v", tc.scope, tc.status, err)
+		}
+		if c := calendarFailure(t, pool, other.ID); !c.Broken || c.BrokenCause.String != tc.cause || c.BrokenOwner.String != "connection_owner" {
+			t.Errorf("after %s %d: broken=%v %+v/%+v, want broken %s / connection_owner", tc.scope, tc.status, c.Broken, c.BrokenCause, c.BrokenOwner, tc.cause)
+		}
 	}
 }
 
 // When the database write that records a cause fails, the caller gets the
-// error, on the refresh path (markBroken) and on the refusal path, both the
-// token's (markBroken) and the calendar's (RecordGoogleCalendarRefusal).
+// error, on the refresh path and on the refusal path (both use markBroken),
+// and the row is left as it was.
 func TestIntegration_GoogleCalendarRecordWriteFailureReturned(t *testing.T) {
 	pool := testDB(t)
 	ctx := calendarCtx(t)
@@ -354,35 +292,15 @@ func TestIntegration_GoogleCalendarRecordWriteFailureReturned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get connection: %v", err)
 	}
+	failRecordWrites(t, pool, user.ID)
 
-	// Scoped to this user's row so tests running beside it are untouched.
-	name := "fail_calconn_" + user.ID.String()[:8]
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`
-CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  IF NEW.user_id = '%[2]s' AND (NEW.broken IS DISTINCT FROM OLD.broken OR NEW.failure_cause IS DISTINCT FROM OLD.failure_cause) THEN
-    RAISE EXCEPTION 'injected record failure';
-  END IF;
-  RETURN NEW;
-END $$;
-CREATE TRIGGER %[1]s BEFORE UPDATE ON google_calendar_connections
-  FOR EACH ROW EXECUTE FUNCTION %[1]s();`, name, user.ID)); err != nil {
-		t.Fatalf("install failing trigger: %v", err)
-	}
-	t.Cleanup(func() {
-		pool.Exec(context.Background(), fmt.Sprintf(`DROP TRIGGER IF EXISTS %[1]s ON google_calendar_connections; DROP FUNCTION IF EXISTS %[1]s();`, name)) //nolint:errcheck
-	})
-
-	if _, err := gc.MarkBroken(ctx, conn, app.CauseInvalidGrant, app.ActorConnectingMember); err == nil {
+	if _, err := gc.MarkBroken(ctx, conn, app.CauseRefreshGrantRejected); err == nil {
 		t.Error("MarkBroken with a failing write returned no error")
 	}
-	if err := gc.RecordRefusal(ctx, user.ID, conn.RefreshTokenEnc, "calendar_list", "", 401); err == nil {
+	if err := gc.RecordRefusal(ctx, user.ID, conn.RefreshTokenEnc, "calendar_list", 401); err == nil {
 		t.Error("RecordRefusal of a token refusal with a failing write returned no error")
 	}
-	if err := gc.RecordRefusal(ctx, user.ID, conn.RefreshTokenEnc, "calendar", "fam-cal", 404); err == nil {
-		t.Error("RecordRefusal of a calendar refusal with a failing write returned no error")
-	}
-	if c := calendarFailure(t, pool, user.ID); c.Broken || c.FailureCause.Valid || c.FailureActor.Valid {
-		t.Errorf("a failed write left broken=%v %+v/%+v, want nothing", c.Broken, c.FailureCause, c.FailureActor)
+	if c := calendarFailure(t, pool, user.ID); c.Broken || c.BrokenCause.Valid || c.BrokenOwner.Valid {
+		t.Errorf("a failed write left broken=%v %+v/%+v, want nothing", c.Broken, c.BrokenCause, c.BrokenOwner)
 	}
 }

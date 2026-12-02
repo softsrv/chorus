@@ -14,6 +14,8 @@ cp .env.example .env
 make dev
 ```
 
+The app reads `.env` itself (or the file named by `ENV_FILE`); real environment variables override it. The Makefile and docker compose don't load it: `make migrate-*` and the test targets default to the local compose databases, and take `DATABASE_URL`/`TEST_DATABASE_URL` from the environment to target anything else.
+
 Then open http://localhost:8080. Register, then open the verification email in smtp4dev at http://localhost:5080. The right-hand panel logs every API request and response.
 
 ## What's here
@@ -33,7 +35,8 @@ make test-integration   # against the chorus_test DB (docker compose creates it)
 make migrate-roundtrip-test # round-trip migrations test (down -all then up)
 make test-system        # system tests: build the stylesheet (needs tailwindcss), run the real app binary against Postgres and a capture SMTP server
 make test-system-image  # same tests against the built Docker image (Linux-only: host networking)
-make check              # boundaries, fmt-check (gofmt check), sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, JS, integration, system tests, govulncheck and secret-scan (everything CI's `ci` job runs; the image workflows also run the system tests against the built image)
+make lint               # pinned golangci-lint with the repo's .golangci.yml
+make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtures, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, JS, integration, system tests, govulncheck and secret-scan (everything CI's `ci` job runs; the image workflows also run the system tests against the built image)
 ```
 
 ## Migrations
@@ -41,6 +44,8 @@ make check              # boundaries, fmt-check (gofmt check), sqlc-check (sqlc 
 Each migration ships a `.down.sql` restoring the schema before it. `TestIntegration_MigrationsRoundTrip` (`make test-integration`) checks this per version and end to end. `make migrate-roundtrip-test` runs the CLI down -all/up. A schema change adds the new structure before removing the old so old and new code both keep running (expand before contract). An applied migration is never edited.
 
 Exception, migration `000027_household_vacations` (vacation mode): its upgrade is a short no-overlap deploy, not run-migrations-before-upgrading. Stop the old app, run `make migrate-up`, then start the new app; roll back the same way (stop the new app, `make migrate-down`, start the old app). The old app does not know `quest_completions.streak_run_count`, which the new reject reads, so old and new binaries must not serve at the same time around this migration. Completions recorded before it keep `streak_run_count` NULL (legacy: a reject replays them as before vacations); nothing is backfilled. The `000027` down migration drops the vacation tables and the saved run counts, so take a backup first once the feature is in use.
+
+Migration `000028_google_calendar_failure_metadata` also requires a no-overlap deploy: stop the old app, run `make migrate-up`, then start the new app. The new database constraint rejects the old app's writes that mark a connection broken without a cause and owner. To roll back, stop the new app, run `make migrate-down`, then start the old app. This removes the diagnosis fields but preserves the connections, credentials and broken flags.
 
 ## CI and images
 

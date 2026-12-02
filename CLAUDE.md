@@ -18,8 +18,10 @@ make test-system      # Migrates chorus_test, builds the stylesheet (make tailwi
 make test-system-image # Runs system tests against the built Docker image (Linux-only: host networking)
 make boundaries       # Boundary check (internal/archtest)
 make secret-scan      # Pinned gitleaks full-history scan (--redact) against .gitleaks.toml
-make check            # boundaries + fmt-check + sqlc-check + mod-verify + vet + unit + JS (web JS unit) + integration + system tests (test-system) + govulncheck + secret-scan (what CI's `ci` job runs)
-make vet / fmt / lint
+make check            # boundaries + fmt-check + lint + lint-fixtures + sqlc-check + mod-verify + vet + unit + JS (web JS unit) + integration + system tests (test-system) + govulncheck + secret-scan (what CI's `ci` job runs)
+make lint             # Pinned golangci-lint + production type-assertion guard
+make lint-fixtures    # Prove the Go lint gate accepts checked code and rejects known violations
+make vet / fmt
 make fmt-check | sqlc-check | mod-verify
 
 # Database
@@ -33,13 +35,67 @@ make services-reset               # Wipe the local DB volume
 make prod             # Multi-stage, distroless, non-root image
 ```
 
+Go lint rejects discarded errors and unchecked type assertions in the default build context, including tests. It retains errcheck's upstream default function exclusions (including the `fmt` print family and buffer, builder, and hash writes). If a result is deliberately unused, put a specific `//nolint:errcheck // reason` on that statement; an unexplained, bare, or stale directive fails lint. Deferred transaction rollbacks use `rollbackTransaction` to report unexpected cleanup failures without replacing the operation's result.
+
+`make lint` also rejects production `panic`, `os.Exit`, Google UUID `Must*`, and `log.Fatal*`/`log.Panic*` references in the linter's default build context (using its standard generated-code exclusions). Keep legitimate bootstrap and framework exceptions on the exact statement with `//nolint:forbidigo // reason`; unused directives fail lint. The separate assertion guard scans repository Go source across build tags, including generated Go and excluding tests, vendored code and non-package directories. It requires comma-ok assertions with a nonblank flag in every expression position; it does not prove that the named flag is used correctly. Type switches are allowed.
+
 Test fixtures and configuration must use obviously fake values or be allowlisted in `.gitleaks.toml` on purpose.
 
-Single test: `go test -tags integration -run TestAPI_EndToEnd ./internal/http/` (needs `TEST_DATABASE_URL`; `set -a; . ./.env; set +a` loads it).
+Single test: `go test -tags integration -run TestAPI_EndToEnd ./internal/http/` (needs `TEST_DATABASE_URL` in the environment, e.g. `TEST_DATABASE_URL=postgres://chorus:chorus@localhost:5433/chorus_test?sslmode=disable`; the Makefile defaults it to that).
 
 Tests are hermetic: in the internal/http and internal/app test binaries, internal/testnet.RefuseExternal makes http.DefaultTransport refuse non-loopback hosts; it does not cover non-HTTP dials (SMTP, the database) or http.Clients given their own Transport; and a new outbound client must take its endpoint from config and be pointed at an httptest fake (or a capture mailer) in tests. System tests (`systest`) exec the real binary (or Docker image) over loopback HTTP, real SMTP to an in-test capture server and real Postgres, with no external network and no Google. CI runs system tests before any image build or push. Image mode is Linux-only (host networking).
 
-Local stack (`docker-compose.yml`): the app runs in the `app` container (dev image `deploy/dev.Dockerfile`, Go + air, repo bind-mounted at `/src`) on http://localhost:8080 (`PORT` in `.env` sets both the listen and published port; keep `APP_BASE_URL` in step). It reaches `postgres` and `smtp4dev` by service name over the internal `backend` network; compose overrides `DATABASE_URL`/`SMTP_HOST`/`SMTP_PORT` for it, so `.env` keeps host-side values. Published to the host (127.0.0.1 only): Postgres on `:5433` (databases `chorus` and `chorus_test`, used by host-side migrate and integration tests) and the smtp4dev web UI at http://localhost:5080, where verification and reset emails land. smtp4dev's SMTP port is not published.
+Local stack (`docker-compose.yml`): the app runs in the `app` container (dev image `deploy/dev.Dockerfile`, Go + air, repo bind-mounted at `/src`) on http://localhost:8080 (compose fixes `PORT=8080` and publishes that port). The app reads the bind-mounted `.env` itself (`ENV_FILE=/src/.env`); compose has no `env_file`. It reaches `postgres` and `smtp4dev` by service name over the internal `backend` network; compose overrides `DATABASE_URL`/`SMTP_HOST`/`SMTP_PORT` for it, so `.env` keeps host-side values. Published to the host (127.0.0.1 only): Postgres on `:5433` (databases `chorus` and `chorus_test`, used by host-side migrate and integration tests) and the smtp4dev web UI at http://localhost:5080, where verification and reset emails land. smtp4dev's SMTP port is not published.
+
+## Go loop budgets
+
+The existing `ci` Go unit step (`go test -race ./...`) runs `TestLoopsHaveABudget` on hand-written non-test Go under `cmd/` and `internal/`, across all build tags. It skips `internal/db`, generated files marked by Go's generated-code comment, `vendor`, `testdata`, and hidden or underscore-prefixed directories.
+
+A `for` statement needs a fresh `i := 0` counter, `i <` a positive integer literal that fits in `int`, and `i++`, with no body writes, address-taking, closure capture of that counter, or `goto`. Alternatively, a service-lifetime `for {}` must directly reach a `select` without a `default`, whose receive on the enclosing function's unmodified, non-escaping `context.Context` parameter's `Done()` returns directly. Work and early returns may precede the select, but not `continue` or `break`; `goto` is forbidden anywhere in the loop body.
+
+The only exception is `RolloverDueHouseholds`' keyset loop: it advances the cursor on full pages and exits on a short page, listing error, or cancellation. The exception is keyed by file, enclosing function and normalized loop fingerprint; an empty reason or anything other than exactly one otherwise-unbudgeted match fails. The guard does not cover `range` (including channel and function ranges), recursion, blocking work, JS or SQL, and does not prove termination or elapsed time.
+
+## Async failure owners
+
+The existing `ci` Go unit step (`go test -race ./...`) runs both source guards. Waiting for work does not itself report a failure; the caller, a rejection handler, or a named observer must do that.
+
+### Go goroutines
+
+`TestGoStatementsHaveOwners` checks production Go in `cmd/`, `internal/`, and `web/`, including files for other build tags and platforms. It skips `_test.go`, generated `internal/db`, and non-package directories (hidden or underscore-prefixed directories, `testdata`, `vendor`, and `node_modules`).
+
+For each new or changed `go` statement, update the registry in `internal/archtest/async_test.go`. A record must match exactly one launch by file, enclosing declaration and normalized statement. Name who logs or receives failures, or explain why the work cannot fail. The test rejects missing, blank, duplicate, ambiguous, and stale records; review verifies that the named observer is real. Cancellation and a `WaitGroup` manage lifetime, not failure reporting. A launcher wrapper such as `goSend` delegates failure ownership to its callbacks; the guard does not follow those callers.
+
+### Browser promises
+
+`TestClientJS_NoFloatingPromises` checks the embedded `js/*.js` modules. It recognizes direct identifier calls to named `async function` declarations in the same module and named imports (including `as` renames) from embedded sibling modules. It checks standalone call statements, including inside callback blocks, and concise arrows used as `onclick` values, `.onclick` assignments, or inline `.addEventListener` callbacks, whose returns the browser ignores.
+
+Await inside an owning caller (for example, an `action` or `form` callback) or return the promise through an ordinary caller that forwards it. When deliberately detaching, end the chain with a rejection observer, such as `.catch((err) => showError(target, err))`. `void` and a success-only `.then` do not observe a rejection. The no-swallowed-errors guard separately checks covered no-op catch handlers. If a call must stay detached and already reports its own failures, an exception in `TestClientJS_NoFloatingPromises` must identify one exact live occurrence and explain who observes the rejection. There are no browser exceptions today.
+
+This is a token check, not a JS parser or a browser-flow test. It does not resolve shadowed bindings, arbitrary aliases, named callback handoffs, higher-order or dynamic calls (including the shared `views` object), or general promise-producing expressions. It does not prove that a forwarding caller or handler ultimately reports the failure.
+
+## Persisted failure cause and owner
+
+The existing `ci` Go unit step runs `TestFailuresRecordCauseAndOwner`. It replays versioned up migrations in numeric order and requires `<flag>_cause` and `<flag>_owner` beside non-integer-counter columns named `broken`, `failed`, `failure`, `stopped`, or `errored`, or ending in `_broken`, `_failed`, `_stopped`, or `_errored`. It reports unsupported schema changes rather than guessing the final shape.
+
+In `db/queries`, each `UPDATE`, explicit-column `INSERT … VALUES` row, or `ON CONFLICT DO UPDATE` arm that can set a tracked flag must supply both companions in that arm. The guard follows write targets in CTEs, rejects obviously empty values and unsupported writes to tracked tables, and reports `file:line`. A literal `false` resets a boolean flag without requiring a diagnosis. An insert may omit a tracked flag only when the final schema proves the omission is healthy (for example, a boolean `DEFAULT false`).
+
+This is a source check, not a PostgreSQL execution test. It does not validate values bound at runtime, the meaning of a cause or owner, historical migration writes, ad hoc Go SQL, free-form status enums, or logging.
+
+## Actors on SQL status changes
+
+The existing `ci` Go unit step (`go test -race ./...`) runs `TestStateChangesNameTheirActor`. In the final schema built from versioned up migrations, `status`, `state`, and columns ending in `_status` or `_state` must have an exact same-table `<column>_by` companion. In `db/queries` and forward migrations, each direct, CTE-wrapped, or conflict `UPDATE` of a tracked column must assign its companion in the same target's `SET` list. Migration writes are checked against the schema at the time of the write. References in another write, comments, or predicates do not count; neither do obvious `NULL`, `DEFAULT`, or self-assignments. Unsupported write forms that may update tracked state (such as tuple assignments or `MERGE`) fail with a source location.
+
+The sole exception is the historical cancellation in `db/migrations/000015_quest_sharing.up.sql:84–90` (the inner `UPDATE` starts at line 87). It predates `status_by` and cancels pending completions whose marker was already removed, so it does not invent a human actor. The exact normalized inner `UPDATE` and file must match one otherwise failing write, with a nonblank reason; line numbers are not part of the match.
+
+This is a source convention, not a guarantee of actor identity or runtime parameter values. Initial inserts, deletes, lifecycle timestamps, failure flags, and SQL outside these files are not checked by this guard. Nullable actor columns and `ON DELETE SET NULL` remain allowed.
+
+## Structured Go logs
+
+Use `slog.LogAttrs(ctx, level, "stable event name", slog.String("some_key", value))` with the operation context and typed, snake_case attributes. Use an explicit non-request context for startup and independent workers; detached work tied to a request can preserve its values with `context.WithoutCancel`. Keep error causes useful without putting credentials or payloads in logs. Pass the request context to `respond.JSON`, `respond.Error`, and `respond.ValidationError` so a failed response write can be correlated too.
+
+The default logger emits JSON at Info and above in production, and text at Debug and above elsewhere. The HTTP request-ID middleware owns `X-Request-ID` and its context value. The configured log handler copies that value into the reserved root key `request_id`, even for grouped loggers. Do not set the root key yourself; unrelated work has no synthetic request ID.
+
+`make lint` rejects covered raw prints and nonconforming `slog` calls in default-build production Go. `make lint-fixtures` exercises the same gate with positive and negative examples. This is a source check: it does not trace arbitrary wrappers or prove that the context is the right one or that a log is safe to disclose. See [ADR 0005](docs/adr/0005-structured-go-logs.md).
 
 ## Architecture
 
@@ -54,7 +110,8 @@ internal/http/respond/          JSON response + error envelope (shared by handle
 internal/app/                   services: business rules + authorization
 internal/db/                    sqlc-generated, never edit by hand
 db/migrations, db/queries       golang-migrate SQL + sqlc queries
-web/static/                     web test client (index.html + vanilla JS modules)
+web/static/                     web test client (index.html + vanilla JS modules), served at /
+web/app/                        family app: the designed web UI, served at /app/
 docs/API.md                     API contract for client developers
 ```
 
@@ -77,13 +134,13 @@ Allowed import directions are enforced by `make boundaries` and owned by `intern
   - Tests may never import `cmd/app`.
   - `systest`: test-only, imports no chorus package, runs `cmd/app` as a built binary.
 - **Web client rules:**
-  - `web/static/js/*.js` and `web/jstest/*.mjs` imports must resolve within `web/` or be `node:`-prefixed Node builtins (for example `node:fs`); they may never import from `internal/` or `cmd/`.
+  - `web/static/js/*.js`, `web/app/js/*.js` and `web/jstest/*.mjs` imports must resolve within `web/` or be `node:`-prefixed Node builtins (for example `node:fs`); they may never import from `internal/` or `cmd/`.
 
 ### Rules that keep the API hardened
 
 - **Authorization lives in the service layer.** Every household-scoped service method starts with `getHousehold` or `requireAdmin` (`internal/app/household_service.go`), and every chore/event SQL query also filters by `household_id`. Non-members get `ErrNotFound`, never `ErrForbidden`, so IDs can't be probed. New household-scoped features must follow both rules. `TestIntegration_HouseholdIsolation` is the guard; extend it.
 - **Handlers never expose sqlc models.** Map to the DTOs in `dto.go`.
-- **Validation** goes in services via the `validator` helper (`internal/app/validate.go`) and returns `*app.ValidationError` (→ 422 with per-field messages). DB `CHECK` constraints back up the limits.
+- **Validation** goes in services via the `validator` helper (`internal/app/validate.go`) and returns `*app.ValidationError` (→ 422 with per-field messages). DB `CHECK` constraints back up the limits. Refuse invalid input with a 4xx, not a panic or forced process exit; return internal failures to the handler.
 - **Unexpected errors** fall through `writeError` to a logged, generic 500. Never put `err.Error()` from internals in a response.
 - **Request decoding** always goes through `decodeJSON` (strict: content type, unknown fields, single object).
 - **Updates are PUT (full replacement).** Keeps nullable fields unambiguous.
@@ -108,15 +165,19 @@ A household has exactly one login account, its administrator. Family members bel
 
 ## Database
 
-Migrations run manually (`make migrate-up`), never on startup. Exception: `000027_household_vacations` needs a short no-overlap deploy (stop the old app, migrate, start the new app; see README "Migrations"). After editing `db/queries/*.sql`, run `make sqlc-generate` (CI fails if `internal/db` is stale). Daily 03:00 job (`app.RunTokenCleanup`) purges stale tokens. `app.RunQuestExpiry` sweeps at startup and every minute, returning quests held past their household-local midnight to the pool. `app.RunQuestRollover` sweeps at startup and on a bounded tick, assigning due quest schedules at each household's local midnight.
+Migrations run manually (`make migrate-up`), never on startup. `000027_household_vacations` and `000028_google_calendar_failure_metadata` need a short no-overlap deploy (stop the old app, migrate, start the new app; see README "Migrations"). After editing `db/queries/*.sql`, run `make sqlc-generate` (CI fails if `internal/db` is stale). Daily 03:00 job (`app.RunTokenCleanup`) purges stale tokens. Quest reads (`QuestService.List`/`Get`, `QuestScheduleService.Upcoming`) and `Accept` first catch their own household up (`internal/app/quest_catchup.go`): a due midnight pass runs, assigning scheduled quests, or holds past their household-local midnight return to the pool; with nothing due it is one indexed read. `app.RunQuestExpiry` and `app.RunQuestRollover` run at startup and then hourly on a bounded tick as the backstop for households nobody opens, so an idle server leaves the database idle (scale-to-zero friendly).
 
 ## Environment
 
-Copy `.env.example` → `.env`. Required: `DATABASE_URL`, `JWT_SECRET` (≥32 bytes), `APP_BASE_URL`, `SMTP_*`. `APP_ENV=production` enables JSON logs, HSTS, and serving web assets from the embedded copy (development serves `web/static` from disk). Set `TRUSTED_PROXY_COUNT` when behind a reverse proxy, or rate limits key on the proxy's IP.
+Copy `.env.example` → `.env`. The app loads it itself with `github.com/joho/godotenv` (`cmd/app/envfile.go`): from `ENV_FILE` if set (must exist), else `./.env` if present; real environment variables always win over the file, and the process environment is not modified. Neither the Makefile nor docker compose reads `.env`; the Makefile defaults `DATABASE_URL`/`TEST_DATABASE_URL` to the local compose stack and takes overrides from the environment. Required: `DATABASE_URL`, `JWT_SECRET` (≥32 bytes), `APP_BASE_URL`, `SMTP_*`. `APP_ENV=production` enables JSON logs, HSTS, and serving web assets from the embedded copy (development serves `web/static` from disk). Set `TRUSTED_PROXY_COUNT` when behind a reverse proxy, or rate limits key on the proxy's IP.
 
 ## Web test client
 
 `web/static/index.html` + `js/api.js` (token handling, auto-refresh) + `js/app.js` (the one script entry: boot, routing, household home) and the flat ES modules it imports: `state.js` (all mutable client state, reset by `boot()`), `dom.js`, `household.js`, and one module per section (`auth`, `quests`, `rewards`, `family`, `events`, `account`). Section modules never import `app.js`; `web/client_guards_test.go` checks the import graph and keeps each file under 1000 lines. No framework, no build step beyond Tailwind/DaisyUI. Strict CSP (`script-src 'self'` plus `https://accounts.google.com/gsi/client`; `frame`/`connect`/`style-src` add `https://accounts.google.com/gsi/` only; still no inline script or style), so no inline `<script>`/`style=`. Insert API data with `textContent` only. It's a test harness, so keep it simple; it is not the product UI.
+
+## Family app
+
+`web/app/` is the polished, kid-friendly web UI at http://localhost:8580/app/ (a different single page from the test client; hash-routed: `#/`, `#/signin`, `#/signup`, `#/forgot`, `#/home` member picker, `#/m/<memberId>` a member's page, `#/grownups/<tab>` approvals/family/quests/rewards/settings). `index.html` + `css/app.css` (hand-written, mobile first, no Tailwind) + `fonts/` (self-hosted Fredoka and Nunito, OFL) + flat ES modules in `js/`: `app.js` (entry: boot, session restore, router), `nav.js`, `api.js` (refresh token in localStorage so a family tablet stays signed in), `store.js` (all state; PINs in memory only), `dom.js` (`h()` builds elements, text only), `ui.js` (sheets, PIN pad, toasts, confetti, avatars), `util.js` (pure helpers, tested by `web/jstest/app-util.test.mjs`), and one module per view (`auth`, `home`, `member`, `grownups`). Nothing imports `app.js`. Same CSP rules as the test client; `web/app_guards_test.go` enforces them. Member avatars (buddy + color) are derived from the member id and can be changed per device (localStorage); the API has no avatar field. Emailed verify/reset links still land on the test client at `/`.
 
 ## Tech constraints
 
