@@ -12,6 +12,47 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const clearHouseholdCalendarRefusal = `-- name: ClearHouseholdCalendarRefusal :execrows
+UPDATE household_calendars hc
+SET refusal_cause = NULL, refusal_owner = NULL, refusal_credential = NULL
+WHERE hc.id = $1 AND hc.refusal_cause IS NOT NULL
+  AND EXISTS (
+      SELECT 1 FROM google_calendar_connections c
+      WHERE c.user_id = hc.set_by AND sha256(c.refresh_token_enc) = $2::bytea)
+`
+
+type ClearHouseholdCalendarRefusalParams struct {
+	SelectionID uuid.UUID `json:"selection_id"`
+	Credential  []byte    `json:"credential"`
+}
+
+// Clears the selection's refusal after a good call on its calendar, when that
+// call used the setter's current credential. Only that selection: another
+// household's is untouched.
+func (q *Queries) ClearHouseholdCalendarRefusal(ctx context.Context, arg ClearHouseholdCalendarRefusalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearHouseholdCalendarRefusal, arg.SelectionID, arg.Credential)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const clearHouseholdCalendarRefusalsBySetter = `-- name: ClearHouseholdCalendarRefusalsBySetter :execrows
+UPDATE household_calendars
+SET refusal_cause = NULL, refusal_owner = NULL, refusal_credential = NULL
+WHERE set_by = $1 AND refusal_cause IS NOT NULL
+`
+
+// A reconnect leaves no refusal on any of the member's selections: one
+// statement, so all are cleared or none.
+func (q *Queries) ClearHouseholdCalendarRefusalsBySetter(ctx context.Context, setBy uuid.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, clearHouseholdCalendarRefusalsBySetter, setBy)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteHouseholdCalendar = `-- name: DeleteHouseholdCalendar :execrows
 DELETE FROM household_calendars WHERE household_id = $1 AND set_by = $2
 `
@@ -66,6 +107,43 @@ func (q *Queries) GetHouseholdCalendar(ctx context.Context, householdID uuid.UUI
 		&i.SetByName,
 	)
 	return i, err
+}
+
+const recordHouseholdCalendarRefusal = `-- name: RecordHouseholdCalendarRefusal :execrows
+UPDATE household_calendars hc
+SET refusal_cause = $1::text, refusal_owner = 'family_calendar_setter', refusal_credential = $2::bytea
+WHERE hc.id = $3
+  AND (hc.refusal_cause IS NULL OR hc.refusal_credential <> $2::bytea)
+  AND EXISTS (
+      SELECT 1 FROM google_calendar_connections c
+      WHERE c.user_id = hc.set_by AND NOT c.broken
+        AND sha256(c.refresh_token_enc) = $2::bytea)
+`
+
+type RecordHouseholdCalendarRefusalParams struct {
+	RefusalCause string    `json:"refusal_cause"`
+	Credential   []byte    `json:"credential"`
+	SelectionID  uuid.UUID `json:"selection_id"`
+}
+
+// Stores on the household's selection why Google refused its calendar and who
+// has to act (the family-calendar setter). selection_id is the selection's
+// identity (household_calendars.id, which changes when the selection is
+// re-created or its calendar replaced), so a refusal about a selection that
+// no longer exists is never written. One guarded UPDATE, no explicit lock:
+// the write needs the setter's connection healthy and still on the credential
+// the call was made with (sha256 of refresh_token_enc), a broken connection
+// keeps its own cause, a replaced credential's late answer is dropped, and a
+// refusal already held under the credential stays (the first cause wins).
+// Zero rows is not an error. Known limit: a connection that breaks or is
+// reconnected while this statement runs can still get the refusal; a
+// reconnect clears it again.
+func (q *Queries) RecordHouseholdCalendarRefusal(ctx context.Context, arg RecordHouseholdCalendarRefusalParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordHouseholdCalendarRefusal, arg.RefusalCause, arg.Credential, arg.SelectionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertHouseholdCalendar = `-- name: UpsertHouseholdCalendar :one
