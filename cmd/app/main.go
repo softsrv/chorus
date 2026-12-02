@@ -230,7 +230,7 @@ func mustLoadConfig() config {
 	getenv, err := withEnvFile(os.LookupEnv)
 	if err != nil {
 		slog.LogAttrs(context.Background(), slog.LevelError, "configuration error", slog.Any("error", err))
-		os.Exit(1) //nolint:forbidigo // The process cannot start without a readable env file.
+		os.Exit(1) //nolint:forbidigo // The process cannot start without its environment file.
 	}
 	cfg, err := loadConfig(getenv, slog.Default())
 	if err != nil {
@@ -348,9 +348,9 @@ func loadConfig(getenv func(string) string, logger *slog.Logger) (config, error)
 		cfg.DBMaxConns = 25
 	}
 
-	cfg.DBMinConns, err = strconv.Atoi(getEnvOrDefault("DB_MIN_CONNS", "5"))
+	cfg.DBMinConns, err = strconv.Atoi(getEnvOrDefault("DB_MIN_CONNS", "0"))
 	if err != nil {
-		cfg.DBMinConns = 5
+		cfg.DBMinConns = 0
 	}
 
 	cfg.TrustedProxyCount, err = strconv.Atoi(getEnvOrDefault("TRUSTED_PROXY_COUNT", "0"))
