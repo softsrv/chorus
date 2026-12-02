@@ -104,3 +104,52 @@ jobs:
     uses: ./.github/workflows/docker-image.yml
     with:
       push: false
+
+  # Deploys the image docker-build-push just tested and pushed (the immutable
+  # sha-<commit> tag, never :latest) to Cloud Run. Migrations are NOT run here:
+  # run `make migrate-up` against production before merging a change that
+  # needs them (see README "Migrations"). The `production` environment is
+  # where the GCP secret lives and where required reviewers can be added to
+  # hold a deploy, e.g. for a no-overlap migration like 000027.
+  deploy:
+    name: Deploy to Cloud Run
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: docker-build-push
+    runs-on: ubuntu-latest
+    environment: production
+    # One deploy at a time, in order; a newer merge waits instead of cancelling
+    # a deploy that's mid-rollout.
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      IMAGE: docker.io/trriplejay/chorus:sha-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check deploy/service.yaml has no unfilled values
+        run: |
+          if grep -n '__SET_ME__' deploy/service.yaml; then
+            echo "::error file=deploy/service.yaml::fill in the __SET_ME__ values above before deploying"
+            exit 1
+          fi
+
+      - name: GCloud Auth
+        uses: google-github-actions/auth@v3
+        with:
+          credentials_json: "${{ secrets.GCP_ACCOUNT_JSON }}"
+
+      - name: Set up gcloud SDK
+        uses: google-github-actions/setup-gcloud@v3
+
+      # deploy/service.yaml holds all service config; only the image changes
+      # per deploy, so it's substituted here rather than edited by hand.
+      - name: Render Cloud Run service YAML
+        run: sed "s|__IMAGE__|${IMAGE}|" deploy/service.yaml > "$RUNNER_TEMP/service.yaml"
+
+      # `services replace` sets the live service to exactly this spec and waits
+      # for the new revision to become ready.
+      - name: Deploy to Cloud Run
+        run: gcloud run services replace "$RUNNER_TEMP/service.yaml" --region us-central1
