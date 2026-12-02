@@ -67,7 +67,7 @@ func (h *VacationHandler) Create(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(s)
 		if err != nil {
 			refuse(func(w http.ResponseWriter) {
-				respond.ValidationError(w, map[string]string{"member_ids": fmt.Sprintf("entry %d is not a valid id", i)})
+				respond.ValidationError(r.Context(), w, map[string]string{"member_ids": fmt.Sprintf("entry %d is not a valid id", i)})
 			})
 			return
 		}
@@ -82,7 +82,7 @@ func (h *VacationHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusCreated, toVacation(v))
+	respond.JSON(r.Context(), w, http.StatusCreated, toVacation(v))
 }
 
 // List returns the household's vacations, earliest start first. None answers
@@ -97,7 +97,7 @@ func (h *VacationHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[vacationJSON]{Items: mapSlice(vacations, toVacation)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[vacationJSON]{Items: mapSlice(vacations, toVacation)})
 }
 
 // Delete removes one vacation, ending its protection at once. 204; 404 for a

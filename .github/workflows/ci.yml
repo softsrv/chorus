@@ -55,6 +55,22 @@ jobs:
         run: go test -run 'TestImportBoundaries|TestWebClientImportsStayInWeb|TestCodeowners' ./internal/archtest/
       - run: make vulncheck
 
+  # golangci-lint is compiled with go run (see Makefile), so it gets its own
+  # job rather than lengthening lint.
+  go-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Go lint
+        timeout-minutes: 10
+        run: |
+          make lint
+          make lint-fixtures
+
   unit:
     runs-on: ubuntu-latest
     steps:
@@ -133,7 +149,7 @@ jobs:
   # or cancelled job counts as a failure).
   ci:
     if: always()
-    needs: [lint, unit, integration, systest]
+    needs: [lint, go-lint, unit, integration, systest]
     runs-on: ubuntu-latest
     steps:
       - name: All check jobs passed

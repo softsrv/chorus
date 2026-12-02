@@ -88,6 +88,8 @@ type GoogleCalendarConnection struct {
 	Broken          bool               `json:"broken"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	BrokenCause     pgtype.Text        `json:"broken_cause"`
+	BrokenOwner     pgtype.Text        `json:"broken_owner"`
 }
 
 type Household struct {

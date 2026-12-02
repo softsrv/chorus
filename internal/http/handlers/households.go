@@ -39,7 +39,7 @@ func (h *HouseholdHandler) List(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, listResponse[householdJSON]{Items: mapSlice(households, toHousehold)})
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[householdJSON]{Items: mapSlice(households, toHousehold)})
 }
 
 func (h *HouseholdHandler) Create(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +52,7 @@ func (h *HouseholdHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusCreated, toHousehold(household))
+	respond.JSON(r.Context(), w, http.StatusCreated, toHousehold(household))
 }
 
 func (h *HouseholdHandler) Get(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +65,7 @@ func (h *HouseholdHandler) Get(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toHousehold(household))
+	respond.JSON(r.Context(), w, http.StatusOK, toHousehold(household))
 }
 
 func (h *HouseholdHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +82,7 @@ func (h *HouseholdHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toHousehold(household))
+	respond.JSON(r.Context(), w, http.StatusOK, toHousehold(household))
 }
 
 func (h *HouseholdHandler) Delete(w http.ResponseWriter, r *http.Request) {

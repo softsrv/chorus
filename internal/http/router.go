@@ -273,7 +273,7 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 
 	// Unknown API paths get a JSON 404 rather than falling through to the web client.
 	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		respond.Error(w, http.StatusNotFound, "not_found", "No such endpoint.")
+		respond.Error(r.Context(), w, http.StatusNotFound, "not_found", "No such endpoint.")
 	})
 
 	// ── Top-level mux: API, health checks, the web test client and the app ────

@@ -63,7 +63,7 @@ func expireHouseholdClaims(ctx context.Context, q *db.Queries, pool pgxBeginner,
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := q.WithTx(tx)
 	if _, err := qtx.LockHouseholdMembers(ctx, householdID); err != nil {
 		return fmt.Errorf("lock members: %w", err)
@@ -88,6 +88,6 @@ func catchUp(ctx context.Context, q *db.Queries, pool pgxBeginner, householdID u
 		if ctx.Err() != nil {
 			return
 		}
-		slog.Error("quest catch-up", "household_id", householdID, "error", err)
+		slog.LogAttrs(ctx, slog.LevelError, "quest catch-up", slog.Any("household_id", householdID), slog.Any("error", err))
 	}
 }

@@ -37,9 +37,9 @@ func RunQuestRollover(ctx context.Context, q *db.Queries, pool pgxBeginner) {
 			if ctx.Err() != nil {
 				return
 			}
-			slog.Error("quest rollover: run", "error", err)
+			slog.LogAttrs(ctx, slog.LevelError, "quest rollover: run", slog.Any("error", err))
 		} else if n > 0 {
-			slog.Info("quest rollover: assigned scheduled quests", "count", n)
+			slog.LogAttrs(ctx, slog.LevelInfo, "quest rollover: assigned scheduled quests", slog.Int("count", n))
 		}
 		select {
 		case <-ctx.Done():
@@ -79,7 +79,7 @@ func RolloverDueHouseholds(ctx context.Context, q *db.Queries, pool pgxBeginner,
 			}
 			n, err := rolloverHousehold(ctx, q, pool, id, now)
 			if err != nil {
-				slog.Error("quest rollover: household", "household_id", id, "error", err)
+				slog.LogAttrs(ctx, slog.LevelError, "quest rollover: household", slog.Any("household_id", id), slog.Any("error", err))
 				continue
 			}
 			assigned += n
@@ -119,7 +119,7 @@ func rolloverHousehold(ctx context.Context, q *db.Queries, pool pgxBeginner, hou
 	if err != nil {
 		return 0, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := q.WithTx(tx)
 
 	if _, err := qtx.LockHouseholdForRollover(ctx, householdID); err != nil {

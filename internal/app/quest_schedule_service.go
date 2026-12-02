@@ -85,7 +85,7 @@ func (s *QuestScheduleService) Schedule(ctx context.Context, userID, householdID
 	if err != nil {
 		return QuestSchedule{}, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 
 	// The household row first, as the rollover locks it, so a schedule for
@@ -94,8 +94,12 @@ func (s *QuestScheduleService) Schedule(ctx context.Context, userID, householdID
 		return QuestSchedule{}, err
 	}
 	startDate := pgtype.Date{Time: date, Valid: true}
+	id, err := uuid.NewV7()
+	if err != nil {
+		return QuestSchedule{}, fmt.Errorf("generate quest schedule id: %w", err)
+	}
 	row, err := qtx.CreateQuestSchedule(ctx, db.CreateQuestScheduleParams{
-		ID:          uuid.Must(uuid.NewV7()),
+		ID:          id,
 		StartDate:   startDate,
 		Repeat:      in.Repeat,
 		HouseholdID: householdID,

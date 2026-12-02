@@ -32,9 +32,9 @@ func RunQuestExpiry(ctx context.Context, svc *QuestService) {
 			if ctx.Err() != nil {
 				return
 			}
-			slog.Error("quest expiry: sweep", "error", err)
+			slog.LogAttrs(ctx, slog.LevelError, "quest expiry: sweep", slog.Any("error", err))
 		} else if n > 0 {
-			slog.Info("quest expiry: released overdue quests", "count", n)
+			slog.LogAttrs(ctx, slog.LevelInfo, "quest expiry: released overdue quests", slog.Int("count", n))
 		}
 		select {
 		case <-ctx.Done():
@@ -70,7 +70,7 @@ func (s *QuestService) ExpireOverdueQuests(ctx context.Context) (int, error) {
 		}
 		ok, err := s.expireQuestClaim(ctx, quest)
 		if err != nil {
-			slog.Error("quest expiry: release quest", "household_id", quest.HouseholdID, "quest_id", quest.ID, "error", err)
+			slog.LogAttrs(ctx, slog.LevelError, "quest expiry: release quest", slog.Any("household_id", quest.HouseholdID), slog.Any("quest_id", quest.ID), slog.Any("error", err))
 			continue
 		}
 		if ok {
@@ -91,7 +91,7 @@ func (s *QuestService) expireQuestClaim(ctx context.Context, quest db.ListExpire
 	if err != nil {
 		return false, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
 
 	if err := lockQuestMembers(ctx, qtx, quest.HouseholdID, quest.ID, *quest.ClaimedBy); err != nil {

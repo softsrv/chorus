@@ -25,20 +25,30 @@ export class ApiError extends Error {
 
 export function setLogger(fn) { onLog = fn; }
 
+// Callers supply a fixed diagnostic name, never the exception or stored value.
+export function logFallback(diagnostic, status) {
+  onLog({ diagnostic, status });
+}
+
 export function setTokens(t) {
   accessToken = t.access_token;
   session.user = t.user;
-  try { sessionStorage.setItem(REFRESH_KEY, t.refresh_token); } catch { /* storage disabled */ }
+  try { sessionStorage.setItem(REFRESH_KEY, t.refresh_token); } catch { logFallback('session-storage-write-failed'); }
 }
 
 export function clearTokens() {
   accessToken = null;
   session.user = null;
-  try { sessionStorage.removeItem(REFRESH_KEY); } catch { /* storage disabled */ }
+  try { sessionStorage.removeItem(REFRESH_KEY); } catch { logFallback('session-storage-remove-failed'); }
 }
 
 function storedRefreshToken() {
-  try { return sessionStorage.getItem(REFRESH_KEY); } catch { return null; }
+  try {
+    return sessionStorage.getItem(REFRESH_KEY);
+  } catch {
+    logFallback('session-storage-read-failed');
+    return null;
+  }
 }
 
 // refresh exchanges the stored refresh token for a new access token. Concurrent
@@ -120,8 +130,19 @@ async function request(method, path, body, { auth, headers: extra = {} }) {
     onLog({ method, path, status: 0, ms: 0, request: body, response: String(err) });
     throw new ApiError(0, { message: 'Network error — is the server running?' });
   }
-  const data = res.status === 204 ? null : await res.json().catch(() => null);
-  onLog({ method, path, status: res.status, ms: Math.round(performance.now() - started), request: body, response: data });
+  let data = null;
+  let decoded = true;
+  if (res.status !== 204) {
+    try {
+      data = await res.json();
+    } catch {
+      decoded = false;
+      logFallback('response-json-decode-failed', res.status);
+    }
+  }
+  if (decoded) {
+    onLog({ method, path, status: res.status, ms: Math.round(performance.now() - started), request: body, response: data });
+  }
 
   if (!res.ok) throw new ApiError(res.status, data?.error);
   return data;

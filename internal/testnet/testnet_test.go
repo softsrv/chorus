@@ -46,7 +46,9 @@ func TestRefuseExternal(t *testing.T) {
 		elapsed := time.Since(start)
 
 		if err == nil {
-			resp.Body.Close()
+			if err := resp.Body.Close(); err != nil {
+				t.Errorf("close response from %s: %v", tc.url, err)
+			}
 			t.Fatalf("expected error dialing non-loopback URL %s, got response %d", tc.url, resp.StatusCode)
 		}
 
@@ -66,7 +68,9 @@ func TestRefuseExternal(t *testing.T) {
 	// 2. Loopback server requests must succeed.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
+		if _, err := w.Write([]byte("ok")); err != nil {
+			t.Errorf("write test response: %v", err)
+		}
 	}))
 	defer srv.Close()
 
@@ -74,7 +78,11 @@ func TestRefuseExternal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected loopback request to succeed, got error: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() {
+		if err := resp.Body.Close(); err != nil {
+			t.Errorf("close loopback response: %v", err)
+		}
+	}()
 
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("expected 200 OK from loopback server, got %d", resp.StatusCode)

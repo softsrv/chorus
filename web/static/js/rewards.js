@@ -1,6 +1,6 @@
 import { api, ApiError } from './api.js';
 import { state } from './state.js';
-import { action, alertBox, card, el, form, showError } from './dom.js';
+import { action, alertBox, card, el, form, showError, logClientError } from './dom.js';
 import { activeMemberAction, adminRequest, confirmClick, managementUnlocked, managementVisible, memberActionFailed, pinForm, unlockAdmin } from './household.js';
 
 // rewardCost turns the cost input into the request value without judging it: a
@@ -32,7 +32,7 @@ export async function rewardsTab(h, $root, notice = null) {
     }).catch((err) => {
       if (memberActionFailed(err)) return null;
       // Unknown pending state: say so, and offer no Redeem (one may be waiting).
-      console.error(err);
+      logClientError('pending_redemptions', err);
       return { failed: err };
     }) : Promise.resolve({ items: [] }),
   ]);
@@ -97,7 +97,7 @@ export async function rewardsTab(h, $root, notice = null) {
                 rerender(`${r.description} is no longer available.`);
                 return;
               }
-              console.error(err);
+              logClientError('request_reward', err);
               $rowErr.replaceChildren(el('div', { class: 'text-error text-xs mt-1', text: `Could not request ${r.description}: ${err.message || err}` }));
             }
           },

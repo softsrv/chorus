@@ -106,7 +106,7 @@ func (s *ComboService) Create(ctx context.Context, userID, householdID uuid.UUID
 	if err != nil {
 		return Combo{}, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
 	count, err := qtx.CountHouseholdQuestsByIDs(ctx, db.CountHouseholdQuestsByIDsParams{
@@ -166,7 +166,7 @@ func (s *ComboService) Update(ctx context.Context, userID, householdID, comboID 
 	if err != nil {
 		return Combo{}, fmt.Errorf("begin tx: %w", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck
+	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
 	count, err := qtx.CountHouseholdQuestsByIDs(ctx, db.CountHouseholdQuestsByIDsParams{

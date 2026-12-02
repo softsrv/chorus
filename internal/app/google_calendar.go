@@ -156,23 +156,23 @@ func (g *GoogleCalendar) Connect(ctx context.Context, userID uuid.UUID, code, pl
 	case "ios", "android":
 		cfg.RedirectURL = ""
 	default:
-		slog.WarnContext(ctx, "google calendar: invalid platform", "platform", platform)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: invalid platform", slog.String("platform", platform))
 		return CalendarStatus{}, ErrGoogleCalendarFailed
 	}
 
 	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, g.client)
 	tok, err := cfg.Exchange(httpCtx, code)
 	if err != nil {
-		slog.WarnContext(ctx, "google calendar: exchange code failed", "error", withoutURL(err))
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: exchange code failed", slog.Any("error", withoutURL(err)))
 		return CalendarStatus{}, ErrGoogleCalendarFailed
 	}
 
-	granted, _ := tok.Extra("scope").(string)
-	access, ok := grantedAccess(granted)
-	if !ok {
+	granted, scopeOK := tok.Extra("scope").(string)
+	access, accessOK := grantedAccess(granted)
+	if !scopeOK || !accessOK {
 		// Nothing usable was granted: give the token back and store nothing.
 		g.revoke(ctx, tok.AccessToken)
-		slog.WarnContext(ctx, "google calendar: no calendar scope granted", "granted", granted)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: no calendar scope granted", slog.String("granted", granted))
 		return CalendarStatus{}, ErrGoogleCalendarFailed
 	}
 
@@ -199,17 +199,17 @@ func (g *GoogleCalendar) Connect(ctx context.Context, userID uuid.UUID, code, pl
 		existing, err := g.q.GetGoogleCalendarConnectionByUser(ctx, userID)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				slog.WarnContext(ctx, "google calendar: no refresh token returned and none stored")
+				slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: no refresh token returned and none stored")
 				return CalendarStatus{}, ErrGoogleCalendarFailed
 			}
 			return CalendarStatus{}, fmt.Errorf("get connection: %w", err)
 		}
 		if existing.Broken {
-			slog.WarnContext(ctx, "google calendar: no refresh token returned and the stored one is broken")
+			slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: no refresh token returned and the stored one is broken")
 			return CalendarStatus{}, ErrGoogleCalendarFailed
 		}
 		if !g.sameGoogleAccount(ctx, tok.AccessToken, existing.RefreshTokenEnc) {
-			slog.WarnContext(ctx, "google calendar: no refresh token returned and the stored one is not proven to be the same Google account")
+			slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: no refresh token returned and the stored one is not proven to be the same Google account")
 			return CalendarStatus{}, ErrGoogleCalendarFailed
 		}
 		refreshEnc = existing.RefreshTokenEnc
@@ -240,26 +240,33 @@ func (g *GoogleCalendar) Connect(ctx context.Context, userID uuid.UUID, code, pl
 func (g *GoogleCalendar) sameGoogleAccount(ctx context.Context, newAccess string, storedRefreshEnc []byte) bool {
 	storedRefresh, err := g.cipher.Decrypt(storedRefreshEnc)
 	if err != nil {
-		slog.WarnContext(ctx, "google calendar: stored refresh token unreadable", "error", err)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: stored refresh token unreadable", slog.Any("error", err))
 		return false
 	}
 	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, g.client)
 	oldTok, err := g.oauth.TokenSource(httpCtx, &oauth2.Token{RefreshToken: storedRefresh}).Token()
 	if err != nil {
-		slog.WarnContext(ctx, "google calendar: stored refresh token refused", "error", withoutURL(err))
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: stored refresh token refused", slog.Any("error", withoutURL(err)))
 		return false
 	}
 	newSub, err := g.tokenSubject(ctx, newAccess)
 	if err != nil {
-		slog.WarnContext(ctx, "google calendar: tokeninfo for new token", "error", err)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: tokeninfo for new token", slog.Any("error", err))
 		return false
 	}
 	oldSub, err := g.tokenSubject(ctx, oldTok.AccessToken)
 	if err != nil {
-		slog.WarnContext(ctx, "google calendar: tokeninfo for stored token", "error", err)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: tokeninfo for stored token", slog.Any("error", err))
 		return false
 	}
 	return newSub != "" && newSub == oldSub
+}
+
+// closeGoogleResponse reports cleanup failures without exposing request details.
+func closeGoogleResponse(ctx context.Context, body io.Closer, operation string) {
+	if err := body.Close(); err != nil {
+		slog.LogAttrs(ctx, slog.LevelWarn, "close Google response body failed", slog.String("operation", operation))
+	}
 }
 
 // tokenSubject asks Google's tokeninfo endpoint which account (sub) an
@@ -276,7 +283,7 @@ func (g *GoogleCalendar) tokenSubject(ctx context.Context, accessToken string) (
 	if err != nil {
 		return "", fmt.Errorf("tokeninfo request failed: %w", withoutURL(err))
 	}
-	defer resp.Body.Close()
+	defer closeGoogleResponse(ctx, resp.Body, "tokeninfo")
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("tokeninfo status %d", resp.StatusCode)
 	}
@@ -345,9 +352,9 @@ func grantedAccess(scope string) (string, bool) {
 	}
 }
 
-// Status reports userID's connection. When the stored access token has
-// expired it refreshes it: Google rejecting the refresh (invalid_grant) marks
-// the connection broken, a transient failure leaves it as it was.
+// Status reports userID's connection. An expired access token triggers a
+// refresh; an unusable refresh token marks the connection broken, whereas
+// a transient failure leaves the connection as it was.
 func (g *GoogleCalendar) Status(ctx context.Context, userID uuid.UUID) (CalendarStatus, error) {
 	conn, err := g.q.GetGoogleCalendarConnectionByUser(ctx, userID)
 	if err != nil {
@@ -356,19 +363,21 @@ func (g *GoogleCalendar) Status(ctx context.Context, userID uuid.UUID) (Calendar
 		}
 		return CalendarStatus{}, fmt.Errorf("get connection: %w", err)
 	}
+	if !conn.Broken && accessTokenExpired(conn) {
+		_, status, err := g.refresh(ctx, conn)
+		if !errors.Is(err, errRefreshTransient) {
+			return status, err
+		}
+	}
+	return calendarConnectionStatus(conn), nil
+}
+
+func calendarConnectionStatus(conn db.GoogleCalendarConnection) CalendarStatus {
+	status := CalendarConnected
 	if conn.Broken {
-		return CalendarStatus{Status: CalendarBroken, Access: conn.AccessLevel}, nil
+		status = CalendarBroken
 	}
-	if accessTokenExpired(conn) {
-		_, broken, err := g.refresh(ctx, conn)
-		if err != nil && !errors.Is(err, errRefreshTransient) {
-			return CalendarStatus{}, err
-		}
-		if broken {
-			return CalendarStatus{Status: CalendarBroken, Access: conn.AccessLevel}, nil
-		}
-	}
-	return CalendarStatus{Status: CalendarConnected, Access: conn.AccessLevel}, nil
+	return CalendarStatus{Status: status, Access: conn.AccessLevel}
 }
 
 func accessTokenExpired(conn db.GoogleCalendarConnection) bool {
@@ -380,16 +389,16 @@ func accessTokenExpired(conn db.GoogleCalendarConnection) bool {
 var errRefreshTransient = errors.New("google calendar: token refresh failed transiently")
 
 // refresh trades the stored refresh token for a new access token and returns
-// it. It reports broken=true once the connection has been marked broken.
-// Transient failures are logged, leave the row untouched and return
-// errRefreshTransient.
-func (g *GoogleCalendar) refresh(ctx context.Context, conn db.GoogleCalendarConnection) (string, bool, error) {
+// it with the connection status. A terminal failure may return the status
+// of a replacement connection, but never a token from the stale refresh.
+// Transient failures leave the row untouched and return errRefreshTransient.
+func (g *GoogleCalendar) refresh(ctx context.Context, conn db.GoogleCalendarConnection) (string, CalendarStatus, error) {
 	refreshToken, err := g.cipher.Decrypt(conn.RefreshTokenEnc)
 	if err != nil {
 		// Unreadable under the current key: only a reconnect can fix it.
-		slog.WarnContext(ctx, "google calendar: stored refresh token unreadable", "error", err)
-		broken, err := g.markBroken(ctx, conn.UserID)
-		return "", broken, err
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: stored refresh token unreadable", slog.Any("error", err))
+		status, err := g.markBroken(ctx, conn, "refresh_token_unreadable")
+		return "", status, err
 	}
 	httpCtx := context.WithValue(ctx, oauth2.HTTPClient, g.client)
 	tok, err := g.oauth.TokenSource(httpCtx, &oauth2.Token{RefreshToken: refreshToken}).Token()
@@ -397,32 +406,49 @@ func (g *GoogleCalendar) refresh(ctx context.Context, conn db.GoogleCalendarConn
 		var re *oauth2.RetrieveError
 		if errors.As(err, &re) && re.ErrorCode == "invalid_grant" &&
 			(re.Response == nil || re.Response.StatusCode < http.StatusInternalServerError) {
-			slog.InfoContext(ctx, "google calendar: refresh rejected, marking broken")
-			broken, err := g.markBroken(ctx, conn.UserID)
-			return "", broken, err
+			slog.LogAttrs(ctx, slog.LevelInfo, "google calendar: refresh rejected, marking broken")
+			status, err := g.markBroken(ctx, conn, "refresh_grant_rejected")
+			return "", status, err
 		}
-		slog.WarnContext(ctx, "google calendar: refresh failed, will retry later", "error", err)
-		return "", false, errRefreshTransient
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: refresh failed, will retry later", slog.Any("error", err))
+		return "", CalendarStatus{}, errRefreshTransient
 	}
 	accessEnc, err := g.cipher.Encrypt(tok.AccessToken)
 	if err != nil {
-		return "", false, fmt.Errorf("encrypt access token: %w", err)
+		return "", CalendarStatus{}, fmt.Errorf("encrypt access token: %w", err)
 	}
 	if _, err := g.q.UpdateGoogleCalendarAccessToken(ctx, db.UpdateGoogleCalendarAccessTokenParams{
 		UserID:         conn.UserID,
 		AccessTokenEnc: accessEnc,
 		TokenExpiry:    expiryTimestamp(tok.Expiry),
 	}); err != nil {
-		return "", false, fmt.Errorf("update access token: %w", err)
+		return "", CalendarStatus{}, fmt.Errorf("update access token: %w", err)
 	}
-	return tok.AccessToken, false, nil
+	return tok.AccessToken, calendarConnectionStatus(conn), nil
 }
 
-func (g *GoogleCalendar) markBroken(ctx context.Context, userID uuid.UUID) (bool, error) {
-	if _, err := g.q.MarkGoogleCalendarConnectionBroken(ctx, userID); err != nil {
-		return false, fmt.Errorf("mark broken: %w", err)
+func (g *GoogleCalendar) markBroken(ctx context.Context, conn db.GoogleCalendarConnection, cause string) (CalendarStatus, error) {
+	n, err := g.q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
+		UserID: conn.UserID, ID: conn.ID, AccessTokenEnc: conn.AccessTokenEnc, RefreshTokenEnc: conn.RefreshTokenEnc,
+		BrokenCause: pgtype.Text{String: cause, Valid: true},
+	})
+	if err != nil {
+		return CalendarStatus{}, fmt.Errorf("mark broken: %w", err)
 	}
-	return true, nil
+	if n != 0 {
+		return CalendarStatus{Status: CalendarBroken, Access: conn.AccessLevel}, nil
+	}
+
+	// The credentials were superseded or removed. Report the current row
+	// without refreshing again or returning a token from a stale snapshot.
+	current, err := g.q.GetGoogleCalendarConnectionByUser(ctx, conn.UserID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return CalendarStatus{Status: CalendarNotConnected}, nil
+	}
+	if err != nil {
+		return CalendarStatus{}, fmt.Errorf("get connection after stale mark: %w", err)
+	}
+	return calendarConnectionStatus(current), nil
 }
 
 // Disconnect deletes userID's connection and asks Google to revoke its grant.
@@ -438,7 +464,7 @@ func (g *GoogleCalendar) Disconnect(ctx context.Context, userID uuid.UUID) error
 	// Revoking the refresh token revokes the whole grant.
 	token, err := g.cipher.Decrypt(conn.RefreshTokenEnc)
 	if err != nil {
-		slog.WarnContext(ctx, "google calendar: stored refresh token unreadable; skipping revoke", "error", err)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: stored refresh token unreadable; skipping revoke", slog.Any("error", err))
 		return nil
 	}
 	g.revoke(ctx, token)
@@ -453,18 +479,18 @@ func (g *GoogleCalendar) revoke(ctx context.Context, token string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, g.revokeURL,
 		strings.NewReader(url.Values{"token": {token}}.Encode()))
 	if err != nil {
-		slog.WarnContext(ctx, "google calendar: build revoke request", "error", err)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: build revoke request", slog.Any("error", err))
 		return
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := g.client.Do(req)
 	if err != nil {
-		slog.WarnContext(ctx, "google calendar: revoke request failed", "error", err)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: revoke request failed", slog.Any("error", err))
 		return
 	}
-	resp.Body.Close()
+	closeGoogleResponse(ctx, resp.Body, "token revocation")
 	if resp.StatusCode != http.StatusOK {
-		slog.WarnContext(ctx, "google calendar: revoke refused", "status", resp.StatusCode)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: revoke refused", slog.Int("status", resp.StatusCode))
 	}
 }
 
@@ -554,16 +580,20 @@ func (g *GoogleCalendar) validConnection(ctx context.Context, userID uuid.UUID) 
 		}
 		// An unreadable access token is replaced by refreshing.
 	}
-	token, broken, err := g.refresh(ctx, conn)
+	token, status, err := g.refresh(ctx, conn)
 	switch {
 	case errors.Is(err, errRefreshTransient):
 		return "", conn.AccessLevel, errGoogleUnavailable
 	case err != nil:
 		return "", conn.AccessLevel, err
-	case broken:
-		return "", conn.AccessLevel, errCalendarBroken
+	case status.Status == CalendarNotConnected:
+		return "", "", errCalendarNotConnected
+	case status.Status == CalendarBroken:
+		return "", status.Access, errCalendarBroken
+	case token == "":
+		return "", status.Access, errGoogleUnavailable
 	}
-	return token, conn.AccessLevel, nil
+	return token, status.Access, nil
 }
 
 // googleAPIError is a non-2xx answer from the Calendar API. rateLimited is
@@ -664,10 +694,10 @@ func (g *GoogleCalendar) apiDo(ctx context.Context, method, token, path string, 
 	}
 	resp, err := g.client.Do(req)
 	if err != nil {
-		slog.WarnContext(ctx, "google calendar: api request failed", "error", err)
+		slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: api request failed", slog.Any("error", err))
 		return errGoogleUnavailable
 	}
-	defer resp.Body.Close()
+	defer closeGoogleResponse(ctx, resp.Body, "calendar API")
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		apiErr := &googleAPIError{status: resp.StatusCode}
 		if resp.StatusCode == http.StatusForbidden {

@@ -25,7 +25,7 @@ export async function accountView() {
       onclick: action(async () => {
         await api('DELETE', `/me/sessions/${s.id}`);
         if (s.current) { clearTokens(); return views.goHome(); }
-        accountView();
+        await accountView();
       }, $sessionsErr),
     })));
 
@@ -174,7 +174,7 @@ export async function accountView() {
         onclick: action(async () => {
           await api('PUT', `/households/${h.id}/calendar`, { calendar_id: $select.value });
           toast(`Updated family calendar for ${h.name}.`, 'success');
-          loadFamilyCalendars($root);
+          await loadFamilyCalendars($root);
         }, $rowErr),
       });
 
@@ -186,7 +186,7 @@ export async function accountView() {
           onclick: action(async () => {
             await api('DELETE', `/households/${h.id}/calendar`);
             toast(`Cleared family calendar for ${h.name}.`, 'info');
-            loadFamilyCalendars($root);
+            await loadFamilyCalendars($root);
           }, $rowErr),
         }));
       }
@@ -220,7 +220,7 @@ export async function accountView() {
         break;
       case 'connected': {
         const $familySection = el('div', { class: 'space-y-3 pt-3 border-t border-base-300' });
-        loadFamilyCalendars($familySection);
+        loadFamilyCalendars($familySection).catch((err) => showError($calErr, err));
         content = [
           el('p', { class: 'text-sm font-medium', text: 'Connected' }),
           cal.access === 'read_only'
@@ -262,7 +262,7 @@ export async function accountView() {
   renderCalendarCard(cal);
 
   appRoot().replaceChildren(el('div', { class: 'max-w-2xl mx-auto space-y-6' },
-    el('button', { class: 'btn btn-ghost btn-sm', text: '← Back', onclick: () => views.homeView() }),
+    el('button', { class: 'btn btn-ghost btn-sm', text: '← Back', onclick: () => views.homeView().catch((err) => showError(appRoot(), err)) }),
     card('Profile', el('p', { class: 'text-sm opacity-70', text: session.user.email }), form({
       fields: [{ name: 'display_name', label: 'Display name', required: true, value: session.user.display_name }],
       submit: 'Save',
@@ -276,7 +276,7 @@ export async function accountView() {
             { name: 'new_password', label: 'New password', type: 'password', required: true, autocomplete: 'new-password' },
           ],
           submit: 'Change password',
-          onSubmit: async (v, $form) => { await api('POST', '/me/password', v); $form.reset(); toast('Password changed. Other devices were signed out.', 'success'); accountView(); },
+          onSubmit: async (v, $form) => { await api('POST', '/me/password', v); $form.reset(); toast('Password changed. Other devices were signed out.', 'success'); await accountView(); },
         }))
       : card('Password', el('p', { class: 'text-sm opacity-70', text: 'You sign in with Google; no password is set.' })),
     card('Signed-in devices', $sessionsErr, el('ul', {}, sessionRows)),

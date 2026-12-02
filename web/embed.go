@@ -34,7 +34,7 @@ func pick(embedded embed.FS, dir string, fromDisk bool) fs.FS {
 	}
 	sub, err := fs.Sub(embedded, dir)
 	if err != nil {
-		panic(err) // the embed pattern guarantees dir exists
+		panic(err) //nolint:forbidigo // The embed directives guarantee that each caller's directory exists.
 	}
 	return sub
 }

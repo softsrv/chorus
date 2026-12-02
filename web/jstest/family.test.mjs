@@ -8,7 +8,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, loadApp, settle, walk, buttons, click, submit, sectionNode,
+  installBrowser, installFetch, loadApp, settle, walk, buttons, click, submit, sectionNode, captureConsoleErrors,
 } from './harness.mjs';
 import * as withHistory from './fixtures/family-member-history.fixture.mjs';
 import * as noHistory from './fixtures/family-member-no-history.fixture.mjs';
@@ -39,6 +39,7 @@ function routes() {
     [`GET ${HP}/quests/pending`]: () => [200, { items: [] }],
     [`GET ${HP}/reward-redemptions/pending`]: () => [200, { items: [] }],
     [`GET ${HP}/family-members`]: () => [200, { items: srv.members }],
+    [`GET ${HP}/family-members/birthdays`]: () => srv.birthdays(),
     [`GET ${HP}/quest-schedules`]: (q) => srv.listSchedules(q),
     [`POST ${HP}/quest-schedules`]: (q) => srv.createSchedule(q),
     [`GET ${HP}/vacations`]: (q) => srv.listVacations(q),
@@ -67,6 +68,7 @@ beforeEach(() => {
     adminPinSet: false,
     adminPin: '9999',
     members: withHistory.members,
+    birthdays: () => [200, { items: [] }],
     history: (_, m) => [200, { items: srv.fixture.pointsHistory[m.id] }],
     rewardHistory: () => [200, { items: [] }],
     adjust: () => err(500, 'unexpected', 'no adjust stub'),
@@ -725,6 +727,23 @@ const openUnlockedFamily = async () => {
   await unlock('9999');
 };
 const locked = () => assert.match(text(), /Enter the admin PIN to manage the family\./);
+
+test('successful birthdays load leaves no failure diagnostic', async (t) => {
+  const records = captureConsoleErrors(t);
+  await openUnlockedFamily();
+  assert.ok(calls.some(({ method, path }) => method === 'GET' && path === `${HP}/family-members/birthdays`));
+  assert.deepEqual(records, []);
+});
+
+test('malformed birthday items report the native TypeError and retain the fixed fallback', async (t) => {
+  srv.birthdays = () => [200, { items: { unexpected: 'fixture payload' } }];
+  const records = captureConsoleErrors(t);
+  await openUnlockedFamily();
+  assert.deepEqual(records, [[{ operation: 'birthdays', cause: 'TypeError' }]]);
+  assert.ok(walk(env.$app).some((node) => node.textContent === 'Could not load birthdays. Reload to try again.'));
+  assert.match(text(), /Maya/);
+  assert.match(vacationsCardNode().textContent, /No vacations yet\./);
+});
 
 test('vacations 2.1: with none the card says so and offers Start date, End date, a checkbox per member and Add vacation', async () => {
   srv.members = TWO;

@@ -2,8 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -169,15 +167,6 @@ func googleDisplayName(name, email string) string {
 		local = string([]rune(local)[:50])
 	}
 	return local
-}
-
-// randomURLToken returns 32 random bytes, URL-safe base64 without padding.
-func randomURLToken() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("generate random token: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 func truncate(s string, n int) string {

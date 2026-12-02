@@ -38,7 +38,7 @@ func NewMeHandler(authSvc accountAuthServicer, userSvc userServicer) *MeHandler 
 
 func (h *MeHandler) Get(w http.ResponseWriter, r *http.Request) {
 	user, _ := middleware.UserFromContext(r.Context())
-	respond.JSON(w, http.StatusOK, toUser(user))
+	respond.JSON(r.Context(), w, http.StatusOK, toUser(user))
 }
 
 func (h *MeHandler) Update(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +53,7 @@ func (h *MeHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusOK, toUser(user))
+	respond.JSON(r.Context(), w, http.StatusOK, toUser(user))
 }
 
 func (h *MeHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
@@ -67,7 +67,7 @@ func (h *MeHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 	sessionID, _ := middleware.SessionIDFromContext(r.Context())
 	if err := h.auth.ChangePassword(r.Context(), currentUser(r), sessionID, req.CurrentPassword, req.NewPassword); err != nil {
 		if errors.Is(err, app.ErrInvalidCredentials) {
-			respond.ValidationError(w, map[string]string{"current_password": "is incorrect"})
+			respond.ValidationError(r.Context(), w, map[string]string{"current_password": "is incorrect"})
 			return
 		}
 		writeError(w, r, err)
@@ -91,7 +91,7 @@ func (h *MeHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	sessionID, _ := middleware.SessionIDFromContext(r.Context())
 	if err := h.auth.DeleteAccount(r.Context(), currentUser(r), sessionID, req.Password, req.Email); err != nil {
 		if errors.Is(err, app.ErrInvalidCredentials) {
-			respond.ValidationError(w, map[string]string{"password": "is incorrect"})
+			respond.ValidationError(r.Context(), w, map[string]string{"password": "is incorrect"})
 			return
 		}
 		writeError(w, r, err)
@@ -105,7 +105,7 @@ func (h *MeHandler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(w, http.StatusAccepted, map[string]string{"message": "Verification email sent."})
+	respond.JSON(r.Context(), w, http.StatusAccepted, map[string]string{"message": "Verification email sent."})
 }
 
 func (h *MeHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
@@ -115,7 +115,7 @@ func (h *MeHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current, _ := middleware.SessionIDFromContext(r.Context())
-	respond.JSON(w, http.StatusOK, listResponse[sessionJSON]{
+	respond.JSON(r.Context(), w, http.StatusOK, listResponse[sessionJSON]{
 		Items: mapSlice(sessions, func(rt db.RefreshToken) sessionJSON { return toSession(rt, current) }),
 	})
 }
@@ -129,7 +129,7 @@ func (h *MeHandler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, err := h.users.RevokeSession(r.Context(), currentUser(r), id); err != nil {
 		if errors.Is(err, app.ErrForbidden) || errors.Is(err, app.ErrTokenNotFound) {
-			respond.Error(w, http.StatusNotFound, "not_found", "Not found.")
+			respond.Error(r.Context(), w, http.StatusNotFound, "not_found", "Not found.")
 			return
 		}
 		writeError(w, r, err)
