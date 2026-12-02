@@ -240,7 +240,20 @@ func (g *GoogleCalendar) Connect(ctx context.Context, userID uuid.UUID, code, pl
 			slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: no refresh token returned and the stored one is not proven to be the same Google account")
 			return CalendarStatus{}, ErrGoogleCalendarFailed
 		}
-		refreshEnc = existing.RefreshTokenEnc
+		// Keep the refresh token but store it under a new ciphertext (AES-GCM
+		// takes a fresh random nonce each time). The ciphertext is the
+		// credential's identity everywhere a write is guarded on it (mark
+		// broken, store a minted token, the selection fingerprint, the
+		// readback after a refresh), so every reconnect must change it:
+		// reusing the stored bytes would let a call that began on the old
+		// credential still mark, annotate or overwrite the reconnected row.
+		storedRefresh, err := g.cipher.Decrypt(existing.RefreshTokenEnc)
+		if err != nil {
+			return CalendarStatus{}, fmt.Errorf("decrypt stored refresh token: %w", err)
+		}
+		if refreshEnc, err = g.cipher.Encrypt(storedRefresh); err != nil {
+			return CalendarStatus{}, fmt.Errorf("encrypt refresh token: %w", err)
+		}
 	}
 
 	id, err := uuid.NewV7()

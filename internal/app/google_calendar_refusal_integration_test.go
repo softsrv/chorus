@@ -37,6 +37,8 @@ type refusalGoogle struct {
 	cals          map[string]string
 	hold          *refusalHold // the next events request waits on it, once
 	getHold       *refusalHold // the next access-role lookup waits on it, once
+	listHold      *refusalHold // the next calendar-list call waits on it, once
+	noRefresh     bool         // the code exchange sends no refresh token (a repeat consent)
 }
 
 // refusalHold stops one events request until release is closed.
@@ -50,8 +52,12 @@ func newRefusalGoogle(t *testing.T) *refusalGoogle {
 	f := &refusalGoogle{eventsStatus: map[string]int{}, cals: map[string]string{"cal-a": "A", "cal-b": "B"}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
-		denied, listStatus, getStatus, hold := f.refreshDenied, f.calListStatus, f.calGetStatus, f.hold
-		var getHold *refusalHold
+		denied, listStatus, getStatus, hold, noRefresh := f.refreshDenied, f.calListStatus, f.calGetStatus, f.hold, f.noRefresh
+		var getHold, listHold *refusalHold
+		if r.Method == http.MethodGet && r.URL.Path == "/users/me/calendarList" {
+			listHold = f.listHold
+			f.listHold = nil
+		}
 		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/users/me/calendarList/") {
 			getHold = f.getHold
 			f.getHold = nil
@@ -74,10 +80,17 @@ func newRefusalGoogle(t *testing.T) *refusalGoogle {
 		switch {
 		case r.URL.Path == "/token" && r.Method == http.MethodPost && r.FormValue("grant_type") == "authorization_code":
 			// Connect's code exchange: a new access and refresh token.
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"access_token": "connected-access", "refresh_token": "connected-refresh", "token_type": "Bearer", "expires_in": 3600,
+			resp := map[string]any{
+				"access_token": "connected-access", "token_type": "Bearer", "expires_in": 3600,
 				"scope": "https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.events",
-			})
+			}
+			if !noRefresh {
+				resp["refresh_token"] = "connected-refresh"
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+		case r.URL.Path == "/tokeninfo":
+			// Every token belongs to the one account: the same-account check passes.
+			_ = json.NewEncoder(w).Encode(map[string]string{"sub": "account-a"})
 		case r.URL.Path == "/token":
 			if denied {
 				w.WriteHeader(http.StatusBadRequest)
@@ -99,6 +112,13 @@ func newRefusalGoogle(t *testing.T) *refusalGoogle {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": strings.TrimPrefix(r.URL.Path, "/users/me/calendarList/"), "accessRole": "owner"})
 		case r.Method == http.MethodGet && r.URL.Path == "/users/me/calendarList":
+			if listHold != nil {
+				close(listHold.entered)
+				select {
+				case <-listHold.release:
+				case <-time.After(15 * time.Second):
+				}
+			}
 			if listStatus != 0 {
 				w.WriteHeader(listStatus)
 				return
@@ -157,7 +177,7 @@ func newRefusalFixture(t *testing.T, prefix string, expired bool) *refusalFixtur
 	f := newRefusalGoogle(t)
 	q := db.New(pool)
 	gc := app.NewGoogleCalendar(q, cipher, app.GoogleCalendarConfig{
-		ClientID: "id", ClientSecret: "secret", TokenURL: f.srv.URL + "/token", RevokeURL: f.srv.URL + "/revoke", APIBaseURL: f.srv.URL,
+		ClientID: "id", ClientSecret: "secret", TokenURL: f.srv.URL + "/token", RevokeURL: f.srv.URL + "/revoke", TokenInfoURL: f.srv.URL + "/tokeninfo", APIBaseURL: f.srv.URL,
 	})
 	fx := &refusalFixture{t: t, pool: pool, google: f, gc: gc, fam: app.NewFamilyCalendar(q, gc), user: createPasswordlessUser(t, pool, prefix), cipher: cipher}
 	fx.connect("access", "refresh", expired)
@@ -292,6 +312,101 @@ func TestIntegration_CalendarRefusalOfReplacedCredentialRecordsNothing(t *testin
 			want, _ := fx.cipher.Decrypt(fx.row().RefreshTokenEnc)
 			if want != "refresh2" {
 				t.Errorf("stored refresh token %q, want the reconnect's", want)
+			}
+		})
+	}
+}
+
+// A reconnect that sends no refresh token keeps the stored refresh token (the
+// normal case after the first consent). The reconnected row must still be a
+// different credential to a call that began before it: that call's refusal
+// (a 401 on a fresh token, a refusal of the calendar list, a 404 of the
+// family calendar) records nothing on the reconnected row and does not
+// latch the member out of reconnecting. Each case holds the call open at
+// Google (bounded), runs the real Connect with the refresh token omitted,
+// then releases the refusal.
+func TestIntegration_RefusalAfterReconnectWithoutRefreshTokenRecordsNothing(t *testing.T) {
+	// call runs the refused call: it parks at Google on hold, which is
+	// installed by arm, and answers once released.
+	for _, tc := range []struct {
+		name string
+		arm  func(f *refusalGoogle, hold *refusalHold)
+		call func(fx *refusalFixture, h uuid.UUID) error
+	}{
+		{"events listing 401", func(f *refusalGoogle, hold *refusalHold) { f.eventsStatus["cal-a"] = 401; f.hold = hold },
+			func(fx *refusalFixture, h uuid.UUID) error { _, err := fx.listing(h); return err }},
+		{"events listing 404", func(f *refusalGoogle, hold *refusalHold) { f.eventsStatus["cal-a"] = 404; f.hold = hold },
+			func(fx *refusalFixture, h uuid.UUID) error { _, err := fx.listing(h); return err }},
+		{"events listing 403", func(f *refusalGoogle, hold *refusalHold) { f.eventsStatus["cal-a"] = 403; f.hold = hold },
+			func(fx *refusalFixture, h uuid.UUID) error { _, err := fx.listing(h); return err }},
+		{"calendar list 401", func(f *refusalGoogle, hold *refusalHold) { f.calListStatus = 401; f.listHold = hold },
+			func(fx *refusalFixture, _ uuid.UUID) error {
+				_, err := fx.fam.ListMyCalendars(calendarCtx(fx.t), fx.user.ID)
+				return err
+			}},
+		{"calendar list 403", func(f *refusalGoogle, hold *refusalHold) { f.calListStatus = 403; f.listHold = hold },
+			func(fx *refusalFixture, _ uuid.UUID) error {
+				_, err := fx.fam.ListMyCalendars(calendarCtx(fx.t), fx.user.ID)
+				return err
+			}},
+		{"calendar list 404", func(f *refusalGoogle, hold *refusalHold) { f.calListStatus = 404; f.listHold = hold },
+			func(fx *refusalFixture, _ uuid.UUID) error {
+				_, err := fx.fam.ListMyCalendars(calendarCtx(fx.t), fx.user.ID)
+				return err
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newRefusalFixture(t, "recnorefresh", false)
+			h := fx.household("Reconnect", "cal-a")
+			// Expired, so the call's token is fresh and a 401 is final.
+			fx.connect("access", "refresh", true)
+			before := fx.row()
+			selBefore := fx.selectionRow(h)
+
+			hold := &refusalHold{entered: make(chan struct{}), release: make(chan struct{})}
+			var once sync.Once
+			release := func() { once.Do(func() { close(hold.release) }) }
+			t.Cleanup(release)
+			fx.google.set(func(f *refusalGoogle) { tc.arm(f, hold) })
+			done := make(chan error, 1)
+			go func() { done <- tc.call(fx, h) }()
+			select {
+			case <-hold.entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the Calendar call never started")
+			}
+
+			// The real reconnect: the code exchange sends no refresh token, so
+			// Connect keeps the stored one.
+			fx.google.set(func(f *refusalGoogle) { f.noRefresh = true })
+			if st, err := fx.gc.Connect(calendarCtx(t), fx.user.ID, "code", "web"); err != nil || st.Status != app.CalendarConnected {
+				t.Fatalf("Connect without a refresh token = %+v, %v, want connected", st, err)
+			}
+			replacement := fx.row()
+			if got, _ := fx.cipher.Decrypt(replacement.RefreshTokenEnc); got != "refresh" {
+				t.Fatalf("reconnected refresh token = %q, want the kept one", got)
+			}
+			if string(replacement.RefreshTokenEnc) == string(before.RefreshTokenEnc) {
+				t.Fatal("a reconnect that kept the refresh token left its ciphertext unchanged, so a call on the old credential cannot be told from the new one")
+			}
+			selReconnected := fx.selectionRow(h)
+
+			release()
+			select {
+			case <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the held call never returned")
+			}
+			if after := fx.row(); !reflect.DeepEqual(after, replacement) {
+				t.Errorf("the old credential's refusal changed the reconnected row:\n before %+v\n after  %+v", replacement, after)
+			}
+			fx.requireClean("after the old credential's refusal")
+			if got := fx.selectionRow(h); got != selReconnected || got != selBefore {
+				t.Errorf("the old credential's refusal changed the selection row:\n before %s\n after  %s", selBefore, got)
+			}
+			// Not latched: another reconnect without a refresh token still works.
+			if st, err := fx.gc.Connect(calendarCtx(t), fx.user.ID, "code", "web"); err != nil || st.Status != app.CalendarConnected {
+				t.Errorf("second Connect without a refresh token = %+v, %v, want connected", st, err)
 			}
 		})
 	}

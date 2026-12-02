@@ -20,8 +20,10 @@ RETURNING *;
 SELECT * FROM google_calendar_connections WHERE user_id = $1;
 
 -- name: UpdateGoogleCalendarAccessToken :execrows
--- Only on the credential the token was minted from (refresh_token_enc, which a
--- reconnect always replaces): zero rows means the connection was replaced or
+-- Only on the credential the token was minted from (refresh_token_enc, the
+-- credential's identity: a reconnect that sends no refresh token keeps the
+-- refresh token but Connect stores it under a new ciphertext, so every
+-- reconnect changes it): zero rows means the connection was replaced or
 -- deleted, and the minted token is dropped.
 UPDATE google_calendar_connections
 SET access_token_enc = sqlc.arg(access_token_enc), token_expiry = sqlc.arg(token_expiry), updated_at = NOW()

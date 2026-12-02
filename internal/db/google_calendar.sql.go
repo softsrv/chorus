@@ -177,8 +177,10 @@ type UpdateGoogleCalendarAccessTokenParams struct {
 	RefreshTokenEnc []byte             `json:"refresh_token_enc"`
 }
 
-// Only on the credential the token was minted from (refresh_token_enc, which a
-// reconnect always replaces): zero rows means the connection was replaced or
+// Only on the credential the token was minted from (refresh_token_enc, the
+// credential's identity: a reconnect that sends no refresh token keeps the
+// refresh token but Connect stores it under a new ciphertext, so every
+// reconnect changes it): zero rows means the connection was replaced or
 // deleted, and the minted token is dropped.
 func (q *Queries) UpdateGoogleCalendarAccessToken(ctx context.Context, arg UpdateGoogleCalendarAccessTokenParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateGoogleCalendarAccessToken,
