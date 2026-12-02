@@ -189,3 +189,78 @@ export function historyText(award) {
   if (award.kind === 'reward') return r.replace(/^Redeemed: /, 'Got ');
   return r;
 }
+
+// ── Vacation dates ────────────────────────────────────────────────────────
+// Vacation dates are household-local calendar days (YYYY-MM-DD). They are
+// handled as plain dates in UTC so no browser time zone can shift them.
+const YMD = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ymdToUTC = (s) => {
+  const m = YMD.exec(s || '');
+  return m ? Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : NaN;
+};
+const utcToYmd = (ms) => new Date(ms).toISOString().slice(0, 10);
+
+// localToday is today's date in the household's time zone (the server judges
+// "today or later" there), falling back to the device's date.
+export function localToday(timeZone, now = new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
+    const get = (t) => parts.find((p) => p.type === t)?.value;
+    return `${get('year')}-${get('month')}-${get('day')}`;
+  } catch {
+    return utcToYmd(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
+  }
+}
+
+export function addDays(ymd, n) {
+  const ms = ymdToUTC(ymd);
+  return Number.isNaN(ms) ? '' : utcToYmd(ms + n * DAY);
+}
+
+// tripDays counts a vacation's days, both ends included; 0 when unreadable
+// or backwards.
+export function tripDays(start, end) {
+  const a = ymdToUTC(start);
+  const b = ymdToUTC(end);
+  if (Number.isNaN(a) || Number.isNaN(b) || b < a) return 0;
+  return Math.round((b - a) / DAY) + 1;
+}
+
+// dateRangeText reads 'Dec 20 – 27', 'Dec 28 – Jan 3', or with years when the
+// range leaves the current year: 'Dec 28, 2026 – Jan 3, 2027'.
+export function dateRangeText(start, end, today = '') {
+  const a = ymdToUTC(start);
+  const b = ymdToUTC(end);
+  if (Number.isNaN(a) || Number.isNaN(b)) return `${start} – ${end}`;
+  const fmt = (ms, opts) => new Date(ms).toLocaleDateString(undefined, { timeZone: 'UTC', ...opts });
+  const year = today.slice(0, 4);
+  const withYear = start.slice(0, 4) !== year || end.slice(0, 4) !== year;
+  if (withYear) return `${fmt(a, { month: 'short', day: 'numeric', year: 'numeric' })} – ${fmt(b, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+  if (start === end) return fmt(a, { month: 'short', day: 'numeric' });
+  if (start.slice(5, 7) === end.slice(5, 7)) return `${fmt(a, { month: 'short', day: 'numeric' })} – ${fmt(b, { day: 'numeric' })}`;
+  return `${fmt(a, { month: 'short', day: 'numeric' })} – ${fmt(b, { month: 'short', day: 'numeric' })}`;
+}
+
+// vacationStatus places a vacation against the household's today:
+// { when: 'now' | 'soon' | 'past', text } with text for a chip.
+export function vacationStatus(v, today) {
+  if (v.end_date < today) return { when: 'past', text: 'Finished' };
+  if (v.start_date <= today) {
+    const left = tripDays(today, v.end_date);
+    return { when: 'now', text: left === 1 ? 'Last day' : `Away now · ${left} days left` };
+  }
+  const until = tripDays(today, v.start_date) - 1;
+  return { when: 'soon', text: until === 1 ? 'Starts tomorrow' : `Starts in ${until} days` };
+}
+
+// sortVacations puts the ones happening now first, then upcoming by start,
+// then finished ones, most recent first.
+export function sortVacations(items, today) {
+  const rank = { now: 0, soon: 1, past: 2 };
+  return (items || []).slice().sort((x, y) => {
+    const a = vacationStatus(x, today).when;
+    const b = vacationStatus(y, today).when;
+    if (a !== b) return rank[a] - rank[b];
+    return a === 'past' ? y.end_date.localeCompare(x.end_date) : x.start_date.localeCompare(y.start_date);
+  });
+}

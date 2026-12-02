@@ -1,7 +1,7 @@
 import { ApiError, api, session } from './api.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { avatar, brand, confirmSheet, empty, errorText, loading, pinPad, sectionHead, sheet, toast } from './ui.js';
-import { agoText, plural, questIcon, repeatText, rewardIcon } from './util.js';
+import { addDays, agoText, dateRangeText, localToday, plural, questIcon, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
 import { adminHeaders, memberById, store } from './store.js';
 import { signOut } from './auth.js';
 import { go } from './nav.js';
@@ -183,7 +183,16 @@ async function approvalsTab(ctx) {
 
 // ── Family ────────────────────────────────────────────────────────────────
 async function familyTab(ctx) {
-  await refreshMembers();
+  // Vacations are the family section's own: if they cannot load, the rest of
+  // the tab still shows, with the error in the vacations section.
+  const [, trips] = await Promise.all([
+    refreshMembers(),
+    admin('GET', hpath('/vacations')).then((res) => ({ items: res.items || [] }), (err) => ({ error: err })),
+  ]);
+  const today = localToday(store.household.timezone);
+  const awayNow = new Set((trips.items || [])
+    .filter((v) => vacationStatus(v, today).when === 'now')
+    .flatMap((v) => v.member_ids || []));
   const items = store.members.map((m) => {
     const btn = (text, cls, fn) => {
       const b = h('button', { class: `btn ${cls} btn-small`, type: 'button', text });
@@ -193,7 +202,8 @@ async function familyTab(ctx) {
     return h('div', { class: 'gu-item' },
       avatar(m, 'm'),
       h('div', { class: 'gi-body' },
-        h('div', { class: 'gi-title', text: m.name }),
+        h('div', { class: 'gi-title' }, h('span', { text: m.name }),
+          awayNow.has(m.id) && h('span', { class: 'chip chip-sky' }, emoji('🏖️'), 'On vacation')),
         h('div', { class: 'gi-sub', text: `⭐ ${m.points} · ${m.has_pin ? '🔒 Has a secret code' : 'No secret code'}` })),
       h('div', { class: 'gi-actions' },
         btn('Stars ±', 'btn-sun', () => starsSheet(m, ctx)),
@@ -207,10 +217,158 @@ async function familyTab(ctx) {
           ctx.rerender();
         })));
   });
-  return h('section', { class: 'stack' },
-    sectionHead('Your family', store.members.length || null, h('button', { class: 'btn btn-grape btn-small', type: 'button', onclick: () => memberSheet(null, ctx) }, emoji('➕'), 'Add a kid')),
-    items.length ? h('div', { class: 'gu-list' }, items) : empty('🐣', 'No one here yet', 'Add each kid with a name and an optional 4-digit secret code.',
-      h('button', { class: 'btn btn-grape', type: 'button', text: 'Add your first kid', onclick: () => memberSheet(null, ctx) })));
+  return h('div', { class: 'stack-l' },
+    h('section', { class: 'stack' },
+      sectionHead('Your family', store.members.length || null, h('button', { class: 'btn btn-grape btn-small', type: 'button', onclick: () => memberSheet(null, ctx) }, emoji('➕'), 'Add a kid')),
+      items.length ? h('div', { class: 'gu-list' }, items) : empty('🐣', 'No one here yet', 'Add each kid with a name and an optional 4-digit secret code.',
+        h('button', { class: 'btn btn-grape', type: 'button', text: 'Add your first kid', onclick: () => memberSheet(null, ctx) }))),
+    vacationsSection(trips, today, ctx));
+}
+
+// ── Vacations (on the Family tab) ─────────────────────────────────────────
+// A vacation keeps the chosen kids' streaks safe while they're away. The
+// server owns every rule (dates, limits, who), so its refusals show on the
+// matching field of the sheet.
+function vacationsSection(trips, today, ctx) {
+  const plan = store.members.length > 0 && h('button', { class: 'btn btn-sky btn-small', type: 'button', onclick: () => vacationSheet(today, ctx) }, emoji('🧳'), 'Plan a vacation');
+  const head = sectionHead('Vacations', trips.items?.length || null, plan);
+  if (trips.error) {
+    return h('section', { class: 'stack' }, head,
+      empty('🙈', 'Couldn’t load vacations', errorText(trips.error), h('button', { class: 'btn btn-grape', type: 'button', text: 'Try again', onclick: () => ctx.rerender() })));
+  }
+  const list = sortVacations(trips.items, today);
+  if (!list.length) {
+    return h('section', { class: 'stack' }, head,
+      empty('🏖️', 'No trips planned', 'Going away? Plan a vacation and streaks stay safe while the kids are gone.',
+        store.members.length > 0 && h('button', { class: 'btn btn-sky', type: 'button', onclick: () => vacationSheet(today, ctx) }, emoji('🧳'), 'Plan a vacation')));
+  }
+  const rows = list.map((v) => {
+    const status = vacationStatus(v, today);
+    const who = (v.member_ids || []).map(memberById).filter(Boolean);
+    const del = h('button', { class: 'btn btn-ghost btn-small', type: 'button', text: status.when === 'past' ? 'Clear' : 'Cancel trip' });
+    del.addEventListener('click', async () => {
+      if (status.when !== 'past') {
+        const ok = await confirmSheet({
+          title: 'Cancel this vacation?',
+          message: status.when === 'now'
+            ? 'Streaks stop being protected right away, so the kids need to get back to their quests.'
+            : 'Streaks won’t be protected on those days.',
+          yes: 'Cancel trip', no: 'Keep it', danger: true,
+        });
+        if (!ok) return;
+      }
+      await busy(del, async () => {
+        try {
+          await admin('DELETE', hpath(`/vacations/${v.id}`));
+          if (status.when !== 'past') toast('Vacation cancelled.');
+        } catch (err) {
+          // Already gone (removed on another device): the refresh shows that.
+          if (!(err instanceof ApiError) || err.status !== 404) toast(errorText(err), 'error');
+        }
+      });
+      ctx.rerender();
+    });
+    const chipClass = { now: 'chip-sky', soon: 'chip-mint', past: '' }[status.when];
+    return h('div', { class: `gu-item${status.when === 'past' ? ' faded' : ''}` },
+      h('div', { class: 'gi-icon' }, emoji(status.when === 'past' ? '📸' : status.when === 'now' ? '🏖️' : '🧳')),
+      h('div', { class: 'gi-body' },
+        h('div', { class: 'gi-title' },
+          h('span', { text: dateRangeText(v.start_date, v.end_date, today) }),
+          h('span', { class: `chip ${chipClass}`.trim(), text: status.text })),
+        h('div', { class: 'gi-sub' },
+          who.length > 0 && h('span', { class: 'mini-avatars' }, who.map((m) => avatar(m, 'xs'))),
+          h('span', { text: `${who.length ? who.map((m) => m.name).join(', ') : 'No one left on this trip'} · ${plural(tripDays(v.start_date, v.end_date), 'day')}` }))),
+      h('div', { class: 'gi-actions' }, del));
+  });
+  return h('section', { class: 'stack' }, head, h('div', { class: 'gu-list' }, rows));
+}
+
+const MAX_TRIP_DAYS = 90;
+const MAX_LEAD_DAYS = 365;
+
+function vacationSheet(today, ctx) {
+  // Who's going: one big toggle per kid, all picked to start (families mostly
+  // travel together), plus a shortcut to flip everyone.
+  const picked = new Set(store.members.map((m) => m.id));
+  const toggles = store.members.map((m) => {
+    const b = h('button', { class: 'pick', type: 'button', attrs: { 'aria-pressed': 'true' } }, avatar(m, 's'), h('span', { text: m.name }), h('span', { class: 'pick-tick', text: '✓', attrs: { 'aria-hidden': 'true' } }));
+    b.addEventListener('click', () => { if (picked.has(m.id)) picked.delete(m.id); else picked.add(m.id); sync(); });
+    return { m, b };
+  });
+  const all = h('button', { class: 'btn btn-ghost btn-small', type: 'button' });
+  all.addEventListener('click', () => {
+    if (picked.size === store.members.length) picked.clear(); else store.members.forEach((m) => picked.add(m.id));
+    sync();
+  });
+  const whoErr = h('div', { class: 'field-error', attrs: { 'aria-live': 'polite' } });
+  const who = h('div', { class: 'field', attrs: { role: 'group', 'aria-label': 'Who’s going?' } },
+    h('div', { class: 'row' }, h('span', { class: 'field-label', text: 'Who’s going?' }), h('span', { class: 'spacer' }), store.members.length > 1 && all),
+    h('div', { class: 'pick-list' }, toggles.map((t) => t.b)),
+    whoErr);
+
+  const startIn = input({ type: 'date', value: today, min: today, max: addDays(today, MAX_LEAD_DAYS), required: true });
+  const endIn = input({ type: 'date', value: addDays(today, 6), min: today, required: true });
+  const start = field('First day away', startIn);
+  const end = field('Last day away', endIn);
+  const summary = h('p', { class: 'form-note', attrs: { 'aria-live': 'polite' } });
+
+  const save = h('button', { class: 'btn btn-sky', type: 'submit' }, emoji('🧳'), 'Save vacation');
+  const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } },
+    h('p', { class: 'muted', text: 'While they’re away, missed days won’t break anyone’s streak. When they’re back they get their usual time to pick their quests up again.' }),
+    who,
+    h('div', { class: 'grid-2' }, start, end),
+    summary,
+    save);
+  const s = sheet({ title: '🏖️ Plan a vacation', body: form });
+
+  function sync() {
+    for (const { m, b } of toggles) b.setAttribute('aria-pressed', String(picked.has(m.id)));
+    all.textContent = picked.size === store.members.length ? 'Clear all' : 'Pick everyone';
+    if (picked.size) whoErr.textContent = '';
+    // Keep the end on or after the start, and inside the 90-day limit.
+    if (startIn.value) {
+      endIn.min = startIn.value;
+      endIn.max = addDays(startIn.value, MAX_TRIP_DAYS - 1);
+      if (endIn.value && endIn.value < startIn.value) endIn.value = startIn.value;
+    }
+    const days = tripDays(startIn.value, endIn.value);
+    const names = store.members.filter((m) => picked.has(m.id)).map((m) => m.name);
+    const whoText = names.length === store.members.length && names.length > 1 ? 'Everyone' : names.join(', ');
+    summary.textContent = days && names.length
+      ? `${whoText} · ${plural(days, 'day')} away (${dateRangeText(startIn.value, endIn.value, today)})`
+      : 'Pick who’s going and when.';
+  }
+  startIn.addEventListener('change', sync);
+  endIn.addEventListener('change', sync);
+  sync();
+
+  async function send() {
+    start.setError(''); end.setError(''); whoErr.textContent = '';
+    let bad = false;
+    if (!picked.size) { whoErr.textContent = 'Pick at least one kid.'; bad = true; }
+    if (!startIn.value) { start.setError('Pick the first day.'); bad = true; } else if (startIn.value < today) { start.setError('Pick today or a later day.'); bad = true; } else if (startIn.value > addDays(today, MAX_LEAD_DAYS)) { start.setError('Pick a day within the next year.'); bad = true; }
+    if (!endIn.value) { end.setError('Pick the last day.'); bad = true; } else if (startIn.value && endIn.value < startIn.value) { end.setError('The last day can’t be before the first.'); bad = true; } else if (tripDays(startIn.value, endIn.value) > MAX_TRIP_DAYS) { end.setError(`A vacation can be up to ${MAX_TRIP_DAYS} days.`); bad = true; }
+    if (bad) return;
+    try {
+      await admin('POST', hpath('/vacations'), { start_date: startIn.value, end_date: endIn.value, member_ids: [...picked] });
+      toast('Vacation saved. Have a great trip! 🏖️', 'good');
+      s.close();
+      ctx.rerender();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 422) {
+        const f = err.fields || {};
+        if (f.start_date) start.setError(f.start_date);
+        if (f.end_date) end.setError(f.end_date);
+        if (f.member_ids) whoErr.textContent = f.member_ids;
+        if (!f.start_date && !f.end_date && !f.member_ids) toast(errorText(err), 'error');
+      } else if (err instanceof ApiError && err.status === 404) {
+        // A kid was removed on another device: refresh the family and say so.
+        toast('Someone on that list isn’t in the family any more. Please check and try again.', 'error');
+        s.close();
+        ctx.rerender();
+      } else toast(errorText(err), 'error');
+    }
+  }
 }
 
 // A PIN is masked text, not a password field, so password managers don't
@@ -222,7 +380,7 @@ function memberSheet(m, ctx) {
   const pin = field(m ? 'New secret code (optional)' : 'Secret code (optional)', pinInput(), m?.has_pin ? 'Leave empty to keep the current code.' : '4 digits. Kids type it to open their page.');
   const removePin = m?.has_pin && h('label', { class: 'check' }, h('input', { type: 'checkbox' }), 'Remove the secret code');
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: m ? 'Save' : 'Add to family' });
-  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, name, pin, removePin, save);
+  const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, name, pin, removePin, save);
   const s = sheet({ title: m ? `Edit ${m.name}` : 'Add a kid', body: form });
   name.querySelector('input').focus();
 
@@ -341,7 +499,7 @@ function questSheet(q, ctx) {
   syncTeam();
   const fields = { name, points, repeat_days: repeat, notes, streak_bonus: streak, teamwork_bonus: teamwork };
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: q ? 'Save quest' : 'Add quest' });
-  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } },
+  const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } },
     name, h('div', { class: 'grid-2' }, points, repeat), notes, h('div', { class: 'grid-2' }, streak, h('div', { class: 'stack' }, shareable, teamwork)), save);
   const s = sheet({ title: q ? 'Edit quest' : 'New quest', body: form });
   name.querySelector('input').focus();
@@ -419,7 +577,7 @@ function rewardSheet(r, ctx) {
   const description = field('Reward', input({ value: r?.description || '', maxLength: 200, placeholder: 'e.g. Pizza night' }));
   const cost = field('Costs (stars)', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(r?.cost ?? 50) }));
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: r ? 'Save reward' : 'Add reward' });
-  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, description, cost, save);
+  const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, description, cost, save);
   const s = sheet({ title: r ? 'Edit reward' : 'New reward', body: form });
   description.querySelector('input').focus();
   async function send() {
@@ -449,7 +607,7 @@ async function settingsTab(ctx) {
   tzSel.value = hh.timezone;
   const tz = field('Time zone', tzSel, 'Quests reset at midnight here.');
   const saveHh = h('button', { class: 'btn btn-grape', type: 'submit', text: 'Save' });
-  const hhForm = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => {
+  const hhForm = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => {
     e.preventDefault();
     busy(saveHh, async () => {
       name.setError('');
@@ -467,7 +625,7 @@ async function settingsTab(ctx) {
   const newPin = field(store.adminPinSet ? 'New grown-up PIN' : 'Grown-up PIN', pinInput(), 'Needed to open this corner and approve quests.');
   const setPin = h('button', { class: 'btn btn-grape', type: 'submit', text: store.adminPinSet ? 'Change PIN' : 'Set PIN' });
   const removePin = store.adminPinSet && h('button', { class: 'btn btn-ghost', type: 'button', text: 'Remove PIN' });
-  const pinForm = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => {
+  const pinForm = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => {
     e.preventDefault();
     busy(setPin, async () => {
       newPin.setError('');
