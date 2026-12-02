@@ -36,7 +36,7 @@ make migrate-roundtrip-test # round-trip migrations test (down -all then up)
 make test-system        # system tests: build the stylesheet (needs tailwindcss), run the real app binary against Postgres and a capture SMTP server
 make test-system-image  # same tests against the built Docker image (Linux-only: host networking)
 make lint               # pinned golangci-lint with the repo's .golangci.yml
-make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtures, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, JS, integration, system tests, govulncheck and secret-scan (everything CI's `ci` job runs; the image workflows also run the system tests against the built image)
+make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtures, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, JS, integration, system tests, govulncheck and secret-scan (everything CI's check jobs run, gated by its `ci` job; the image workflows also run the system tests against the built image)
 ```
 
 ## Migrations
@@ -49,7 +49,7 @@ Migration `000028_google_calendar_failure_metadata` also requires a no-overlap d
 
 ## CI and images
 
-GitHub Actions (`.github/workflows/ci.yml`) runs the full test suite and system tests (job `ci`) against Postgres on pushes to `main` and on every pull request before any image build or push. CI runs gitleaks via `make secret-scan` and `.gitleaks.toml` holds the dev/test allowlist. Fixtures and config must use obviously fake values or be added to `.gitleaks.toml` on purpose. Both image jobs (PR build-only and `main` build-push) run the system tests against the built image beside Postgres and a capture SMTP server. Passing merges to `main` push the tested image (`trriplejay/chorus:latest` and `trriplejay/chorus:sha-<commit>`) to Docker Hub only after they pass. The repo needs the secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD` (a Docker Hub access token).
+GitHub Actions (`.github/workflows/ci.yml`) runs the full test suite and system tests against Postgres on pushes to `main` and on every pull request, as parallel jobs (`lint`, `go-lint`, `unit`, `integration`, `systest`) gated by a final `ci` job, which is the required status check. The PR image build runs alongside them; the `main` image build and push waits for `ci`. CI runs gitleaks via `make secret-scan` and `.gitleaks.toml` holds the dev/test allowlist. Fixtures and config must use obviously fake values or be added to `.gitleaks.toml` on purpose. Both image jobs (PR build-only and `main` build-push) run the system tests against the built image beside Postgres and a capture SMTP server. Passing merges to `main` push the tested image (`trriplejay/chorus:latest` and `trriplejay/chorus:sha-<commit>`) to Docker Hub only after they pass. The repo needs the secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD` (a Docker Hub access token).
 
 ## Deploying (Cloud Run)
 
