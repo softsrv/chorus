@@ -17,6 +17,7 @@ Deploying untested images or pushing container images prior to test completion r
    - CI executes the full verification suite against a live PostgreSQL service container: formatting checks (`make fmt-check`), module verification (`make mod-verify`), secret scanning with gitleaks (`make secret-scan`), sqlc staleness checks (`make sqlc-check`), migration round-trip tests, Go vet, import boundaries and architectural tests (`internal/archtest/`), race-enabled unit tests, JS tests (`make test-js`), integration tests, system tests (`make test-system`), and vulnerability checking (`make vulncheck`).
 2. **Container image pipeline & post-test release:**
    - Container images are built from `Dockerfile` in the repository root.
+   - The suite runs as parallel jobs, and a final `ci` job, the required status check, passes only when all of them succeed.
    - Pull requests trigger `docker-build-only` via `.github/workflows/docker-image.yml`, building the image (`push: false`, `load: true`) and executing system tests against the containerized application (`SYSTEST_IMAGE=chorus:systest`), ensuring the image build and runtime entrypoint succeed without pushing artifacts.
    - Pushes to `main` trigger `docker-build-push`, which builds the image, runs the container system tests against it, and pushes `trriplejay/chorus:sha-<commit>` and `trriplejay/chorus:latest` to Docker Hub only after all tests pass.
 3. **Toolchain environment:**
@@ -35,7 +36,7 @@ Deploying untested images or pushing container images prior to test completion r
 
 ## Enforced by
 
-- `.github/workflows/ci.yml`: `ci`, `docker-build-push`, `docker-build-only`
+- `.github/workflows/ci.yml`: check jobs `lint`, `unit`, `integration`, `systest`; the `ci` gate job (required status check, passes only if all four succeed); `docker-build-push` (needs `ci`); `docker-build-only`
 - `.github/workflows/docker-image.yml`: `build` job, `System tests (Docker image)` step
 - `internal/archtest/codeowners_test.go`: `TestCodeowners`
 - `Makefile`: `check`, `test-system-image`

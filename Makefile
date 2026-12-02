@@ -88,9 +88,13 @@ lint:
 vulncheck:
 	go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
+# GITLEAKS and SQLC default to building the pinned version with go run. CI
+# overrides them with the same versions' checksummed release binaries
+# (.github/workflows/ci.yml) to skip the compile; bump both places together.
 GITLEAKS_VERSION ?= 8.24.0
+GITLEAKS ?= go run github.com/zricethezav/gitleaks/v8@v$(GITLEAKS_VERSION)
 secret-scan:
-	go run github.com/zricethezav/gitleaks/v8@v$(GITLEAKS_VERSION) git --redact --config .gitleaks.toml
+	$(GITLEAKS) git --redact --config .gitleaks.toml
 
 mod-verify:
 	go mod download && go mod verify
@@ -150,8 +154,10 @@ migrate-status:
 sqlc-generate:
 	sqlc generate -f db/sqlc.yaml
 
+SQLC_VERSION ?= 1.31.1
+SQLC ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v$(SQLC_VERSION)
 sqlc-check:
-	go run github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1 generate -f db/sqlc.yaml
+	$(SQLC) generate -f db/sqlc.yaml
 	git diff --exit-code internal/db
 
 ## ── Docker ───────────────────────────────────────────────────────────────────
