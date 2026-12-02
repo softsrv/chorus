@@ -43,34 +43,42 @@ WHERE user_id = sqlc.arg(user_id) AND broken = false AND refresh_token_enc = sql
 DELETE FROM google_calendar_connections WHERE user_id = $1
 RETURNING *;
 
--- name: RecordHouseholdCalendarRefusal :one
+-- name: RecordHouseholdCalendarRefusal :execrows
 -- Stores on the household's selection why Google refused its calendar and who
 -- has to act (the family-calendar setter). selection_id is the selection's
 -- identity (household_calendars.id, which changes when the selection is
 -- re-created or its calendar replaced), so a refusal about a selection that
--- no longer exists is never written. The function locks the selection first
--- and only then reads the setter's connection (see migration 000030), so
--- "healthy and still on the credential the call was made with" (sha256 of
--- refresh_token_enc) is judged at the moment of the write, not from a
--- snapshot taken before a wait on the selection. A broken connection keeps
--- its own cause, a replaced credential's late answer is dropped, and a
+-- no longer exists is never written. One guarded UPDATE, no explicit lock:
+-- the write needs the setter's connection healthy and still on the credential
+-- the call was made with (sha256 of refresh_token_enc), a broken connection
+-- keeps its own cause, a replaced credential's late answer is dropped, and a
 -- refusal already held under the credential stays (the first cause wins).
--- Returns the rows written; zero is not an error.
-SELECT record_household_calendar_refusal(
-    sqlc.arg(selection_id)::uuid, sqlc.arg(refusal_cause)::text, sqlc.arg(credential)::bytea)::bigint AS written;
+-- Zero rows is not an error. Known limit: a connection that breaks or is
+-- reconnected while this statement runs can still get the refusal; a
+-- reconnect clears it again.
+UPDATE household_calendars hc
+SET refusal_cause = sqlc.arg(refusal_cause)::text, refusal_owner = 'family_calendar_setter', refusal_credential = sqlc.arg(credential)::bytea
+WHERE hc.id = sqlc.arg(selection_id)
+  AND (hc.refusal_cause IS NULL OR hc.refusal_credential <> sqlc.arg(credential)::bytea)
+  AND EXISTS (
+      SELECT 1 FROM google_calendar_connections c
+      WHERE c.user_id = hc.set_by AND NOT c.broken
+        AND sha256(c.refresh_token_enc) = sqlc.arg(credential)::bytea);
 
--- name: ClearHouseholdCalendarRefusal :one
+-- name: ClearHouseholdCalendarRefusal :execrows
 -- Clears the selection's refusal after a good call on its calendar, when that
--- call used the setter's current credential, judged after the selection is
--- locked (migration 000030). Only that selection: another household's is
--- untouched. Returns the rows cleared.
-SELECT clear_household_calendar_refusal(sqlc.arg(selection_id)::uuid, sqlc.arg(credential)::bytea)::bigint AS cleared;
+-- call used the setter's current credential. Only that selection: another
+-- household's is untouched.
+UPDATE household_calendars hc
+SET refusal_cause = NULL, refusal_owner = NULL, refusal_credential = NULL
+WHERE hc.id = sqlc.arg(selection_id) AND hc.refusal_cause IS NOT NULL
+  AND EXISTS (
+      SELECT 1 FROM google_calendar_connections c
+      WHERE c.user_id = hc.set_by AND sha256(c.refresh_token_enc) = sqlc.arg(credential)::bytea);
 
--- name: ListHouseholdCalendarIDsBySetter :many
--- The selections a reconnect clears, one ClearHouseholdCalendarRefusalOnReconnect each.
-SELECT id FROM household_calendars WHERE set_by = $1 ORDER BY id;
-
--- name: ClearHouseholdCalendarRefusalOnReconnect :one
--- Clears one selection's refusal after its setter's reconnect; waits for a
--- recorder holding the selection (migration 000030). Returns the rows cleared.
-SELECT clear_household_calendar_refusal_on_reconnect(sqlc.arg(selection_id)::uuid)::bigint AS cleared;
+-- name: ClearHouseholdCalendarRefusalsBySetter :execrows
+-- A reconnect leaves no refusal on any of the member's selections: one
+-- statement, so all are cleared or none.
+UPDATE household_calendars
+SET refusal_cause = NULL, refusal_owner = NULL, refusal_credential = NULL
+WHERE set_by = $1 AND refusal_cause IS NOT NULL;

@@ -96,13 +96,12 @@ type Querier interface {
 	// quest to the pool.
 	ClaimQuest(ctx context.Context, arg ClaimQuestParams) (HouseholdQuest, error)
 	// Clears the selection's refusal after a good call on its calendar, when that
-	// call used the setter's current credential, judged after the selection is
-	// locked (migration 000030). Only that selection: another household's is
-	// untouched. Returns the rows cleared.
+	// call used the setter's current credential. Only that selection: another
+	// household's is untouched.
 	ClearHouseholdCalendarRefusal(ctx context.Context, arg ClearHouseholdCalendarRefusalParams) (int64, error)
-	// Clears one selection's refusal after its setter's reconnect; waits for a
-	// recorder holding the selection (migration 000030). Returns the rows cleared.
-	ClearHouseholdCalendarRefusalOnReconnect(ctx context.Context, selectionID uuid.UUID) (int64, error)
+	// A reconnect leaves no refusal on any of the member's selections: one
+	// statement, so all are cleared or none.
+	ClearHouseholdCalendarRefusalsBySetter(ctx context.Context, setBy uuid.UUID) (int64, error)
 	CountHouseholdQuestsByIDs(ctx context.Context, arg CountHouseholdQuestsByIDsParams) (int64, error)
 	CountRecentPasswordResetsByEmail(ctx context.Context, email string) (int64, error)
 	CountRecentVerificationCodesByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -303,8 +302,6 @@ type Querier interface {
 	// predicate guarantees a member ID from another household can never be
 	// read or modified through this one.
 	ListFamilyMembers(ctx context.Context, householdID uuid.UUID) ([]FamilyMember, error)
-	// The selections a reconnect clears, one ClearHouseholdCalendarRefusalOnReconnect each.
-	ListHouseholdCalendarIDsBySetter(ctx context.Context, setBy uuid.UUID) ([]uuid.UUID, error)
 	ListHouseholdComboQuests(ctx context.Context, householdID uuid.UUID) ([]ListHouseholdComboQuestsRow, error)
 	// Household combo queries are scoped by household_id. Membership is checked
 	// by the service layer first; the household_id predicate guarantees a combo
@@ -525,14 +522,14 @@ type Querier interface {
 	// has to act (the family-calendar setter). selection_id is the selection's
 	// identity (household_calendars.id, which changes when the selection is
 	// re-created or its calendar replaced), so a refusal about a selection that
-	// no longer exists is never written. The function locks the selection first
-	// and only then reads the setter's connection (see migration 000030), so
-	// "healthy and still on the credential the call was made with" (sha256 of
-	// refresh_token_enc) is judged at the moment of the write, not from a
-	// snapshot taken before a wait on the selection. A broken connection keeps
-	// its own cause, a replaced credential's late answer is dropped, and a
+	// no longer exists is never written. One guarded UPDATE, no explicit lock:
+	// the write needs the setter's connection healthy and still on the credential
+	// the call was made with (sha256 of refresh_token_enc), a broken connection
+	// keeps its own cause, a replaced credential's late answer is dropped, and a
 	// refusal already held under the credential stays (the first cause wins).
-	// Returns the rows written; zero is not an error.
+	// Zero rows is not an error. Known limit: a connection that breaks or is
+	// reconnected while this statement runs can still get the refusal; a
+	// reconnect clears it again.
 	RecordHouseholdCalendarRefusal(ctx context.Context, arg RecordHouseholdCalendarRefusalParams) (int64, error)
 	// Rejects one pending completion: no points. If it started the quest's
 	// running cooldown (the quest's completed_at is its done_at) and that

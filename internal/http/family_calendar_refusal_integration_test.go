@@ -665,6 +665,78 @@ func TestFamilyCalendar_ReconnectDuringRefreshKeepsReplacementAccess(t *testing.
 	})
 }
 
+// A connection that another request breaks, on the very credential a refresh
+// is minting from, while that refresh is parked at Google: the refresh then
+// succeeds, but the connection reads back broken, so no Calendar request is
+// made and the call answers broken (as a broken connection always does).
+func TestFamilyCalendar_BrokenDuringRefreshSendsNoCalendarRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		do   func(s *calendarServer, hp string, m familyMember, id uuid.UUID) rawResponse
+		want func(t *testing.T, res rawResponse)
+	}{
+		{"listing", func(s *calendarServer, hp string, m familyMember, _ uuid.UUID) rawResponse {
+			return s.doResp("GET", hp+"/events?"+rangeQuery(novFrom, novTo), m.AccessToken, nil)
+		}, func(t *testing.T, res rawResponse) {
+			var got taggedEntries
+			if err := json.Unmarshal([]byte(res.body), &got); err != nil || res.status != http.StatusOK || got.Status != "broken" || len(got.Items) != 0 {
+				t.Errorf("listing: %d %s (%v), want 200 broken with no items", res.status, res.body, err)
+			}
+		}},
+		{"tag change", func(s *calendarServer, hp string, m familyMember, id uuid.UUID) rawResponse {
+			return s.tagResp(hp, m.AccessToken, "E", id)
+		}, func(t *testing.T, res rawResponse) {
+			if res.status != http.StatusForbidden {
+				t.Errorf("tag: %d %s, want 403 as for a broken connection", res.status, res.body)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, fake, mom, _, hp, momID, _ := tagFixture(t)
+			if _, err := s.pool.Exec(context.Background(),
+				"UPDATE google_calendar_connections SET token_expiry = $1 WHERE user_id = $2", time.Now().Add(-time.Hour), mom.User.ID); err != nil {
+				t.Fatal(err)
+			}
+			hold, entered := make(chan struct{}), make(chan struct{}, 1)
+			var once sync.Once
+			release := func() { once.Do(func() { close(hold) }) }
+			t.Cleanup(release)
+			fake.set(func(f *fakeFamilyGoogle) { f.refreshHold, f.refreshEntered = hold, entered })
+			defer fake.set(func(f *fakeFamilyGoogle) { f.refreshHold, f.refreshEntered = nil, nil })
+
+			n := len(fake.recorded())
+			done := make(chan rawResponse, 1)
+			go func() { done <- tc.do(s, hp, mom, momID) }()
+			select {
+			case <-entered:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the refresh exchange never started")
+			}
+			// Another request breaks the same credential while the refresh is parked.
+			if _, err := s.pool.Exec(context.Background(),
+				`UPDATE google_calendar_connections SET broken = true, broken_cause = 'refresh_grant_rejected', broken_owner = 'connection_owner' WHERE user_id = $1`, mom.User.ID); err != nil {
+				t.Fatal(err)
+			}
+			release()
+			select {
+			case res := <-done:
+				tc.want(t, res)
+			case <-time.After(10 * time.Second):
+				t.Fatal("the call never answered")
+			}
+			if cals := calendarRequests(fake.since(n)); len(cals) != 0 {
+				t.Errorf("Calendar requests after the connection read back broken = %+v, want none", cals)
+			}
+			if got := fake.entry(calY.ID, "E")["summary"]; got != "Dentist" {
+				t.Errorf("summary at Google = %v, want unchanged 'Dentist'", got)
+			}
+			if c := s.connection(mom.User.ID); !c.Broken || c.BrokenCause.String != "refresh_grant_rejected" {
+				t.Errorf("connection = broken %v %+v, want it kept broken", c.Broken, c.BrokenCause)
+			}
+		})
+	}
+}
+
 // requestWithin sends one request that is cancelled after d, from any
 // goroutine (it never calls t.Fatal): the answer, or the error that ended it.
 func (s *calendarServer) requestWithin(d time.Duration, method, path, token string, body any) (int, string, error) {

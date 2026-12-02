@@ -464,6 +464,56 @@ func TestFamilyCalendar_TagStaleTokenRetried(t *testing.T) {
 	requireNoFailure(t, s, mom.User.ID)
 }
 
+// The access-token cache write is bookkeeping for the next call: when the
+// stored token is expired, the refresh succeeds and the PATCH succeeds but the
+// UPDATE that caches the refreshed token is rejected, the tag change that
+// Google already stored is still reported as made (200 with Google's title),
+// not as a failure. The fault is logged and the next call refreshes again.
+func TestFamilyCalendar_TagCacheFaultAfterPatchKeepsOutcome(t *testing.T) {
+	s, fake, mom, _, hp, momID, _ := tagFixture(t)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, "UPDATE google_calendar_connections SET token_expiry = $1 WHERE user_id = $2", time.Now().Add(-time.Hour), mom.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	name := "fail_tagcache_" + strings.ReplaceAll(mom.User.ID.String(), "-", "")
+	if _, err := s.pool.Exec(ctx, fmt.Sprintf(`
+CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.user_id = '%[2]s' AND NEW.access_token_enc IS DISTINCT FROM OLD.access_token_enc THEN
+    RAISE EXCEPTION 'injected access token cache failure';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER %[1]s BEFORE UPDATE ON google_calendar_connections
+  FOR EACH ROW EXECUTE FUNCTION %[1]s();`, name, mom.User.ID)); err != nil {
+		t.Fatalf("install failing trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), fmt.Sprintf(`DROP TRIGGER IF EXISTS %[1]s ON google_calendar_connections; DROP FUNCTION IF EXISTS %[1]s();`, name))
+	})
+	before := s.connection(mom.User.ID)
+
+	n := len(fake.recorded())
+	code, raw := s.tag(hp, mom.AccessToken, "E", momID)
+	if code != http.StatusOK {
+		t.Fatalf("tag with a failing token cache write: %d %s, want 200 (Google stored the change)", code, raw)
+	}
+	var res struct {
+		Title string `json:"title"`
+	}
+	_ = json.Unmarshal([]byte(raw), &res)
+	if got := fake.entry(calY.ID, "E")["summary"]; got != "Dentist [Mom]" || res.Title != got {
+		t.Errorf("Google's title = %v and response title %q, want both 'Dentist [Mom]'", got, res.Title)
+	}
+	if reqs := fake.since(n); tokenRequests(reqs) != 1 || len(mutating(reqs)) != 1 {
+		t.Errorf("requests = %+v, want one /token and one PATCH", reqs)
+	}
+	after := s.connection(mom.User.ID)
+	if string(after.AccessTokenEnc) != string(before.AccessTokenEnc) || after.Broken || after.BrokenCause.Valid {
+		t.Errorf("connection after the rejected cache write = %+v, want it unchanged and usable", after)
+	}
+}
+
 // CLM-6: can_tag needs a read_write connection AND an entry Google reports
 // editable; otherwise every entry is can_tag=false and a tag is 403 with no
 // PATCH. A writable calendar is the positive control.

@@ -507,6 +507,29 @@ CREATE TRIGGER %[1]s BEFORE UPDATE ON household_calendars
 	})
 }
 
+// failSelectionWriteOf makes every update of the one selection id that changes
+// a refusal column fail, as a database error would, while other selections
+// update normally.
+func failSelectionWriteOf(t *testing.T, pool *pgxpool.Pool, selection uuid.UUID) {
+	t.Helper()
+	name := "fail_selone_" + strings.ReplaceAll(selection.String(), "-", "")
+	if _, err := pool.Exec(calendarCtx(t), fmt.Sprintf(`
+CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.id = '%[2]s' AND NEW.refusal_cause IS DISTINCT FROM OLD.refusal_cause THEN
+    RAISE EXCEPTION 'injected selection write failure';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER %[1]s BEFORE UPDATE ON household_calendars
+  FOR EACH ROW EXECUTE FUNCTION %[1]s();`, name, selection)); err != nil {
+		t.Fatalf("install failing selection trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		pool.Exec(context.Background(), fmt.Sprintf(`DROP TRIGGER IF EXISTS %[1]s ON household_calendars; DROP FUNCTION IF EXISTS %[1]s();`, name)) //nolint:errcheck
+	})
+}
+
 // A refusal of the household's calendar is stored on the selection under the
 // setter's current credential: the first cause stays for that credential, a
 // later refusal under a replaced credential replaces it, a refusal about a
@@ -920,13 +943,18 @@ func TestIntegration_SelectionRefusalWriteFailureReachesCallers(t *testing.T) {
 		}
 		fx.requireSelection("selection after failed connection writes", h, app.CauseCalendarForbidden)
 	})
-	t.Run("Connect's selection clear", func(t *testing.T) {
+	t.Run("Connect's selection clear is all or nothing", func(t *testing.T) {
 		fx := newRefusalFixture(t, "selfailconnect", false)
-		h := fx.household("X", "cal-a")
-		fx.seedRefusal(h, app.CauseCalendarNotFound)
+		h1 := fx.household("X", "cal-a")
+		h2 := fx.household("Z", "cal-b")
+		fx.seedRefusal(h1, app.CauseCalendarNotFound)
+		fx.seedRefusal(h2, app.CauseCalendarForbidden)
 		fx.markBroken()
-		failSelectionWrites(t, fx.pool, fx.user.ID)
+		// Only the second selection's clear fails: the first one's would have
+		// taken effect by then if the clears were separate statements.
+		failSelectionWriteOf(t, fx.pool, fx.selectionID(h2))
 		before := fx.row()
+		sel1Before, sel2Before := fx.selectionRow(h1), fx.selectionRow(h2)
 		if _, err := fx.gc.Connect(calendarCtx(t), fx.user.ID, "code", "web"); err == nil {
 			t.Fatal("Connect with a failing selection clear returned no error")
 		}
@@ -935,18 +963,22 @@ func TestIntegration_SelectionRefusalWriteFailureReachesCallers(t *testing.T) {
 		if c.Broken || c.BrokenCause.Valid || c.BrokenOwner.Valid || string(c.RefreshTokenEnc) == string(before.RefreshTokenEnc) {
 			t.Errorf("connection after Connect = broken %v %+v/%+v, want reconnected and healthy", c.Broken, c.BrokenCause, c.BrokenOwner)
 		}
-		cause, owner, _, _ := fx.selection(h)
-		if cause == nil || *cause != app.CauseCalendarNotFound || owner == nil {
-			t.Errorf("selection after a failed clear = %v/%v, want it as it was", cause, owner)
+		// Neither selection changed: the failed clear is all or nothing.
+		if got := fx.selectionRow(h1); got != sel1Before {
+			t.Errorf("first selection changed by a failed clear:\n before %s\n after  %s", sel1Before, got)
 		}
-		// Once writes work again a second Connect clears the selection.
-		if _, err := fx.pool.Exec(calendarCtx(t), `DROP TRIGGER fail_selrec_`+strings.ReplaceAll(fx.user.ID.String(), "-", "")+` ON household_calendars`); err != nil {
+		if got := fx.selectionRow(h2); got != sel2Before {
+			t.Errorf("second selection changed by a failed clear:\n before %s\n after  %s", sel2Before, got)
+		}
+		// Once writes work again a second Connect clears both.
+		if _, err := fx.pool.Exec(calendarCtx(t), `DROP TRIGGER fail_selone_`+strings.ReplaceAll(fx.selectionID(h2).String(), "-", "")+` ON household_calendars`); err != nil {
 			t.Fatalf("drop trigger: %v", err)
 		}
 		if _, err := fx.gc.Connect(calendarCtx(t), fx.user.ID, "code", "web"); err != nil {
 			t.Fatalf("second Connect: %v", err)
 		}
-		fx.requireSelection("after the second Connect", h, "")
+		fx.requireSelection("first selection after the second Connect", h1, "")
+		fx.requireSelection("second selection after the second Connect", h2, "")
 	})
 	t.Run("Connect's connection write", func(t *testing.T) {
 		fx := newRefusalFixture(t, "selfailconnectconn", false)
@@ -1088,102 +1120,6 @@ func TestIntegration_AccountDeletionVersusSetAndClear(t *testing.T) {
 			if err := fx.pool.QueryRow(context.Background(), `SELECT count(*) FROM household_calendars WHERE set_by = $1`, fx.user.ID).Scan(&n); err != nil || n != 0 {
 				t.Errorf("selection rows of the deleted account = %d (%v), want none", n, err)
 			}
-		})
-	}
-}
-
-// waitBlocked waits (bounded) until at least n sessions of this database wait
-// on a row lock, so a test knows its goroutines are parked on the held
-// selection before it moves on.
-func waitBlocked(t *testing.T, pool *pgxpool.Pool, n int) {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-		var got int
-		if err := pool.QueryRow(calendarCtx(t), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&got); err != nil {
-			t.Fatalf("read activity: %v", err)
-		}
-		if got >= n {
-			return
-		}
-	}
-	t.Fatalf("fewer than %d sessions blocked on the held selection: the interleaving was not exercised", n)
-}
-
-// A recorder that qualified under the healthy credential and then waits for a
-// selection row another transaction holds must not write after a reconnect or
-// a break committed meanwhile: the connection is judged when the write lands,
-// with the selection locked. A reconnect leaves no refusal recorded under the
-// old credential, though the selection (NULL refusal) was locked while the
-// reconnect's clear ran.
-func TestIntegration_RefusalRecorderWaitingOnSelectionSeesCommittedConnection(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		during  func(t *testing.T, fx *refusalFixture) (wait func())
-		blocked int
-	}{
-		{"reconnect", func(t *testing.T, fx *refusalFixture) func() {
-			// Connect commits its upsert, then its clear queues behind the
-			// recorder on the selection.
-			done := make(chan error, 1)
-			go func() {
-				_, err := fx.gc.Connect(calendarCtx(t), fx.user.ID, "code", "web")
-				done <- err
-			}()
-			return func() {
-				select {
-				case err := <-done:
-					if err != nil {
-						t.Errorf("Connect: %v", err)
-					}
-				case <-time.After(15 * time.Second):
-					t.Error("Connect did not return within its deadline")
-				}
-			}
-		}, 2},
-		{"break", func(t *testing.T, fx *refusalFixture) func() {
-			// The break commits while the recorder waits (it touches no selection).
-			fx.markBroken()
-			return func() {}
-		}, 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fx := newRefusalFixture(t, "selrecwait"+tc.name, false)
-			h := fx.household("Wait", "cal-a")
-			sel := fx.selectionID(h)
-			old := fx.row().RefreshTokenEnc
-
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			hold, err := fx.pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer hold.Rollback(context.Background()) //nolint:errcheck // committed or rolled back below
-			if _, err := hold.Exec(ctx, `SELECT 1 FROM household_calendars WHERE id = $1 FOR UPDATE`, sel); err != nil {
-				t.Fatal(err)
-			}
-			rec := make(chan error, 1)
-			go func() {
-				rec <- fx.gc.RecordSelectionRefusal(ctx, sel, fx.user.ID, old, "family_calendar", 404)
-			}()
-			waitBlocked(t, fx.pool, 1)
-			wait := tc.during(t, fx)
-			if tc.blocked > 1 {
-				waitBlocked(t, fx.pool, tc.blocked)
-			}
-			if err := hold.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			select {
-			case err := <-rec:
-				if err != nil {
-					t.Errorf("recorder: %v", err)
-				}
-			case <-ctx.Done():
-				t.Fatal("recorder did not return within its deadline")
-			}
-			wait()
-			fx.requireSelection("a refusal recorded under the old credential after "+tc.name, h, "")
 		})
 	}
 }

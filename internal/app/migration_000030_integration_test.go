@@ -70,6 +70,15 @@ func TestIntegration_HouseholdCalendarRefusalsMigration(t *testing.T) {
 	}
 	preRows = rows(t)
 
+	// No lock-taking function: recording and clearing are plain guarded
+	// UPDATEs in the queries, so nothing in the schema can wait on a selection
+	// lock without a deadline.
+	var fns int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+		WHERE n.nspname = current_schema() AND p.proname LIKE '%household_calendar_refusal%'`).Scan(&fns); err != nil || fns != 0 {
+		t.Fatalf("household calendar refusal functions after up = %d (%v), want none", fns, err)
+	}
+
 	fp := make([]byte, 32)
 	for _, tc := range []struct {
 		name       string

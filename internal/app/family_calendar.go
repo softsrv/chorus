@@ -455,7 +455,13 @@ func (s *FamilyCalendar) SetEntryTags(ctx context.Context, userID, householdID u
 		return TaggedEntry{}, rerr
 	}
 	if serr := s.gc.settle(ctx, oc); serr != nil {
-		return TaggedEntry{}, serr
+		// The PATCH may already have changed the entry at Google, so the
+		// access-token cache write failing must not turn the call's outcome
+		// into a failure. It is logged, never dropped; the next call
+		// refreshes again, so the fault costs one refresh. (Storing the
+		// token before the call instead would change the stored row even
+		// when the refusal record then fails.)
+		slog.LogAttrs(ctx, slog.LevelError, "google calendar: tag change made but the refreshed access token was not stored", slog.Any("error", serr))
 	}
 	switch {
 	case err == nil:

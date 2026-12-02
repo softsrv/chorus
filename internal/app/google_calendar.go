@@ -258,26 +258,16 @@ func (g *GoogleCalendar) Connect(ctx context.Context, userID uuid.UUID, code, pl
 		return CalendarStatus{}, fmt.Errorf("upsert connection: %w", err)
 	}
 	// A reconnect leaves no setter-scoped refusal on the member's calendar
-	// selections either. It is separate statements from the upsert, never one
-	// transaction with it: account deletion locks the selections first (the
+	// selections either: one statement, so every selection is cleared or none
+	// is. It is a separate statement from the upsert, never one transaction
+	// with it: account deletion deletes the selections first (the
 	// sole-member household cascade, AuthService.DeleteAccount) and the
 	// connection second (the user delete), so a transaction here that took
-	// the connection first would invert that order and could deadlock. Each
-	// selection is cleared by its own statement that locks that one row
-	// first, so it waits for a recorder that holds it instead of skipping
-	// it, and the recorder (which re-reads the connection after it holds the
-	// row) never writes a refusal under the replaced credential after this
-	// clear. The clear is idempotent: if it fails the connection is already
-	// reconnected, the caller gets the error, and the next Connect clears the
-	// selections.
-	ids, err := g.q.ListHouseholdCalendarIDsBySetter(ctx, userID)
-	if err != nil {
-		return CalendarStatus{}, fmt.Errorf("list selections to clear: %w", err)
-	}
-	for _, id := range ids {
-		if _, err := g.q.ClearHouseholdCalendarRefusalOnReconnect(ctx, id); err != nil {
-			return CalendarStatus{}, fmt.Errorf("clear selection refusal: %w", err)
-		}
+	// the connection first would invert that order and could deadlock. The
+	// clear is idempotent: if it fails the connection is already reconnected,
+	// the caller gets the error, and the next Connect clears the selections.
+	if _, err := g.q.ClearHouseholdCalendarRefusalsBySetter(ctx, userID); err != nil {
+		return CalendarStatus{}, fmt.Errorf("clear selection refusals: %w", err)
 	}
 
 	return CalendarStatus{Status: CalendarConnected, Access: access}, nil
@@ -769,6 +759,12 @@ func (g *GoogleCalendar) connection(ctx context.Context, userID uuid.UUID, force
 	if !bytes.Equal(cur.RefreshTokenEnc, conn.RefreshTokenEnc) {
 		return replacementToken(cur, g.cipher)
 	}
+	// Same credential, but another request may have broken it while the
+	// exchange ran: no Calendar request goes out for a broken connection, and
+	// the minted token is dropped.
+	if cur.Broken {
+		return callToken{access: cur.AccessLevel}, errCalendarBroken
+	}
 	return callToken{token: token, access: status.Access, fresh: true, refreshEnc: conn.RefreshTokenEnc, minted: minted}, nil
 }
 
@@ -931,9 +927,11 @@ func credentialFingerprint(cred []byte) []byte {
 // while the call was in flight is left untouched, and the selection write on
 // sel still being the same selection (its id), so a refusal about a calendar
 // that stopped being it, or was re-selected since, is dropped; neither is an
-// error. The selection write judges the connection when it lands, not from
-// an earlier snapshot (migration 000030). The first recorded cause stays
-// until a reconnect (the connection) or a newer credential (the selection).
+// error. The selection write is one guarded UPDATE (see the query): it is
+// sequentially correct, and a connection that breaks or is replaced at the
+// very moment it lands is a known, accepted limit that a reconnect clears.
+// The first recorded cause stays until a reconnect (the connection) or a
+// newer credential (the selection).
 // Anything else is no write. A failed write is returned.
 func (g *GoogleCalendar) recordRefusal(ctx context.Context, userID uuid.UUID, cred []byte, scope refusalScope, sel selectionRef, err error) error {
 	cause, owner, ok := refusalFor(scope, err)

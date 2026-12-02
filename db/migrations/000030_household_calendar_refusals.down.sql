@@ -1,7 +1,3 @@
-DROP FUNCTION clear_household_calendar_refusal_on_reconnect(UUID);
-DROP FUNCTION clear_household_calendar_refusal(UUID, BYTEA);
-DROP FUNCTION record_household_calendar_refusal(UUID, TEXT, BYTEA);
-
 ALTER TABLE household_calendars
     DROP CONSTRAINT household_calendars_refusal_together_check,
     DROP CONSTRAINT household_calendars_refusal_credential_check,
