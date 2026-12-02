@@ -348,9 +348,9 @@ func loadConfig(getenv func(string) string, logger *slog.Logger) (config, error)
 		cfg.DBMaxConns = 25
 	}
 
-	cfg.DBMinConns, err = strconv.Atoi(getEnvOrDefault("DB_MIN_CONNS", "5"))
+	cfg.DBMinConns, err = strconv.Atoi(getEnvOrDefault("DB_MIN_CONNS", "0"))
 	if err != nil {
-		cfg.DBMinConns = 5
+		cfg.DBMinConns = 0
 	}
 
 	cfg.TrustedProxyCount, err = strconv.Atoi(getEnvOrDefault("TRUSTED_PROXY_COUNT", "0"))
