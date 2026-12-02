@@ -22,16 +22,18 @@ spec:
   template:
     metadata:
       annotations:
-        # Exactly one instance, kept warm with CPU always allocated:
-        # - The rate limiters are in memory (per instance), so more than one
-        #   replica multiplies every limit (see CLAUDE.md).
-        # - Quest expiry (every minute), quest rollover (household-local
-        #   midnight) and the 03:00 token cleanup run as in-process background
-        #   loops. With scale-to-zero or CPU throttling they stall between
-        #   requests.
-        autoscaling.knative.dev/minScale: "1"
-        autoscaling.knative.dev/maxScale: "1"
-        run.googleapis.com/cpu-throttling: "false"
+        # Scale to zero, CPU only while serving requests:
+        # - Quest reads and Accept catch their own household up first
+        #   (internal/app/quest_catchup.go), so quest expiry and rollover
+        #   don't depend on the in-process background loops. Those loops
+        #   (and the 03:00 token cleanup) only make progress while an
+        #   instance has CPU; stale tokens are purged late, which is harmless.
+        # - The rate limiters are in memory (per instance), so with two
+        #   instances running a client can get up to twice the configured
+        #   limit (see CLAUDE.md).
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "2"
+        run.googleapis.com/cpu-throttling: "true"
     spec:
       containerConcurrency: 80
       timeoutSeconds: 60
@@ -72,7 +74,9 @@ spec:
           resources:
             limits:
               cpu: "1"
-              memory: 256Mi
+              # Allowed only because CPU is throttled; with CPU always
+              # allocated Cloud Run requires at least 512Mi.
+              memory: 128Mi
           # /ready pings the database, so a revision that can't reach it
           # (wrong DATABASE_URL, secret, or network) never takes traffic and
           # the deploy fails instead of going live broken.
