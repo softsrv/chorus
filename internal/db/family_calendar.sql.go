@@ -72,6 +72,8 @@ const upsertHouseholdCalendar = `-- name: UpsertHouseholdCalendar :one
 INSERT INTO household_calendars (id, household_id, set_by, calendar_id, calendar_name, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
 ON CONFLICT (household_id) DO UPDATE SET
+    id            = CASE WHEN household_calendars.calendar_id = EXCLUDED.calendar_id
+                         THEN household_calendars.id ELSE EXCLUDED.id END,
     calendar_id   = EXCLUDED.calendar_id,
     calendar_name = EXCLUDED.calendar_name,
     refusal_cause      = NULL,
@@ -93,7 +95,10 @@ type UpsertHouseholdCalendarParams struct {
 // Sets the household's family calendar. An existing one is only replaced when
 // it was set by the same member: for anyone else the guarded DO UPDATE
 // matches nothing and no row is returned. The refusal columns are cleared: a
-// new selection (even the same calendar again) starts with none.
+// new selection (even the same calendar again) starts with none. The row id is
+// the selection's identity: it changes when the calendar changes (so A -> B ->
+// A is a new selection to a call about the first A) and stays when the same
+// calendar is picked again.
 func (q *Queries) UpsertHouseholdCalendar(ctx context.Context, arg UpsertHouseholdCalendarParams) (HouseholdCalendar, error) {
 	row := q.db.QueryRow(ctx, upsertHouseholdCalendar,
 		arg.ID,

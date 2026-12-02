@@ -3,9 +3,11 @@
 package http_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -64,6 +66,33 @@ func requireSelection(t *testing.T, s *calendarServer, hp string, setterID uuid.
 	sum := sha256.Sum256(s.connection(setterID).RefreshTokenEnc)
 	if gotCause == nil || *gotCause != cause || gotOwner == nil || *gotOwner != "family_calendar_setter" || string(gotCred) != string(sum[:]) {
 		t.Errorf("selection = %v/%v/%x, want %s/family_calendar_setter/%x", gotCause, gotOwner, gotCred, cause, sum)
+	}
+}
+
+// rowsJSON is userID's whole connection row and household hp's whole selection
+// row as JSON ("none" for a missing one): the state a call that must change
+// nothing is compared against.
+func (s *calendarServer) rowsJSON(userID uuid.UUID, hp string) (conn, sel string) {
+	s.t.Helper()
+	id := strings.TrimPrefix(hp, "/api/v1/households/")
+	if err := s.pool.QueryRow(context.Background(), `SELECT
+		coalesce((SELECT to_jsonb(c)::text FROM google_calendar_connections c WHERE user_id = $1), 'none'),
+		coalesce((SELECT to_jsonb(h)::text FROM household_calendars h WHERE household_id = $2), 'none')`, userID, id).Scan(&conn, &sel); err != nil {
+		s.t.Fatalf("read rows: %v", err)
+	}
+	return conn, sel
+}
+
+// requireRowsUnchanged asserts neither the connection row nor the selection
+// row differ from before.
+func (s *calendarServer) requireRowsUnchanged(what string, userID uuid.UUID, hp, connBefore, selBefore string) {
+	s.t.Helper()
+	conn, sel := s.rowsJSON(userID, hp)
+	if conn != connBefore {
+		s.t.Errorf("%s: the connection row changed:\n before %s\n after  %s", what, connBefore, conn)
+	}
+	if sel != selBefore {
+		s.t.Errorf("%s: the selection row changed:\n before %s\n after  %s", what, selBefore, sel)
 	}
 }
 
@@ -245,8 +274,17 @@ func TestFamilyCalendar_CalendarListRefusal(t *testing.T) {
 				s := newFamilyTestServer(t, fake)
 				m := s.member(fake, "recallist"+via, calX, calY)
 				hp := s.household(m)
+				if tc.transient {
+					// A clean selection to prove a temporary error leaves
+					// untouched: both rows are compared after the call.
+					if code, _ := s.setFamily(hp, m.AccessToken, calY.ID); code != http.StatusOK {
+						t.Fatalf("seed selection: %d", code)
+					}
+				}
+				connBefore, selBefore := s.rowsJSON(m.User.ID, hp)
 				if tc.fresh {
 					s.expireToken(m.User.ID)
+					connBefore, selBefore = s.rowsJSON(m.User.ID, hp)
 					fake.set(func(f *fakeFamilyGoogle) { f.staleRefreshed = true })
 				}
 				fake.set(func(f *fakeFamilyGoogle) { f.calListStatus, f.calListBody = tc.status, tc.body })
@@ -283,7 +321,9 @@ func TestFamilyCalendar_CalendarListRefusal(t *testing.T) {
 					}
 				}
 				requireFailure(t, s, m.User.ID, tc.cause != "", tc.cause)
-				if via == "set" && s.familyRows(hp) != 0 {
+				if tc.transient {
+					s.requireRowsUnchanged(via+" "+tc.name, m.User.ID, hp, connBefore, selBefore)
+				} else if via == "set" && s.familyRows(hp) != 0 {
 					t.Error("a refused set stored a family calendar")
 				}
 				if tc.cause == "" || tc.network {
@@ -484,7 +524,12 @@ func TestFamilyCalendar_StaleTokenRefreshedAndRetried(t *testing.T) {
 		}
 	})
 
+	// Registration is limited to 5 per hour per server: the cases below get
+	// a server of their own.
+	fake2 := newFakeFamilyGoogle(t)
+	s2 := newFamilyTestServer(t, fake2)
 	t.Run("stale then invalid_grant is broken", func(t *testing.T) {
+		fake, s := fake2, s2
 		a := s.member(fake, "staleinvalid", calY)
 		hp := s.household(a)
 		if code, _ := s.setFamily(hp, a.AccessToken, calY.ID); code != http.StatusOK {
@@ -506,6 +551,7 @@ func TestFamilyCalendar_StaleTokenRefreshedAndRetried(t *testing.T) {
 	})
 
 	t.Run("stale then transient refresh is unavailable", func(t *testing.T) {
+		fake, s := fake2, s2
 		a := s.member(fake, "staletransient", calY)
 		hp := s.household(a)
 		if code, _ := s.setFamily(hp, a.AccessToken, calY.ID); code != http.StatusOK {
@@ -613,11 +659,41 @@ func TestFamilyCalendar_ReconnectDuringRefreshKeepsReplacementAccess(t *testing.
 	})
 }
 
+// requestWithin sends one request that is cancelled after d, from any
+// goroutine (it never calls t.Fatal): the answer, or the error that ended it.
+func (s *calendarServer) requestWithin(d time.Duration, method, path, token string, body any) (int, string, error) {
+	var rdr io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return 0, "", err
+		}
+		rdr = bytes.NewReader(b)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, s.srv.URL+path, rdr)
+	if err != nil {
+		return 0, "", err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b), err
+}
+
 // While a Set is between its calendar-list call and its save, Disconnect
 // commits: the Set answers what it answered before refusals were recorded, a
 // generic 500 from the connection foreign key (not a 422 validation error,
-// not a deadlock), within its deadline. A Clear interleaved with Disconnect
-// answers 204 as before: it only deletes the selection.
+// not a deadlock), within its own request deadline. Every request here has a
+// deadline, the held Set included.
 func TestFamilyCalendar_SetDuringDisconnectAnswers500(t *testing.T) {
 	fake := newFakeFamilyGoogle(t)
 	s := newFamilyTestServer(t, fake)
@@ -633,11 +709,12 @@ func TestFamilyCalendar_SetDuringDisconnectAnswers500(t *testing.T) {
 	type answer struct {
 		code int
 		body string
+		err  error
 	}
 	done := make(chan answer, 1)
 	go func() {
-		code, body := s.doRaw("PUT", hp+"/calendar", a.AccessToken, map[string]string{"calendar_id": calY.ID})
-		done <- answer{code, body}
+		code, body, err := s.requestWithin(20*time.Second, "PUT", hp+"/calendar", a.AccessToken, map[string]string{"calendar_id": calY.ID})
+		done <- answer{code, body, err}
 	}()
 	select {
 	case <-entered:
@@ -645,21 +722,105 @@ func TestFamilyCalendar_SetDuringDisconnectAnswers500(t *testing.T) {
 		t.Fatal("the Set never reached Google's calendar list")
 	}
 	// Disconnect commits while the Set waits on Google.
-	s.expect(http.StatusOK, "DELETE", "/api/v1/me/google-calendar", a.AccessToken, nil, nil)
+	if code, body, err := s.requestWithin(10*time.Second, "DELETE", "/api/v1/me/google-calendar", a.AccessToken, nil); err != nil || code != http.StatusOK {
+		t.Fatalf("Disconnect = %d %s (%v), want 200", code, body, err)
+	}
 	release()
 	select {
 	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("the Set did not answer within its request deadline: %v", got.err)
+		}
 		if got.code != http.StatusInternalServerError || strings.Contains(got.body, "validation") {
 			t.Errorf("Set that lost the race to Disconnect = %d %s, want a generic 500", got.code, got.body)
 		}
 		requireNoCodeLeak(t, "Set during Disconnect", got.body)
-	case <-time.After(15 * time.Second):
-		t.Fatal("the Set did not return within its deadline")
+	case <-time.After(25 * time.Second):
+		t.Fatal("the Set did not return")
 	}
 	if n := s.familyRows(hp); n != 0 {
 		t.Errorf("selection rows after the lost race = %d, want 0", n)
 	}
-	if code, _ := s.doRaw("DELETE", hp+"/calendar", a.AccessToken, nil); code != http.StatusNoContent {
-		t.Errorf("Clear after Disconnect = %d, want 204", code)
+	if code, _, err := s.requestWithin(10*time.Second, "DELETE", hp+"/calendar", a.AccessToken, nil); err != nil || code != http.StatusNoContent {
+		t.Errorf("Clear after Disconnect = %d (%v), want 204", code, err)
+	}
+}
+
+// Clear and Disconnect overlap on the selection row: a transaction holds the
+// row while both requests are sent, and only once both sessions wait on it
+// does it commit. Both answer what they answered before refusals were
+// recorded: Clear 204 and Disconnect 200, within their request deadlines,
+// whichever deletes the row first, and nothing is left behind.
+func TestFamilyCalendar_ClearDuringDisconnectAnswersAsBefore(t *testing.T) {
+	fake := newFakeFamilyGoogle(t)
+	s := newFamilyTestServer(t, fake)
+	calY := fakeGoogleCal{ID: "family-y@group.calendar.google.com", Summary: "Family"}
+	a := s.member(fake, "cleardisc", calY)
+	hp := s.household(a)
+	if code, _ := s.setFamily(hp, a.AccessToken, calY.ID); code != http.StatusOK {
+		t.Fatalf("set Y: %d", code)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	hold, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(context.Background()) //nolint:errcheck // committed below on the success path
+	if _, err := hold.Exec(ctx, "SELECT 1 FROM household_calendars WHERE household_id = $1 FOR UPDATE", strings.TrimPrefix(hp, "/api/v1/households/")); err != nil {
+		t.Fatal(err)
+	}
+
+	type answer struct {
+		code int
+		body string
+		err  error
+	}
+	clear, disc := make(chan answer, 1), make(chan answer, 1)
+	go func() {
+		code, body, err := s.requestWithin(20*time.Second, "DELETE", hp+"/calendar", a.AccessToken, nil)
+		clear <- answer{code, body, err}
+	}()
+	go func() {
+		code, body, err := s.requestWithin(20*time.Second, "DELETE", "/api/v1/me/google-calendar", a.AccessToken, nil)
+		disc <- answer{code, body, err}
+	}()
+	blocked := false
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		var n int
+		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n >= 2 {
+			blocked = true
+			break
+		}
+	}
+	if !blocked {
+		t.Error("Clear and Disconnect were not both waiting on the selection, so they did not overlap")
+	}
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for name, ch := range map[string]chan answer{"Clear": clear, "Disconnect": disc} {
+		want := http.StatusNoContent
+		if name == "Disconnect" {
+			want = http.StatusOK
+		}
+		select {
+		case got := <-ch:
+			if got.err != nil || got.code != want {
+				t.Errorf("%s = %d %s (%v), want %d", name, got.code, got.body, got.err, want)
+			}
+		case <-time.After(25 * time.Second):
+			t.Errorf("%s did not return within its deadline", name)
+		}
+	}
+	if n := s.familyRows(hp); n != 0 {
+		t.Errorf("selection rows after Clear and Disconnect = %d, want 0", n)
+	}
+	if n := s.connectionCount(a.User.ID); n != 0 {
+		t.Errorf("connections after Disconnect = %d, want 0", n)
 	}
 }

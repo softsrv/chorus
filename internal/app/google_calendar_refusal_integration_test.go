@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,7 @@ type refusalGoogle struct {
 	eventsStatus  map[string]int // calendar id -> events status, 0 = 200
 	cals          map[string]string
 	hold          *refusalHold // the next events request waits on it, once
+	getHold       *refusalHold // the next access-role lookup waits on it, once
 }
 
 // refusalHold stops one events request until release is closed.
@@ -49,6 +51,11 @@ func newRefusalGoogle(t *testing.T) *refusalGoogle {
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		denied, listStatus, getStatus, hold := f.refreshDenied, f.calListStatus, f.calGetStatus, f.hold
+		var getHold *refusalHold
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/users/me/calendarList/") {
+			getHold = f.getHold
+			f.getHold = nil
+		}
 		var evStatus int
 		var calID string
 		isEvents := r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/calendars/") && strings.HasSuffix(r.URL.Path, "/events")
@@ -79,6 +86,13 @@ func newRefusalGoogle(t *testing.T) *refusalGoogle {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "minted", "token_type": "Bearer", "expires_in": 3600})
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/users/me/calendarList/"):
+			if getHold != nil {
+				close(getHold.entered)
+				select {
+				case <-getHold.release:
+				case <-time.After(15 * time.Second):
+				}
+			}
 			if getStatus != 0 {
 				w.WriteHeader(getStatus)
 				return
@@ -289,10 +303,11 @@ func TestIntegration_CalendarRecordWriteFailureReachesCallers(t *testing.T) {
 		fx.connect("access", "refresh", true)
 		fx.google.set(func(f *refusalGoogle) { f.refreshDenied = true })
 		failRecordWrites(t, fx.pool, fx.user.ID)
+		before, selBefore := fx.row(), fx.selectionRow(h)
 		if res, err := fx.listing(h); err == nil {
 			t.Fatalf("listing = %+v with a failing mark, want an error", res)
 		}
-		fx.requireClean("after a failed mark of a rejected refresh")
+		fx.requireRowsUnchanged("after a failed mark of a rejected refresh", h, before, selBefore)
 		if _, err := fx.gc.Status(calendarCtx(t), fx.user.ID); err == nil {
 			t.Error("Status with a failing mark returned no error")
 		}
@@ -303,21 +318,66 @@ func TestIntegration_CalendarRecordWriteFailureReachesCallers(t *testing.T) {
 		fx.connect("access", "refresh", true)
 		fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = 401 })
 		failRecordWrites(t, fx.pool, fx.user.ID)
+		before, selBefore := fx.row(), fx.selectionRow(h)
 		if res, err := fx.listing(h); err == nil {
 			t.Fatalf("listing = %+v with a failing mark, want an error", res)
 		}
-		fx.requireClean("after a failed mark of a 401")
+		// The token the refresh minted was refused and not recorded: it must
+		// not have been stored either (access ciphertext and expiry included).
+		fx.requireRowsUnchanged("after a failed mark of a 401", h, before, selBefore)
 	})
 	t.Run("calendar list 401", func(t *testing.T) {
 		fx := newRefusalFixture(t, "calfaillist", false)
 		fx.connect("access", "refresh", true)
 		fx.google.set(func(f *refusalGoogle) { f.calListStatus = 401 })
 		failRecordWrites(t, fx.pool, fx.user.ID)
+		before := fx.row()
 		_, err := fx.fam.ListMyCalendars(calendarCtx(t), fx.user.ID)
 		if err == nil || errors.Is(err, app.ErrGoogleUnavailable) {
 			t.Fatalf("ListMyCalendars error = %v, want the write failure", err)
 		}
-		fx.requireClean("after a failed mark of a calendar-list 401")
+		fx.requireRowsUnchanged("after a failed mark of a calendar-list 401", uuid.Nil, before, "none")
+	})
+	t.Run("selection record after a refresh", func(t *testing.T) {
+		fx := newRefusalFixture(t, "calfailselrefresh", false)
+		h := fx.household("S", "cal-a")
+		fx.connect("access", "refresh", true)
+		fx.google.set(func(f *refusalGoogle) { f.eventsStatus["cal-a"] = 404 })
+		failSelectionWrites(t, fx.pool, fx.user.ID)
+		before, selBefore := fx.row(), fx.selectionRow(h)
+		if res, err := fx.listing(h); err == nil {
+			t.Fatalf("listing = %+v with a failing selection write, want an error", res)
+		}
+		fx.requireRowsUnchanged("after a failed selection record on a refreshed token", h, before, selBefore)
+	})
+	t.Run("selection clear after a refresh", func(t *testing.T) {
+		fx := newRefusalFixture(t, "calfailclrrefresh", false)
+		h := fx.household("C", "cal-a")
+		fx.seedRefusal(h, app.CauseCalendarNotFound)
+		fx.connect("access", "refresh", true)
+		fx.seedRefusal(h, app.CauseCalendarNotFound)
+		failSelectionWrites(t, fx.pool, fx.user.ID)
+		before, selBefore := fx.row(), fx.selectionRow(h)
+		if res, err := fx.listing(h); err == nil {
+			t.Fatalf("listing = %+v with a failing clear, want an error", res)
+		}
+		fx.requireRowsUnchanged("after a failed clear on a refreshed token", h, before, selBefore)
+	})
+	t.Run("a good call stores the refreshed token", func(t *testing.T) {
+		fx := newRefusalFixture(t, "calgoodstores", false)
+		h := fx.household("G", "cal-a")
+		fx.connect("access", "refresh", true)
+		before := fx.row()
+		if res, err := fx.listing(h); err != nil || res.Status != app.FamilyCalendarOK {
+			t.Fatalf("listing = %+v, %v, want ok", res, err)
+		}
+		after := fx.row()
+		if string(after.AccessTokenEnc) == string(before.AccessTokenEnc) || !after.TokenExpiry.Time.After(time.Now()) {
+			t.Errorf("a successful call did not store the refreshed token: expiry %v", after.TokenExpiry.Time)
+		}
+		if got, _ := fx.cipher.Decrypt(after.AccessTokenEnc); got != "minted" {
+			t.Errorf("stored access token = %q, want the refreshed one", got)
+		}
 	})
 }
 
@@ -378,6 +438,40 @@ func (fx *refusalFixture) calendarOf(h uuid.UUID) string {
 	return id
 }
 
+// selectionID is the identity of the household's current selection.
+func (fx *refusalFixture) selectionID(h uuid.UUID) uuid.UUID {
+	fx.t.Helper()
+	var id uuid.UUID
+	if err := fx.pool.QueryRow(calendarCtx(fx.t), `SELECT id FROM household_calendars WHERE household_id = $1`, h).Scan(&id); err != nil {
+		fx.t.Fatalf("read selection id: %v", err)
+	}
+	return id
+}
+
+// selectionRow is the household's whole selection row as JSON, to prove it
+// stayed exactly as it was.
+func (fx *refusalFixture) selectionRow(h uuid.UUID) string {
+	fx.t.Helper()
+	var out string
+	if err := fx.pool.QueryRow(calendarCtx(fx.t), `SELECT coalesce((SELECT to_jsonb(c)::text FROM household_calendars c WHERE household_id = $1), 'none')`, h).Scan(&out); err != nil {
+		fx.t.Fatalf("read selection row: %v", err)
+	}
+	return out
+}
+
+// requireRowsUnchanged asserts the whole connection row (tokens, expiry,
+// flags, timestamps) and the household's whole selection row are exactly what
+// they were: a failed write must not leave a half-applied change.
+func (fx *refusalFixture) requireRowsUnchanged(what string, h uuid.UUID, connBefore db.GoogleCalendarConnection, selBefore string) {
+	fx.t.Helper()
+	if after := fx.row(); !reflect.DeepEqual(after, connBefore) {
+		fx.t.Errorf("%s: the connection row changed:\n before %+v\n after  %+v", what, connBefore, after)
+	}
+	if after := fx.selectionRow(h); after != selBefore {
+		fx.t.Errorf("%s: the selection row changed:\n before %s\n after  %s", what, selBefore, after)
+	}
+}
+
 // markBroken breaks the user's connection with a cause, as a failed refresh does.
 func (fx *refusalFixture) markBroken() {
 	fx.t.Helper()
@@ -418,12 +512,13 @@ func TestIntegration_SelectionRefusalFirstCauseAndReplacedCredential(t *testing.
 	t.Run("first cause wins, then a newer credential replaces it", func(t *testing.T) {
 		fx := newRefusalFixture(t, "selfirst", false)
 		h := fx.household("First", "cal-a")
+		sel := fx.selectionID(h)
 		ctx := calendarCtx(t)
-		if err := fx.gc.RecordSelectionRefusal(ctx, h, fx.user.ID, "cal-a", fx.row().RefreshTokenEnc, "family_calendar", 404); err != nil {
+		if err := fx.gc.RecordSelectionRefusal(ctx, sel, fx.user.ID, fx.row().RefreshTokenEnc, "family_calendar", 404); err != nil {
 			t.Fatal(err)
 		}
 		fx.requireSelection("first 404", h, app.CauseCalendarNotFound)
-		if err := fx.gc.RecordSelectionRefusal(ctx, h, fx.user.ID, "cal-a", fx.row().RefreshTokenEnc, "family_calendar", 403); err != nil {
+		if err := fx.gc.RecordSelectionRefusal(ctx, sel, fx.user.ID, fx.row().RefreshTokenEnc, "family_calendar", 403); err != nil {
 			t.Fatal(err)
 		}
 		fx.requireSelection("a 403 after the 404 under one credential", h, app.CauseCalendarNotFound)
@@ -432,7 +527,7 @@ func TestIntegration_SelectionRefusalFirstCauseAndReplacedCredential(t *testing.
 		old := fx.row().RefreshTokenEnc
 		fx.connect("access2", "refresh2", false)
 		// A late answer for the replaced credential is dropped, not recorded.
-		if err := fx.gc.RecordSelectionRefusal(ctx, h, fx.user.ID, "cal-a", old, "family_calendar", 403); err != nil {
+		if err := fx.gc.RecordSelectionRefusal(ctx, sel, fx.user.ID, old, "family_calendar", 403); err != nil {
 			t.Fatal(err)
 		}
 		cause, _, cred, _ := fx.selection(h)
@@ -440,35 +535,44 @@ func TestIntegration_SelectionRefusalFirstCauseAndReplacedCredential(t *testing.
 			t.Errorf("a late refusal of the replaced credential changed the selection to %v/%x", cause, cred)
 		}
 		// The current credential's refusal replaces the one held under the old.
-		if err := fx.gc.RecordSelectionRefusal(ctx, h, fx.user.ID, "cal-a", fx.row().RefreshTokenEnc, "family_calendar", 403); err != nil {
+		if err := fx.gc.RecordSelectionRefusal(ctx, sel, fx.user.ID, fx.row().RefreshTokenEnc, "family_calendar", 403); err != nil {
 			t.Fatal(err)
 		}
 		fx.requireSelection("a refusal of the current credential over a replaced one", h, app.CauseCalendarForbidden)
 		// A good call with the replaced credential clears nothing.
-		if err := fx.gc.ClearSelectionRefusal(ctx, h, fx.user.ID, "cal-a", old); err != nil {
+		if err := fx.gc.ClearSelectionRefusal(ctx, sel, old); err != nil {
 			t.Fatal(err)
 		}
 		fx.requireSelection("a good call of the replaced credential", h, app.CauseCalendarForbidden)
-		if err := fx.gc.ClearSelectionRefusal(ctx, h, fx.user.ID, "cal-a", fx.row().RefreshTokenEnc); err != nil {
+		if err := fx.gc.ClearSelectionRefusal(ctx, sel, fx.row().RefreshTokenEnc); err != nil {
 			t.Fatal(err)
 		}
 		fx.requireSelection("a good call of the current credential", h, "")
 	})
-	t.Run("a refusal about another calendar than the selection is dropped", func(t *testing.T) {
+	t.Run("a refusal about a replaced selection is dropped", func(t *testing.T) {
 		fx := newRefusalFixture(t, "selother", false)
 		h := fx.household("Other", "cal-a")
-		if err := fx.gc.RecordSelectionRefusal(calendarCtx(t), h, fx.user.ID, "cal-b", fx.row().RefreshTokenEnc, "family_calendar", 404); err != nil {
+		old := fx.selectionID(h)
+		if _, err := fx.fam.Set(calendarCtx(t), fx.user.ID, h, "cal-b"); err != nil {
 			t.Fatal(err)
 		}
-		fx.requireSelection("a refusal about cal-b while cal-a is selected", h, "")
+		if err := fx.gc.RecordSelectionRefusal(calendarCtx(t), old, fx.user.ID, fx.row().RefreshTokenEnc, "family_calendar", 404); err != nil {
+			t.Fatal(err)
+		}
+		fx.requireSelection("a refusal about the cal-a selection after Set to cal-b", h, "")
+		if err := fx.gc.RecordSelectionRefusal(calendarCtx(t), uuid.New(), fx.user.ID, fx.row().RefreshTokenEnc, "family_calendar", 404); err != nil {
+			t.Fatal(err)
+		}
+		fx.requireSelection("a refusal about a selection that never existed", h, "")
 	})
 	t.Run("a broken connection keeps its cause and gets no selection refusal", func(t *testing.T) {
 		fx := newRefusalFixture(t, "selbroken", false)
 		h := fx.household("Broken", "cal-a")
+		sel := fx.selectionID(h)
 		fx.markBroken()
 		ctx := calendarCtx(t)
 		for _, status := range []int{403, 404} {
-			if err := fx.gc.RecordSelectionRefusal(ctx, h, fx.user.ID, "cal-a", fx.row().RefreshTokenEnc, "family_calendar", status); err != nil {
+			if err := fx.gc.RecordSelectionRefusal(ctx, sel, fx.user.ID, fx.row().RefreshTokenEnc, "family_calendar", status); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -477,7 +581,7 @@ func TestIntegration_SelectionRefusalFirstCauseAndReplacedCredential(t *testing.
 			t.Errorf("connection = broken %v %+v/%+v, want it kept as refresh_grant_rejected / connection_owner", c.Broken, c.BrokenCause, c.BrokenOwner)
 		}
 		// A good call that clears a selection refusal never touches the cause.
-		if err := fx.gc.ClearSelectionRefusal(ctx, h, fx.user.ID, "cal-a", fx.row().RefreshTokenEnc); err != nil {
+		if err := fx.gc.ClearSelectionRefusal(ctx, sel, fx.row().RefreshTokenEnc); err != nil {
 			t.Fatal(err)
 		}
 		if c := fx.row(); !c.Broken || c.BrokenCause.String != app.CauseRefreshGrantRejected {
@@ -623,14 +727,112 @@ func TestIntegration_CalendarRefusalAfterSelectionChangedRecordsNothing(t *testi
 		}
 		fx.requireSelection("good listing after the re-pick", h, "")
 	})
-	t.Run("access-role lookup", func(t *testing.T) {
-		fx, h := setup(t, "selraceaccess")
+	// A -> B -> A through the upsert, and Clear then re-select A, are both a
+	// new selection to a call about the first A.
+	t.Run("A to B to A", func(t *testing.T) {
+		fx, h := setup(t, "selraceaba")
+		res, err := fx.heldListing(h, func() {
+			for _, cal := range []string{"cal-b", "cal-a"} {
+				if _, err := fx.fam.Set(calendarCtx(t), fx.user.ID, h, cal); err != nil {
+					t.Errorf("Set %s: %v", cal, err)
+				}
+			}
+		})
+		expectBroken(t, res, err)
+		fx.requireSelection("late 404 about the first A after A to B to A", h, "")
+		if got := fx.calendarOf(h); got != "cal-a" {
+			t.Errorf("selected calendar = %s, want cal-a again", got)
+		}
+	})
+	t.Run("Clear then re-select A", func(t *testing.T) {
+		fx, h := setup(t, "selraceclearreselect")
+		res, err := fx.heldListing(h, func() {
+			if err := fx.fam.Clear(calendarCtx(t), fx.user.ID, h); err != nil {
+				t.Errorf("Clear: %v", err)
+			}
+			if _, err := fx.fam.Set(calendarCtx(t), fx.user.ID, h, "cal-a"); err != nil {
+				t.Errorf("Set cal-a again: %v", err)
+			}
+		})
+		expectBroken(t, res, err)
+		fx.requireSelection("late 404 about the first A after Clear and re-select", h, "")
+	})
+	// The access-role lookup of a tag change, held at Google while the
+	// selection changes underneath it.
+	for _, tc := range []struct {
+		name   string
+		during func(t *testing.T, fx *refusalFixture, h uuid.UUID)
+		want   string
+	}{
+		{"Set to another calendar", func(t *testing.T, fx *refusalFixture, h uuid.UUID) {
+			if _, err := fx.fam.Set(calendarCtx(t), fx.user.ID, h, "cal-b"); err != nil {
+				t.Errorf("Set cal-b: %v", err)
+			}
+		}, ""},
+		{"Clear then re-select A", func(t *testing.T, fx *refusalFixture, h uuid.UUID) {
+			if err := fx.fam.Clear(calendarCtx(t), fx.user.ID, h); err != nil {
+				t.Errorf("Clear: %v", err)
+			}
+			if _, err := fx.fam.Set(calendarCtx(t), fx.user.ID, h, "cal-a"); err != nil {
+				t.Errorf("Set cal-a again: %v", err)
+			}
+		}, ""},
+		{"A to B to A", func(t *testing.T, fx *refusalFixture, h uuid.UUID) {
+			for _, cal := range []string{"cal-b", "cal-a"} {
+				if _, err := fx.fam.Set(calendarCtx(t), fx.user.ID, h, cal); err != nil {
+					t.Errorf("Set %s: %v", cal, err)
+				}
+			}
+		}, ""},
+		{"same-calendar re-pick", func(t *testing.T, fx *refusalFixture, h uuid.UUID) {
+			if _, err := fx.fam.Set(calendarCtx(t), fx.user.ID, h, "cal-a"); err != nil {
+				t.Errorf("Set cal-a again: %v", err)
+			}
+		}, app.CauseCalendarNotFound},
+	} {
+		t.Run("access-role lookup "+tc.name, func(t *testing.T) {
+			fx, h := setup(t, "selraceaccess"+strings.ToLower(strings.ReplaceAll(tc.name, " ", "")))
+			fx.google.set(func(f *refusalGoogle) { f.calGetStatus = 404 })
+			hold := &refusalHold{entered: make(chan struct{}), release: make(chan struct{})}
+			fx.google.set(func(f *refusalGoogle) { f.getHold = hold })
+			var once sync.Once
+			release := func() { once.Do(func() { close(hold.release) }) }
+			t.Cleanup(release)
+			// The tag request starts first and is parked at the lookup; its
+			// own deadline bounds it.
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := fx.fam.SetEntryTags(ctx, fx.user.ID, h, "e1", nil)
+				done <- err
+			}()
+			select {
+			case <-hold.entered:
+			case <-time.After(10 * time.Second):
+				release()
+				t.Fatal("the access-role lookup never started")
+			}
+			tc.during(t, fx, h)
+			release()
+			select {
+			case err := <-done:
+				if !errors.Is(err, app.ErrEntryGone) {
+					t.Errorf("tag = %v, want entry gone as before", err)
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("the tag request never returned")
+			}
+			fx.requireSelection("lookup 404 held across: "+tc.name, h, tc.want)
+			fx.requireClean("a selection refusal never marks the connection")
+		})
+	}
+	t.Run("access-role lookup on the current selection", func(t *testing.T) {
+		fx, h := setup(t, "selraceaccesscur")
 		fx.google.set(func(f *refusalGoogle) { f.calGetStatus = 404; f.eventsStatus["cal-a"] = 0 })
 		if _, err := fx.fam.Set(calendarCtx(t), fx.user.ID, h, "cal-b"); err != nil {
 			t.Fatal(err)
 		}
-		// The lookup is about A, but B is the selection by the time it answers.
-		// Recording uses the selection the lookup read: here the row read was B's.
 		_, err := fx.fam.SetEntryTags(calendarCtx(t), fx.user.ID, h, "e1", nil)
 		if !errors.Is(err, app.ErrEntryGone) {
 			t.Fatalf("tag = %v, want entry gone as before", err)
@@ -882,6 +1084,102 @@ func TestIntegration_AccountDeletionVersusSetAndClear(t *testing.T) {
 			if err := fx.pool.QueryRow(context.Background(), `SELECT count(*) FROM household_calendars WHERE set_by = $1`, fx.user.ID).Scan(&n); err != nil || n != 0 {
 				t.Errorf("selection rows of the deleted account = %d (%v), want none", n, err)
 			}
+		})
+	}
+}
+
+// waitBlocked waits (bounded) until at least n sessions of this database wait
+// on a row lock, so a test knows its goroutines are parked on the held
+// selection before it moves on.
+func waitBlocked(t *testing.T, pool *pgxpool.Pool, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		var got int
+		if err := pool.QueryRow(calendarCtx(t), `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&got); err != nil {
+			t.Fatalf("read activity: %v", err)
+		}
+		if got >= n {
+			return
+		}
+	}
+	t.Fatalf("fewer than %d sessions blocked on the held selection: the interleaving was not exercised", n)
+}
+
+// A recorder that qualified under the healthy credential and then waits for a
+// selection row another transaction holds must not write after a reconnect or
+// a break committed meanwhile: the connection is judged when the write lands,
+// with the selection locked. A reconnect leaves no refusal recorded under the
+// old credential, though the selection (NULL refusal) was locked while the
+// reconnect's clear ran.
+func TestIntegration_RefusalRecorderWaitingOnSelectionSeesCommittedConnection(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		during  func(t *testing.T, fx *refusalFixture) (wait func())
+		blocked int
+	}{
+		{"reconnect", func(t *testing.T, fx *refusalFixture) func() {
+			// Connect commits its upsert, then its clear queues behind the
+			// recorder on the selection.
+			done := make(chan error, 1)
+			go func() {
+				_, err := fx.gc.Connect(calendarCtx(t), fx.user.ID, "code", "web")
+				done <- err
+			}()
+			return func() {
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Errorf("Connect: %v", err)
+					}
+				case <-time.After(15 * time.Second):
+					t.Error("Connect did not return within its deadline")
+				}
+			}
+		}, 2},
+		{"break", func(t *testing.T, fx *refusalFixture) func() {
+			// The break commits while the recorder waits (it touches no selection).
+			fx.markBroken()
+			return func() {}
+		}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newRefusalFixture(t, "selrecwait"+tc.name, false)
+			h := fx.household("Wait", "cal-a")
+			sel := fx.selectionID(h)
+			old := fx.row().RefreshTokenEnc
+
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			hold, err := fx.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer hold.Rollback(context.Background()) //nolint:errcheck // committed or rolled back below
+			if _, err := hold.Exec(ctx, `SELECT 1 FROM household_calendars WHERE id = $1 FOR UPDATE`, sel); err != nil {
+				t.Fatal(err)
+			}
+			rec := make(chan error, 1)
+			go func() {
+				rec <- fx.gc.RecordSelectionRefusal(ctx, sel, fx.user.ID, old, "family_calendar", 404)
+			}()
+			waitBlocked(t, fx.pool, 1)
+			wait := tc.during(t, fx)
+			if tc.blocked > 1 {
+				waitBlocked(t, fx.pool, tc.blocked)
+			}
+			if err := hold.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-rec:
+				if err != nil {
+					t.Errorf("recorder: %v", err)
+				}
+			case <-ctx.Done():
+				t.Fatal("recorder did not return within its deadline")
+			}
+			wait()
+			fx.requireSelection("a refusal recorded under the old credential after "+tc.name, h, "")
 		})
 	}
 }
