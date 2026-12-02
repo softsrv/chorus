@@ -111,7 +111,13 @@ func (s *FamilyCalendar) ListMyCalendars(ctx context.Context, userID uuid.UUID) 
 	if s.gc == nil {
 		return MyCalendars{Status: FamilyCalendarUnavailable, Calendars: []GoogleCalendarInfo{}}, nil
 	}
-	cals, err := s.myCalendars(ctx, userID)
+	cals, oc, err := s.myCalendars(ctx, userID)
+	if rerr := s.gc.recordRefusal(ctx, userID, oc.cred, scopeCalendarList, selectionRef{}, err); rerr != nil {
+		return MyCalendars{}, rerr
+	}
+	if serr := s.gc.settle(ctx, oc); serr != nil {
+		return MyCalendars{}, serr
+	}
 	switch {
 	case errors.Is(err, errCalendarNotConnected):
 		return MyCalendars{Status: CalendarNotConnected, Calendars: []GoogleCalendarInfo{}}, nil
@@ -125,12 +131,20 @@ func (s *FamilyCalendar) ListMyCalendars(ctx context.Context, userID uuid.UUID) 
 	return MyCalendars{Status: CalendarConnected, Calendars: cals}, nil
 }
 
-func (s *FamilyCalendar) myCalendars(ctx context.Context, userID uuid.UUID) ([]GoogleCalendarInfo, error) {
-	token, err := s.gc.validAccessToken(ctx, userID)
+// myCalendars lists the caller's calendars. The outcome carries the
+// credential the call's token came from and any token it freshly refreshed
+// (see withToken), for the write that follows.
+func (s *FamilyCalendar) myCalendars(ctx context.Context, userID uuid.UUID) ([]GoogleCalendarInfo, callOutcome, error) {
+	var cals []GoogleCalendarInfo
+	oc, err := s.gc.withToken(ctx, userID, func(token, _ string) error {
+		var err error
+		cals, err = s.gc.listCalendars(ctx, token)
+		return err
+	})
 	if err != nil {
-		return nil, err
+		return nil, oc, err
 	}
-	return s.gc.listCalendars(ctx, token)
+	return cals, oc, nil
 }
 
 // Set makes calendarID, which must be on the caller's own Google calendar
@@ -155,7 +169,13 @@ func (s *FamilyCalendar) Set(ctx context.Context, userID, householdID uuid.UUID,
 		return HouseholdCalendarStatus{}, fmt.Errorf("get household calendar: %w", err)
 	}
 
-	cals, err := s.myCalendars(ctx, userID)
+	cals, oc, err := s.myCalendars(ctx, userID)
+	if rerr := s.gc.recordRefusal(ctx, userID, oc.cred, scopeCalendarList, selectionRef{}, err); rerr != nil {
+		return HouseholdCalendarStatus{}, rerr
+	}
+	if serr := s.gc.settle(ctx, oc); serr != nil {
+		return HouseholdCalendarStatus{}, serr
+	}
 	switch {
 	case errors.Is(err, errCalendarNotConnected):
 		return HouseholdCalendarStatus{}, &ValidationError{Fields: map[string]string{"calendar_id": "connect Google Calendar on your Account page first"}}
@@ -292,18 +312,26 @@ func (s *FamilyCalendar) ListEntries(ctx context.Context, userID, householdID uu
 		}
 		return HouseholdEntries{}, fmt.Errorf("get household calendar: %w", err)
 	}
-	token, access, err := s.gc.validConnection(ctx, row.SetBy)
+	sel := selectionRef{id: row.ID}
+	var entries []GoogleEntry
+	var access string
+	oc, err := s.gc.withToken(ctx, row.SetBy, func(token, acc string) error {
+		var err error
+		access = acc
+		entries, err = s.gc.listEvents(ctx, token, row.CalendarID, from, to)
+		return err
+	})
 	switch {
 	case errors.Is(err, errCalendarBroken):
 		return none(FamilyCalendarBroken), nil
 	case errors.Is(err, errCalendarNotConnected):
 		return none(FamilyCalendarNotConfigured), nil
-	case err != nil:
-		return HouseholdEntries{}, err
 	}
-	entries, err := s.gc.listEvents(ctx, token, row.CalendarID, from, to)
 	if err != nil {
 		if transientByGoogle(err) {
+			if serr := s.gc.settle(ctx, oc); serr != nil {
+				return HouseholdEntries{}, serr
+			}
 			// Rate limited or a Google outage: the connection is fine, so
 			// report it as temporary (503 + Retry-After), never as broken.
 			slog.LogAttrs(ctx, slog.LevelWarn, "google calendar: listing temporarily refused", slog.Any("error", err))
@@ -311,9 +339,27 @@ func (s *FamilyCalendar) ListEntries(ctx context.Context, userID, householdID uu
 		}
 		if refusedByGoogle(err) {
 			// The token or the calendar no longer works: only the setter
-			// can fix it by reconnecting or choosing again.
+			// can fix it by reconnecting or choosing again. A refused token
+			// is recorded on the connection, a refused calendar on this
+			// household's selection (the setter's, not the caller's).
+			if rerr := s.gc.recordRefusal(ctx, row.SetBy, oc.cred, scopeFamilyCalendar, sel, err); rerr != nil {
+				return HouseholdEntries{}, rerr
+			}
+			if serr := s.gc.settle(ctx, oc); serr != nil {
+				return HouseholdEntries{}, serr
+			}
 			return none(FamilyCalendarBroken), nil
 		}
+		if serr := s.gc.settle(ctx, oc); serr != nil {
+			return HouseholdEntries{}, serr
+		}
+		return HouseholdEntries{}, err
+	}
+	// A good call on the setter's current credential ends a stale refusal.
+	if err := s.gc.clearRefusal(ctx, oc.cred, sel); err != nil {
+		return HouseholdEntries{}, err
+	}
+	if err := s.gc.settle(ctx, oc); err != nil {
 		return HouseholdEntries{}, err
 	}
 	out := make([]FamilyEntry, 0, len(entries))
@@ -373,29 +419,60 @@ func (s *FamilyCalendar) SetEntryTags(ctx context.Context, userID, householdID u
 		}
 		return TaggedEntry{}, fmt.Errorf("get household calendar: %w", err)
 	}
-	token, access, err := s.gc.validConnection(ctx, row.SetBy)
+	var current GoogleEntry
+	var stored string
+	patching := false
+	// One closure, so a retry after a stale-token 401 reruns the whole
+	// read-then-patch. It returns Google's raw error: the mapping below must
+	// run after withToken, or the 401 would never reach the retry.
+	oc, err := s.gc.withToken(ctx, row.SetBy, func(token, access string) error {
+		patching = false
+		if access != CalendarReadWrite {
+			return ErrForbidden
+		}
+		var err error
+		current, err = s.gc.getEvent(ctx, token, row.CalendarID, eventID)
+		if err != nil {
+			return err
+		}
+		if !current.Editable {
+			return ErrForbidden
+		}
+		base, _, kept := parseTagTitle(current.Title, members)
+		patching = true
+		stored, err = s.gc.patchEventSummary(ctx, token, row.CalendarID, eventID, composeTagTitle(base, names, kept))
+		return err
+	})
+	// The access-role lookup is about the family calendar itself; an event
+	// GET or PATCH is about one entry. The mapping below stays as it is.
+	scope := scopeFamilyEntry
+	var lookup *calendarLookupError
+	if errors.As(err, &lookup) {
+		scope = scopeFamilyCalendar
+	}
+	sel := selectionRef{id: row.ID}
+	if rerr := s.gc.recordRefusal(ctx, row.SetBy, oc.cred, scope, sel, err); rerr != nil {
+		return TaggedEntry{}, rerr
+	}
+	if serr := s.gc.settle(ctx, oc); serr != nil {
+		// The PATCH may already have changed the entry at Google, so the
+		// access-token cache write failing must not turn the call's outcome
+		// into a failure. It is logged, never dropped; the next call
+		// refreshes again, so the fault costs one refresh. (Storing the
+		// token before the call instead would change the stored row even
+		// when the refusal record then fails.)
+		slog.LogAttrs(ctx, slog.LevelError, "google calendar: tag change made but the refreshed access token was not stored", slog.Any("error", serr))
+	}
 	switch {
+	case err == nil:
 	case errors.Is(err, errCalendarNotConnected):
 		return TaggedEntry{}, ErrNotFound
 	case errors.Is(err, errCalendarBroken):
 		return TaggedEntry{}, ErrForbidden
-	case err != nil:
-		return TaggedEntry{}, err
-	}
-	if access != CalendarReadWrite {
-		return TaggedEntry{}, ErrForbidden
-	}
-	current, err := s.gc.getEvent(ctx, token, row.CalendarID, eventID)
-	if err != nil {
-		return TaggedEntry{}, tagGoogleError(ctx, err, ErrForbidden)
-	}
-	if !current.Editable {
-		return TaggedEntry{}, ErrForbidden
-	}
-	base, _, kept := parseTagTitle(current.Title, members)
-	stored, err := s.gc.patchEventSummary(ctx, token, row.CalendarID, eventID, composeTagTitle(base, names, kept))
-	if err != nil {
+	case patching:
 		return TaggedEntry{}, tagGoogleError(ctx, err, ErrEntryNotEditable)
+	default:
+		return TaggedEntry{}, tagGoogleError(ctx, err, ErrForbidden)
 	}
 	_, storedTags, _ := parseTagTitle(stored, members)
 	return TaggedEntry{ID: eventID, Title: stored, Tags: storedTags, CanTag: true}, nil

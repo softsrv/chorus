@@ -95,6 +95,13 @@ type Querier interface {
 	// today (quest_claim_expires_at), after which the expiry sweep returns the
 	// quest to the pool.
 	ClaimQuest(ctx context.Context, arg ClaimQuestParams) (HouseholdQuest, error)
+	// Clears the selection's refusal after a good call on its calendar, when that
+	// call used the setter's current credential. Only that selection: another
+	// household's is untouched.
+	ClearHouseholdCalendarRefusal(ctx context.Context, arg ClearHouseholdCalendarRefusalParams) (int64, error)
+	// A reconnect leaves no refusal on any of the member's selections: one
+	// statement, so all are cleared or none.
+	ClearHouseholdCalendarRefusalsBySetter(ctx context.Context, setBy uuid.UUID) (int64, error)
 	CountHouseholdQuestsByIDs(ctx context.Context, arg CountHouseholdQuestsByIDsParams) (int64, error)
 	CountRecentPasswordResetsByEmail(ctx context.Context, email string) (int64, error)
 	CountRecentVerificationCodesByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
@@ -398,7 +405,12 @@ type Querier interface {
 	// row. A request decided or cancelled meanwhile returns no row.
 	LockPendingRedemption(ctx context.Context, arg LockPendingRedemptionParams) (RewardRedemption, error)
 	LockUserProvisioning(ctx context.Context, id uuid.UUID) (pgtype.Timestamptz, error)
-	// A reconnect can retain the row ID while replacing its credentials.
+	// Stores broken with why (broken_cause) and who has to act (always the
+	// connection owner). Guarded on broken = false so the first recorded cause
+	// stays until a reconnect, and on refresh_token_enc, the credential the
+	// failure was seen on, so a reconnect that replaced it while the failing
+	// call was in flight is never marked. Zero rows means it was already broken,
+	// replaced or deleted.
 	MarkGoogleCalendarConnectionBroken(ctx context.Context, arg MarkGoogleCalendarConnectionBrokenParams) (int64, error)
 	// Records that the household's schedules up to rollover_date are done. It
 	// never moves the date back.
@@ -506,6 +518,19 @@ type Querier interface {
 	// quest_completions: never the quest or its cooldown. The caller holds the
 	// member row's lock.
 	RecomputeMemberQuestStreak(ctx context.Context, arg RecomputeMemberQuestStreakParams) error
+	// Stores on the household's selection why Google refused its calendar and who
+	// has to act (the family-calendar setter). selection_id is the selection's
+	// identity (household_calendars.id, which changes when the selection is
+	// re-created or its calendar replaced), so a refusal about a selection that
+	// no longer exists is never written. One guarded UPDATE, no explicit lock:
+	// the write needs the setter's connection healthy and still on the credential
+	// the call was made with (sha256 of refresh_token_enc), a broken connection
+	// keeps its own cause, a replaced credential's late answer is dropped, and a
+	// refusal already held under the credential stays (the first cause wins).
+	// Zero rows is not an error. Known limit: a connection that breaks or is
+	// reconnected while this statement runs can still get the refusal; a
+	// reconnect clears it again.
+	RecordHouseholdCalendarRefusal(ctx context.Context, arg RecordHouseholdCalendarRefusalParams) (int64, error)
 	// Rejects one pending completion: no points. If it started the quest's
 	// running cooldown (the quest's completed_at is its done_at) and that
 	// cooldown has not ended, the cooldown is cancelled so the chore is available
@@ -560,6 +585,11 @@ type Querier interface {
 	ShareQuest(ctx context.Context, arg ShareQuestParams) ([]uuid.UUID, error)
 	UpdateDisplayName(ctx context.Context, arg UpdateDisplayNameParams) (User, error)
 	UpdateEvent(ctx context.Context, arg UpdateEventParams) (Event, error)
+	// Only on the credential the token was minted from (refresh_token_enc, the
+	// credential's identity: a reconnect that sends no refresh token keeps the
+	// refresh token but Connect stores it under a new ciphertext, so every
+	// reconnect changes it): zero rows means the connection was replaced or
+	// deleted, and the minted token is dropped.
 	UpdateGoogleCalendarAccessToken(ctx context.Context, arg UpdateGoogleCalendarAccessTokenParams) (int64, error)
 	UpdateHousehold(ctx context.Context, arg UpdateHouseholdParams) (Household, error)
 	UpdateHouseholdCombo(ctx context.Context, arg UpdateHouseholdComboParams) (Combo, error)
@@ -578,7 +608,11 @@ type Querier interface {
 	UpsertGoogleCalendarConnection(ctx context.Context, arg UpsertGoogleCalendarConnectionParams) (GoogleCalendarConnection, error)
 	// Sets the household's family calendar. An existing one is only replaced when
 	// it was set by the same member: for anyone else the guarded DO UPDATE
-	// matches nothing and no row is returned.
+	// matches nothing and no row is returned. The refusal columns are cleared: a
+	// new selection (even the same calendar again) starts with none. The row id is
+	// the selection's identity: it changes when the calendar changes (so A -> B ->
+	// A is a new selection to a call about the first A) and stays when the same
+	// calendar is picked again.
 	UpsertHouseholdCalendar(ctx context.Context, arg UpsertHouseholdCalendarParams) (HouseholdCalendar, error)
 }
 

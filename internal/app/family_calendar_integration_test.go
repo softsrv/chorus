@@ -174,7 +174,13 @@ func TestIntegration_FamilyCalendarKeepsEvents(t *testing.T) {
 	}
 
 	// Re-apply this change's migration over the existing rows: down, then up.
-	for _, file := range []string{"000007_family_calendar.down.sql", "000007_family_calendar.up.sql"} {
+	// Migration 000030 alters household_calendars, so it is taken down first
+	// and brought back last, or the shared schema would lose its columns.
+	for _, file := range []string{
+		"000030_household_calendar_refusals.down.sql",
+		"000007_family_calendar.down.sql", "000007_family_calendar.up.sql",
+		"000030_household_calendar_refusals.up.sql",
+	} {
 		sql, err := os.ReadFile(filepath.Join("..", "..", "db", "migrations", file))
 		if err != nil {
 			t.Fatalf("read %s: %v", file, err)

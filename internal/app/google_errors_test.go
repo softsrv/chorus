@@ -108,3 +108,51 @@ func TestAPIDoRateLimitReason(t *testing.T) {
 		})
 	}
 }
+
+// refusalFor maps where a call was aimed and the answer's status to the fixed
+// cause to store and who has to act, never Google's text: a 401 anywhere and a
+// 403 or 404 on the member's own calendar list are a refusal of the token
+// (connection owner); a 403 or 404 on the family calendar itself is a refusal
+// of that calendar (family-calendar setter); on one entry only a 401 records;
+// a rate limit, 429, 5xx or a network error records nothing.
+func TestRefusalFor(t *testing.T) {
+	rate403 := &googleAPIError{status: 403, rateLimited: true}
+	for _, tc := range []struct {
+		name      string
+		scope     refusalScope
+		err       error
+		wantOK    bool
+		wantCause string
+		wantOwner string
+	}{
+		{"list 401", scopeCalendarList, &googleAPIError{status: 401}, true, CauseTokenUnauthorized, OwnerConnectionOwner},
+		{"list 403", scopeCalendarList, &googleAPIError{status: 403}, true, CauseCalendarListRefused, OwnerConnectionOwner},
+		{"list 404", scopeCalendarList, &googleAPIError{status: 404}, true, CauseCalendarListRefused, OwnerConnectionOwner},
+		{"family 401", scopeFamilyCalendar, &googleAPIError{status: 401}, true, CauseTokenUnauthorized, OwnerConnectionOwner},
+		{"family 403", scopeFamilyCalendar, &googleAPIError{status: 403}, true, CauseCalendarForbidden, OwnerFamilyCalendarSetter},
+		{"family 404", scopeFamilyCalendar, &googleAPIError{status: 404}, true, CauseCalendarNotFound, OwnerFamilyCalendarSetter},
+		{"family 410", scopeFamilyCalendar, &googleAPIError{status: 410}, false, "", ""},
+		{"entry 401", scopeFamilyEntry, &googleAPIError{status: 401}, true, CauseTokenUnauthorized, OwnerConnectionOwner},
+		{"entry 403", scopeFamilyEntry, &googleAPIError{status: 403}, false, "", ""},
+		{"entry 404", scopeFamilyEntry, &googleAPIError{status: 404}, false, "", ""},
+		{"entry 410", scopeFamilyEntry, &googleAPIError{status: 410}, false, "", ""},
+		{"list rate-limit 403", scopeCalendarList, rate403, false, "", ""},
+		{"family rate-limit 403", scopeFamilyCalendar, rate403, false, "", ""},
+		{"429", scopeFamilyCalendar, &googleAPIError{status: 429}, false, "", ""},
+		{"500", scopeCalendarList, &googleAPIError{status: 500}, false, "", ""},
+		{"503", scopeFamilyCalendar, &googleAPIError{status: 503}, false, "", ""},
+		{"400", scopeFamilyCalendar, &googleAPIError{status: 400}, false, "", ""},
+		{"409", scopeCalendarList, &googleAPIError{status: 409}, false, "", ""},
+		{"network error", scopeFamilyCalendar, errGoogleUnavailable, false, "", ""},
+		{"other error", scopeCalendarList, errors.New("x"), false, "", ""},
+		{"nil", scopeFamilyCalendar, nil, false, "", ""},
+		{"lookup 404 keeps the status", scopeFamilyCalendar, &calendarLookupError{err: &googleAPIError{status: 404}}, true, CauseCalendarNotFound, OwnerFamilyCalendarSetter},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cause, owner, ok := refusalFor(tc.scope, tc.err)
+			if ok != tc.wantOK || cause != tc.wantCause || owner != tc.wantOwner {
+				t.Errorf("refusalFor = %q, %q, %v; want %q, %q, %v", cause, owner, ok, tc.wantCause, tc.wantOwner, tc.wantOK)
+			}
+		})
+	}
+}

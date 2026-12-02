@@ -424,7 +424,7 @@ func (s *calendarServer) seedConnection(userID uuid.UUID, access, refresh, level
 	}
 	if broken {
 		n, err := q.MarkGoogleCalendarConnectionBroken(ctx, db.MarkGoogleCalendarConnectionBrokenParams{
-			UserID: userID, ID: conn.ID, AccessTokenEnc: conn.AccessTokenEnc, RefreshTokenEnc: conn.RefreshTokenEnc,
+			UserID: userID, RefreshTokenEnc: conn.RefreshTokenEnc,
 			BrokenCause: pgtype.Text{String: "refresh_grant_rejected", Valid: true},
 		})
 		if err != nil || n != 1 {

@@ -20,16 +20,25 @@ RETURNING *;
 SELECT * FROM google_calendar_connections WHERE user_id = $1;
 
 -- name: UpdateGoogleCalendarAccessToken :execrows
+-- Only on the credential the token was minted from (refresh_token_enc, the
+-- credential's identity: a reconnect that sends no refresh token keeps the
+-- refresh token but Connect stores it under a new ciphertext, so every
+-- reconnect changes it): zero rows means the connection was replaced or
+-- deleted, and the minted token is dropped.
 UPDATE google_calendar_connections
-SET access_token_enc = $2, token_expiry = $3, updated_at = NOW()
-WHERE user_id = $1;
+SET access_token_enc = sqlc.arg(access_token_enc), token_expiry = sqlc.arg(token_expiry), updated_at = NOW()
+WHERE user_id = sqlc.arg(user_id) AND refresh_token_enc = sqlc.arg(refresh_token_enc);
 
 -- name: MarkGoogleCalendarConnectionBroken :execrows
--- A reconnect can retain the row ID while replacing its credentials.
+-- Stores broken with why (broken_cause) and who has to act (always the
+-- connection owner). Guarded on broken = false so the first recorded cause
+-- stays until a reconnect, and on refresh_token_enc, the credential the
+-- failure was seen on, so a reconnect that replaced it while the failing
+-- call was in flight is never marked. Zero rows means it was already broken,
+-- replaced or deleted.
 UPDATE google_calendar_connections
 SET broken = true, broken_cause = sqlc.arg(broken_cause), broken_owner = 'connection_owner', updated_at = NOW()
-WHERE user_id = sqlc.arg(user_id) AND id = sqlc.arg(id)
-    AND access_token_enc = sqlc.arg(access_token_enc) AND refresh_token_enc = sqlc.arg(refresh_token_enc);
+WHERE user_id = sqlc.arg(user_id) AND broken = false AND refresh_token_enc = sqlc.arg(refresh_token_enc);
 
 -- name: DeleteGoogleCalendarConnectionByUser :one
 -- Returns the deleted row so its token can be revoked at Google afterwards.

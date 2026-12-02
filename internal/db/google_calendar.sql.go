@@ -63,27 +63,23 @@ func (q *Queries) GetGoogleCalendarConnectionByUser(ctx context.Context, userID 
 const markGoogleCalendarConnectionBroken = `-- name: MarkGoogleCalendarConnectionBroken :execrows
 UPDATE google_calendar_connections
 SET broken = true, broken_cause = $1, broken_owner = 'connection_owner', updated_at = NOW()
-WHERE user_id = $2 AND id = $3
-    AND access_token_enc = $4 AND refresh_token_enc = $5
+WHERE user_id = $2 AND broken = false AND refresh_token_enc = $3
 `
 
 type MarkGoogleCalendarConnectionBrokenParams struct {
 	BrokenCause     pgtype.Text `json:"broken_cause"`
 	UserID          uuid.UUID   `json:"user_id"`
-	ID              uuid.UUID   `json:"id"`
-	AccessTokenEnc  []byte      `json:"access_token_enc"`
 	RefreshTokenEnc []byte      `json:"refresh_token_enc"`
 }
 
-// A reconnect can retain the row ID while replacing its credentials.
+// Stores broken with why (broken_cause) and who has to act (always the
+// connection owner). Guarded on broken = false so the first recorded cause
+// stays until a reconnect, and on refresh_token_enc, the credential the
+// failure was seen on, so a reconnect that replaced it while the failing
+// call was in flight is never marked. Zero rows means it was already broken,
+// replaced or deleted.
 func (q *Queries) MarkGoogleCalendarConnectionBroken(ctx context.Context, arg MarkGoogleCalendarConnectionBrokenParams) (int64, error) {
-	result, err := q.db.Exec(ctx, markGoogleCalendarConnectionBroken,
-		arg.BrokenCause,
-		arg.UserID,
-		arg.ID,
-		arg.AccessTokenEnc,
-		arg.RefreshTokenEnc,
-	)
+	result, err := q.db.Exec(ctx, markGoogleCalendarConnectionBroken, arg.BrokenCause, arg.UserID, arg.RefreshTokenEnc)
 	if err != nil {
 		return 0, err
 	}
@@ -92,18 +88,29 @@ func (q *Queries) MarkGoogleCalendarConnectionBroken(ctx context.Context, arg Ma
 
 const updateGoogleCalendarAccessToken = `-- name: UpdateGoogleCalendarAccessToken :execrows
 UPDATE google_calendar_connections
-SET access_token_enc = $2, token_expiry = $3, updated_at = NOW()
-WHERE user_id = $1
+SET access_token_enc = $1, token_expiry = $2, updated_at = NOW()
+WHERE user_id = $3 AND refresh_token_enc = $4
 `
 
 type UpdateGoogleCalendarAccessTokenParams struct {
-	UserID         uuid.UUID          `json:"user_id"`
-	AccessTokenEnc []byte             `json:"access_token_enc"`
-	TokenExpiry    pgtype.Timestamptz `json:"token_expiry"`
+	AccessTokenEnc  []byte             `json:"access_token_enc"`
+	TokenExpiry     pgtype.Timestamptz `json:"token_expiry"`
+	UserID          uuid.UUID          `json:"user_id"`
+	RefreshTokenEnc []byte             `json:"refresh_token_enc"`
 }
 
+// Only on the credential the token was minted from (refresh_token_enc, the
+// credential's identity: a reconnect that sends no refresh token keeps the
+// refresh token but Connect stores it under a new ciphertext, so every
+// reconnect changes it): zero rows means the connection was replaced or
+// deleted, and the minted token is dropped.
 func (q *Queries) UpdateGoogleCalendarAccessToken(ctx context.Context, arg UpdateGoogleCalendarAccessTokenParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateGoogleCalendarAccessToken, arg.UserID, arg.AccessTokenEnc, arg.TokenExpiry)
+	result, err := q.db.Exec(ctx, updateGoogleCalendarAccessToken,
+		arg.AccessTokenEnc,
+		arg.TokenExpiry,
+		arg.UserID,
+		arg.RefreshTokenEnc,
+	)
 	if err != nil {
 		return 0, err
 	}

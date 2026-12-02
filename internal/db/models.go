@@ -108,13 +108,16 @@ type HouseholdAdminPin struct {
 }
 
 type HouseholdCalendar struct {
-	ID           uuid.UUID          `json:"id"`
-	HouseholdID  uuid.UUID          `json:"household_id"`
-	SetBy        uuid.UUID          `json:"set_by"`
-	CalendarID   string             `json:"calendar_id"`
-	CalendarName string             `json:"calendar_name"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	ID                uuid.UUID          `json:"id"`
+	HouseholdID       uuid.UUID          `json:"household_id"`
+	SetBy             uuid.UUID          `json:"set_by"`
+	CalendarID        string             `json:"calendar_id"`
+	CalendarName      string             `json:"calendar_name"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	RefusalCause      pgtype.Text        `json:"refusal_cause"`
+	RefusalOwner      pgtype.Text        `json:"refusal_owner"`
+	RefusalCredential []byte             `json:"refusal_credential"`
 }
 
 type HouseholdMember struct {

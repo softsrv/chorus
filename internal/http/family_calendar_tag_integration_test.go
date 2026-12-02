@@ -298,63 +298,219 @@ func TestFamilyCalendar_TagCheckCatchesFullUpdate(t *testing.T) {
 	}
 }
 
-// CLM-5: Google refusing the PATCH maps to 404 / 403 / 502 with a fixed body
-// and none of Google's text; a rate limit or a Google outage is a temporary
-// 503 with Retry-After, and a 401 is a 403 like the listing's broken. The
-// title at Google and in the listing stays.
+// CLM-5: Google refusing a tag change maps to 404 / 403 / 502 with a fixed
+// body and none of Google's text; a rate limit or a Google outage is a
+// temporary 503 with Retry-After, and a 401 is a 403 like the listing's
+// broken. The title at Google and in the listing stays. Each case has its
+// own server, setter and connection, and also asserts what the connection
+// stores: a 401 (the retry's token, or a fresh one) breaks it with
+// token_unauthorized; nothing else is recorded, not a rate limit, a 5xx, a
+// network error, nor a 403, 404 or 410 on the one entry (its GET or its
+// PATCH). A 403 or 404 on the family calendar's access-role lookup is about
+// the calendar: it is stored on the household's selection for the setter
+// (calendar_forbidden, calendar_not_found) and the connection stays unmarked.
 func TestFamilyCalendar_TagGoogleRefusal(t *testing.T) {
-	s, fake, mom, _, hp, momID, _ := tagFixture(t)
-	const rateLimit403 = `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"usageLimits","reason":"rateLimitExceeded"}]}}`
-	const dailyLimit403 = `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"usageLimits","reason":"dailyLimitExceeded"}]}}`
-	const forbidden403 = `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"global","reason":"insufficientPermissions"}]}}`
+	const (
+		onPatch  = "PATCH"
+		onGet    = "event GET"
+		onLookup = "access-role lookup"
+		network  = "network"
+	)
 	for _, tc := range []struct {
-		googleStatus, want int
-		code               string
-		body               string
+		name         string
+		on           string
+		googleStatus int
+		body         string
+		fresh        bool // the setter's token is expired, so the call refreshes first
+		want         int
+		code         string
+		broken       bool
+		cause        string
+		selection    string // the refusal stored on the household's selection
+		patches      int    // PATCH requests expected (a fresh token is refused before any)
 	}{
-		{http.StatusNotFound, http.StatusNotFound, "entry_gone", ""},
-		{http.StatusGone, http.StatusNotFound, "entry_gone", ""},
-		{http.StatusForbidden, http.StatusForbidden, "not_editable", ""},
-		{http.StatusForbidden, http.StatusServiceUnavailable, "google_unavailable", rateLimit403},
-		{http.StatusForbidden, http.StatusServiceUnavailable, "google_unavailable", dailyLimit403},
-		{http.StatusForbidden, http.StatusForbidden, "not_editable", forbidden403},
-		{http.StatusUnauthorized, http.StatusForbidden, "forbidden", ""},
-		{http.StatusTooManyRequests, http.StatusServiceUnavailable, "google_unavailable", ""},
-		{http.StatusInternalServerError, http.StatusServiceUnavailable, "google_unavailable", ""},
-		{http.StatusServiceUnavailable, http.StatusServiceUnavailable, "google_unavailable", ""},
-		{http.StatusBadRequest, http.StatusBadGateway, "google_rejected", ""},
+		{name: "PATCH 404", on: onPatch, googleStatus: 404, want: 404, code: "entry_gone", patches: 1},
+		{name: "PATCH 410", on: onPatch, googleStatus: 410, want: 404, code: "entry_gone", patches: 1},
+		{name: "PATCH 403", on: onPatch, googleStatus: 403, want: 403, code: "not_editable", patches: 1},
+		{name: "PATCH 403 rateLimitExceeded", on: onPatch, googleStatus: 403, body: rateLimit403, want: 503, code: "google_unavailable", patches: 1},
+		{name: "PATCH 403 dailyLimitExceeded", on: onPatch, googleStatus: 403, body: dailyLimit403, want: 503, code: "google_unavailable", patches: 1},
+		{name: "PATCH 403 insufficientPermissions", on: onPatch, googleStatus: 403, body: insufficient403, want: 403, code: "not_editable", patches: 1},
+		{name: "PATCH 429", on: onPatch, googleStatus: 429, want: 503, code: "google_unavailable", patches: 1},
+		{name: "PATCH 500", on: onPatch, googleStatus: 500, want: 503, code: "google_unavailable", patches: 1},
+		{name: "PATCH 503", on: onPatch, googleStatus: 503, want: 503, code: "google_unavailable", patches: 1},
+		{name: "PATCH 400", on: onPatch, googleStatus: 400, want: 502, code: "google_rejected", patches: 1},
+		{name: "PATCH 401 on the retry's token", on: onPatch, googleStatus: 401, want: 403, code: "forbidden", broken: true, cause: "token_unauthorized", patches: 2},
+		{name: "401 on a fresh token", on: onPatch, googleStatus: 401, fresh: true, want: 403, code: "forbidden", broken: true, cause: "token_unauthorized"},
+		{name: "event GET 403", on: onGet, googleStatus: 403, body: forbiddenReason, want: 403, code: "forbidden"},
+		{name: "event GET 404", on: onGet, googleStatus: 404, want: 404, code: "entry_gone"},
+		{name: "event GET 410", on: onGet, googleStatus: 410, want: 404, code: "entry_gone"},
+		{name: "event GET 429", on: onGet, googleStatus: 429, want: 503, code: "google_unavailable"},
+		{name: "event GET 503", on: onGet, googleStatus: 503, want: 503, code: "google_unavailable"},
+		{name: "event GET 401", on: onGet, googleStatus: 401, want: 403, code: "forbidden", broken: true, cause: "token_unauthorized"},
+		{name: "lookup 404", on: onLookup, googleStatus: 404, want: 404, code: "entry_gone", selection: "calendar_not_found"},
+		{name: "lookup 403 forbidden", on: onLookup, googleStatus: 403, body: forbiddenReason, want: 403, code: "forbidden", selection: "calendar_forbidden"},
+		{name: "lookup 403 insufficientPermissions", on: onLookup, googleStatus: 403, body: insufficient403, want: 403, code: "forbidden", selection: "calendar_forbidden"},
+		{name: "lookup 403 rateLimitExceeded", on: onLookup, googleStatus: 403, body: rateLimit403, want: 503, code: "google_unavailable"},
+		{name: "lookup 429", on: onLookup, googleStatus: 429, want: 503, code: "google_unavailable"},
+		{name: "lookup 503", on: onLookup, googleStatus: 503, want: 503, code: "google_unavailable"},
+		{name: "lookup 401 on the retry's token", on: onLookup, googleStatus: 401, want: 403, code: "forbidden", broken: true, cause: "token_unauthorized"},
+		{name: "network error", on: network, want: 503, code: "google_unavailable"},
 	} {
-		body := tc.body
-		if body == "" {
-			body = "INTERNAL-SENTINEL"
-		}
-		fake.set(func(f *fakeFamilyGoogle) { f.patchStatus, f.patchBody = tc.googleStatus, body })
-		n := len(fake.recorded())
-		resp := s.tagResp(hp, mom.AccessToken, "E", momID)
-		status, raw := resp.status, resp.body
-		var e apiError
-		_ = json.Unmarshal([]byte(raw), &e)
-		if status != tc.want || e.Error.Code != tc.code {
-			t.Errorf("Google %d: %d %s, want %d %s", tc.googleStatus, status, raw, tc.want, tc.code)
-		}
-		if (tc.want == http.StatusServiceUnavailable) != (resp.retryAfter != "") {
-			t.Errorf("Google %d: Retry-After %q on %d", tc.googleStatus, resp.retryAfter, status)
-		}
-		for _, leak := range []string{"INTERNAL-SENTINEL", "google calendar api", "status " + strconv.Itoa(tc.googleStatus), "Dentist [Mom]"} {
-			if strings.Contains(raw, leak) {
-				t.Errorf("Google %d: response %s leaks %q", tc.googleStatus, raw, leak)
+		t.Run(tc.name, func(t *testing.T) {
+			s, fake, mom, _, hp, momID, _ := tagFixture(t)
+			body := tc.body
+			if body == "" {
+				body = "INTERNAL-SENTINEL"
 			}
-		}
-		if len(mutating(fake.since(n))) != 1 {
-			t.Errorf("Google %d: want the one refused PATCH", tc.googleStatus)
-		}
-		if got := fake.entry(calY.ID, "E")["summary"]; got != "Dentist" {
-			t.Errorf("Google %d: summary at Google = %v, want Dentist", tc.googleStatus, got)
-		}
-		fake.set(func(f *fakeFamilyGoogle) { f.patchStatus = 0 })
-		if e := s.taggedEntries(hp, mom.AccessToken).find("E"); e.Title != "Dentist" || len(e.Tags) != 0 {
-			t.Errorf("Google %d: listed E = %+v, want Google's unchanged 'Dentist'", tc.googleStatus, e)
-		}
+			if tc.fresh {
+				s.expireToken(mom.User.ID)
+				fake.set(func(f *fakeFamilyGoogle) { f.staleRefreshed = true })
+			}
+			fake.set(func(f *fakeFamilyGoogle) {
+				switch tc.on {
+				case onPatch:
+					f.patchStatus, f.patchBody = tc.googleStatus, body
+				case onGet:
+					f.eventGetStatus, f.eventGetBody = tc.googleStatus, body
+				case onLookup:
+					f.calGetStatus, f.calGetBody = tc.googleStatus, body
+				}
+			})
+			if tc.on == network {
+				fake.srv.Close()
+			}
+			n := len(fake.recorded())
+			connBefore, selBefore := s.rowsJSON(mom.User.ID, hp)
+			resp := s.tagResp(hp, mom.AccessToken, "E", momID)
+			var e apiError
+			_ = json.Unmarshal([]byte(resp.body), &e)
+			if resp.status != tc.want || e.Error.Code != tc.code {
+				t.Errorf("Google %d on %s: %d %s, want %d %s", tc.googleStatus, tc.on, resp.status, resp.body, tc.want, tc.code)
+			}
+			if (tc.want == http.StatusServiceUnavailable) != (resp.retryAfter != "") {
+				t.Errorf("Google %d on %s: Retry-After %q on %d", tc.googleStatus, tc.on, resp.retryAfter, resp.status)
+			}
+			requireNoCodeLeak(t, "tag", resp.body)
+			for _, leak := range []string{"status " + strconv.Itoa(tc.googleStatus), "Dentist [Mom]"} {
+				if strings.Contains(resp.body, leak) {
+					t.Errorf("Google %d on %s: response %s leaks %q", tc.googleStatus, tc.on, resp.body, leak)
+				}
+			}
+			requireFailure(t, s, mom.User.ID, tc.broken, tc.cause)
+			requireSelection(t, s, hp, mom.User.ID, tc.selection)
+			if !tc.broken && tc.selection == "" {
+				// Nothing is recorded: the whole connection and selection rows
+				// are exactly what they were, not only their cause columns.
+				s.requireRowsUnchanged(tc.name, mom.User.ID, hp, connBefore, selBefore)
+			}
+			if tc.on == network {
+				return
+			}
+			// A 401 on the PATCH of a stored token meets the stale-token
+			// retry: refreshed once, the PATCH sent again with the new
+			// token (which the fake refuses just the same).
+			patches := mutating(fake.since(n))
+			if len(patches) != tc.patches {
+				t.Errorf("Google %d on %s: %d PATCHes, want %d", tc.googleStatus, tc.on, len(patches), tc.patches)
+			} else if tc.patches == 2 && !strings.HasPrefix(patches[1].Auth, "refreshed-") {
+				t.Errorf("retried PATCH used %q, want the refreshed token", patches[1].Auth)
+			}
+			// One /token request for a 401: the forced refresh of a stored
+			// token, or the refresh a fresh case starts with. Never two.
+			if tokens := tokenRequests(fake.since(n)); (tc.cause == "token_unauthorized") != (tokens == 1) {
+				t.Errorf("Google %d on %s: %d /token requests", tc.googleStatus, tc.on, tokens)
+			}
+			if got := fake.entry(calY.ID, "E")["summary"]; got != "Dentist" {
+				t.Errorf("Google %d on %s: summary at Google = %v, want Dentist", tc.googleStatus, tc.on, got)
+			}
+			if tc.broken {
+				return
+			}
+			fake.set(func(f *fakeFamilyGoogle) {
+				f.patchStatus, f.calGetStatus, f.eventGetStatus = 0, 0, 0
+				f.listStatus, f.listBody = 0, ""
+			})
+			if e := s.taggedEntries(hp, mom.AccessToken).find("E"); e.Title != "Dentist" || len(e.Tags) != 0 {
+				t.Errorf("Google %d on %s: listed E = %+v, want Google's unchanged 'Dentist'", tc.googleStatus, tc.on, e)
+			}
+		})
+	}
+}
+
+// A 401 on the setter's stored, unexpired token during a tag change is
+// answered by one forced refresh and the whole read-then-patch rerun with the
+// refreshed token: the tag lands, and the connection stays usable with
+// nothing recorded.
+func TestFamilyCalendar_TagStaleTokenRetried(t *testing.T) {
+	s, fake, mom, _, hp, momID, _ := tagFixture(t)
+	fake.set(func(f *fakeFamilyGoogle) { f.staleTokens[mom.googleAccess] = true })
+	n := len(fake.recorded())
+	code, raw := s.tag(hp, mom.AccessToken, "E", momID)
+	if code != http.StatusOK {
+		t.Fatalf("tag: %d %s", code, raw)
+	}
+	reqs := fake.since(n)
+	// The stale attempt dies on its first call (the access-role read); the
+	// retry reruns the read (role, entry) and the PATCH with the new token.
+	cals := calendarRequests(reqs)
+	if tokenRequests(reqs) != 1 || len(cals) != 4 || cals[0].Auth != mom.googleAccess ||
+		cals[3].Method != http.MethodPatch || !strings.HasPrefix(cals[1].Auth, "refreshed-") ||
+		cals[2].Auth != cals[1].Auth || cals[3].Auth != cals[1].Auth {
+		t.Errorf("requests = %+v, want one /token, the stale read, then the whole read and PATCH with the refreshed token", reqs)
+	}
+	if got := fake.entry(calY.ID, "E")["summary"]; got != "Dentist [Mom]" {
+		t.Errorf("summary at Google = %v, want 'Dentist [Mom]'", got)
+	}
+	requireNoFailure(t, s, mom.User.ID)
+}
+
+// The access-token cache write is bookkeeping for the next call: when the
+// stored token is expired, the refresh succeeds and the PATCH succeeds but the
+// UPDATE that caches the refreshed token is rejected, the tag change that
+// Google already stored is still reported as made (200 with Google's title),
+// not as a failure. The fault is logged and the next call refreshes again.
+func TestFamilyCalendar_TagCacheFaultAfterPatchKeepsOutcome(t *testing.T) {
+	s, fake, mom, _, hp, momID, _ := tagFixture(t)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, "UPDATE google_calendar_connections SET token_expiry = $1 WHERE user_id = $2", time.Now().Add(-time.Hour), mom.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	name := "fail_tagcache_" + strings.ReplaceAll(mom.User.ID.String(), "-", "")
+	if _, err := s.pool.Exec(ctx, fmt.Sprintf(`
+CREATE FUNCTION %[1]s() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.user_id = '%[2]s' AND NEW.access_token_enc IS DISTINCT FROM OLD.access_token_enc THEN
+    RAISE EXCEPTION 'injected access token cache failure';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER %[1]s BEFORE UPDATE ON google_calendar_connections
+  FOR EACH ROW EXECUTE FUNCTION %[1]s();`, name, mom.User.ID)); err != nil {
+		t.Fatalf("install failing trigger: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), fmt.Sprintf(`DROP TRIGGER IF EXISTS %[1]s ON google_calendar_connections; DROP FUNCTION IF EXISTS %[1]s();`, name))
+	})
+	before := s.connection(mom.User.ID)
+
+	n := len(fake.recorded())
+	code, raw := s.tag(hp, mom.AccessToken, "E", momID)
+	if code != http.StatusOK {
+		t.Fatalf("tag with a failing token cache write: %d %s, want 200 (Google stored the change)", code, raw)
+	}
+	var res struct {
+		Title string `json:"title"`
+	}
+	_ = json.Unmarshal([]byte(raw), &res)
+	if got := fake.entry(calY.ID, "E")["summary"]; got != "Dentist [Mom]" || res.Title != got {
+		t.Errorf("Google's title = %v and response title %q, want both 'Dentist [Mom]'", got, res.Title)
+	}
+	if reqs := fake.since(n); tokenRequests(reqs) != 1 || len(mutating(reqs)) != 1 {
+		t.Errorf("requests = %+v, want one /token and one PATCH", reqs)
+	}
+	after := s.connection(mom.User.ID)
+	if string(after.AccessTokenEnc) != string(before.AccessTokenEnc) || after.Broken || after.BrokenCause.Valid {
+		t.Errorf("connection after the rejected cache write = %+v, want it unchanged and usable", after)
 	}
 }
 

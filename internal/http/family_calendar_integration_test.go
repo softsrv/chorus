@@ -56,13 +56,80 @@ type fakeFamilyGoogle struct {
 	patchBody    string            // ... with this body
 	listStatus   int               // non-zero: events.list answers this status
 	listBody     string            // ... with this body
+	// Status knobs for the member's calendar list (/users/me/calendarList),
+	// one calendar on it (calendarList/{id}, the access-role lookup) and a
+	// single event's GET. Non-zero: that call answers the status and body.
+	calListStatus, calGetStatus, eventGetStatus int
+	calListBody, calGetBody, eventGetBody       string
+
+	// staleTokens are access tokens every Calendar endpoint answers 401 on.
+	staleTokens map[string]bool
+	// refreshOwner maps a refresh token to the access token of the member it
+	// belongs to: a token issued for it owns that member's calendars.
+	refreshOwner   map[string]string
+	staleRefreshed bool // tokens issued by /token are themselves stale
+	refreshStatus  int  // non-zero: /token answers this status (no error code)
+	// refreshHold, when set, parks every /token call (signalling
+	// refreshEntered first) until it is closed; see parkRefresh.
+	refreshHold    chan struct{}
+	refreshEntered chan struct{}
+	// calListHold, when set, parks every answer of the member's calendar list
+	// (/users/me/calendarList) the same way, signalling calListEntered first.
+	calListHold    chan struct{}
+	calListEntered chan struct{}
+	// holdExpired counts held requests that ended without a release.
+	holdExpired int
+}
+
+// refreshHoldDeadline caps how long the fake parks a held request. It is
+// shorter than the service's 10 s Google HTTP timeout, so the fake gives up
+// before the client does and a held call that was never released is told
+// apart from one the client abandoned: neither is mistaken for the refusal
+// the test configured (see parkRefresh).
+const refreshHoldDeadline = 8 * time.Second
+
+// parkRefresh signals entered (never blocking) and then waits for hold to be
+// closed. The wait is bounded: it also ends when the request is cancelled or
+// after refreshHoldDeadline, so a test that failed before it closed hold
+// never leaves server cleanup waiting forever. It reports false when the
+// wait ended any way but the release: the caller must then answer 504
+// instead of the configured response and count the expiry
+// (fakeFamilyGoogle.holdExpired, failed by requireNoHoldExpired), so a held
+// call that timed out cannot pass for one whose refusal was processed.
+// Callers must not hold a lock the test needs while it waits.
+func parkRefresh(r *http.Request, hold <-chan struct{}, entered chan<- struct{}) bool {
+	select {
+	case entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-hold:
+		return true
+	case <-r.Context().Done():
+	case <-time.After(refreshHoldDeadline):
+	}
+	return false
+}
+
+// requireNoHoldExpired fails the test when a held request ended without the
+// test releasing it.
+func (f *fakeFamilyGoogle) requireNoHoldExpired(t *testing.T) {
+	t.Helper()
+	f.mu.Lock()
+	n := f.holdExpired
+	f.mu.Unlock()
+	if n != 0 {
+		t.Errorf("%d held request(s) expired or were cancelled before the test released them: the held call's outcome proves nothing", n)
+	}
 }
 
 func newFakeFamilyGoogle(t *testing.T) *fakeFamilyGoogle {
 	t.Helper()
-	f := &fakeFamilyGoogle{calendars: map[string][]fakeGoogleCal{}, events: map[string][]map[string]any{}, roles: map[string]string{}}
+	f := &fakeFamilyGoogle{calendars: map[string][]fakeGoogleCal{}, events: map[string][]map[string]any{}, roles: map[string]string{},
+		staleTokens: map[string]bool{}, refreshOwner: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
+	t.Cleanup(func() { f.requireNoHoldExpired(t) })
 	return f
 }
 
@@ -80,9 +147,18 @@ func (f *fakeFamilyGoogle) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	const eventsPrefix = "/calendar/v3/calendars/"
 
+	if strings.HasPrefix(r.URL.Path, "/calendar/v3/") && f.staleTokens[auth] {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
 	switch {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/calendar/v3/users/me/calendarList/"):
 		calID := strings.TrimPrefix(r.URL.Path, "/calendar/v3/users/me/calendarList/")
+		if f.calGetStatus != 0 {
+			w.WriteHeader(f.calGetStatus)
+			_, _ = io.WriteString(w, f.calGetBody)
+			return
+		}
 		if !f.owns(auth, calID) {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -97,6 +173,11 @@ func (f *fakeFamilyGoogle) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		switch r.Method {
 		case http.MethodGet:
+			if f.eventGetStatus != 0 {
+				w.WriteHeader(f.eventGetStatus)
+				_, _ = io.WriteString(w, f.eventGetBody)
+				return
+			}
 		case http.MethodPatch:
 			if f.patchStatus != 0 {
 				w.WriteHeader(f.patchStatus)
@@ -124,16 +205,52 @@ func (f *fakeFamilyGoogle) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.NewEncoder(w).Encode(item)
 	case r.Method == http.MethodPost && r.URL.Path == "/token":
+		if hold, entered := f.refreshHold, f.refreshEntered; hold != nil {
+			f.mu.Unlock()
+			released := parkRefresh(r, hold, entered)
+			f.mu.Lock()
+			if !released {
+				f.holdExpired++
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
+		}
+		if f.refreshStatus != 0 {
+			w.WriteHeader(f.refreshStatus)
+			return
+		}
 		if f.refreshError != "" {
 			w.WriteHeader(http.StatusBadRequest)
 			fmt.Fprintf(w, `{"error":%q}`, f.refreshError)
 			return
 		}
 		access := "refreshed-" + uuid.NewString()
+		// A refreshed token owns what its member's stored token did.
+		if owner, ok := f.refreshOwner[r.PostForm.Get("refresh_token")]; ok {
+			f.calendars[access] = f.calendars[owner]
+		}
+		if f.staleRefreshed {
+			f.staleTokens[access] = true
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": 3600})
 	case r.Method == http.MethodPost && r.URL.Path == "/revoke":
 		w.WriteHeader(http.StatusOK)
 	case r.Method == http.MethodGet && r.URL.Path == "/calendar/v3/users/me/calendarList":
+		if hold, entered := f.calListHold, f.calListEntered; hold != nil {
+			f.mu.Unlock()
+			released := parkRefresh(r, hold, entered)
+			f.mu.Lock()
+			if !released {
+				f.holdExpired++
+				w.WriteHeader(http.StatusGatewayTimeout)
+				return
+			}
+		}
+		if f.calListStatus != 0 {
+			w.WriteHeader(f.calListStatus)
+			_, _ = io.WriteString(w, f.calListBody)
+			return
+		}
 		cals, ok := f.calendars[auth]
 		if !ok {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -301,7 +418,10 @@ func (s *calendarServer) member(fake *fakeFamilyGoogle, name string, cals ...fak
 	if len(cals) > 0 {
 		m.googleAccess = "access-" + name + "-" + uuid.NewString()
 		s.seedConnection(m.User.ID, m.googleAccess, "refresh-"+name, "read_write", time.Now().Add(time.Hour), false)
-		fake.set(func(f *fakeFamilyGoogle) { f.calendars[m.googleAccess] = cals })
+		fake.set(func(f *fakeFamilyGoogle) {
+			f.calendars[m.googleAccess] = cals
+			f.refreshOwner["refresh-"+name] = m.googleAccess
+		})
 	}
 	return m
 }
@@ -803,110 +923,23 @@ func TestFamilyCalendar_ClearedWithSetter(t *testing.T) {
 	}
 }
 
-// A rate-limit 403, a 429 or a 5xx on the events listing is temporary: 503
-// with Retry-After, not broken, and the connection is not marked broken. A
-// plain 403 (Google refused the calendar) still reports broken.
-func TestFamilyCalendar_ListingRateLimitNotBroken(t *testing.T) {
-	fake := newFakeFamilyGoogle(t)
-	s := newFamilyTestServer(t, fake)
-	a := s.member(fake, "famratea", calY)
-	hp := s.household(a)
-	if code, _ := s.setFamily(hp, a.AccessToken, calY.ID); code != http.StatusOK {
-		t.Fatalf("set Y: %d", code)
-	}
-	for _, tc := range []struct {
-		name         string
-		status       int
-		body         string
-		want         int
-		code, family string
-	}{
-		{"403 rateLimitExceeded", http.StatusForbidden, `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"usageLimits","reason":"rateLimitExceeded"}]}}`, http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"403 userRateLimitExceeded", http.StatusForbidden, `{"error":{"code":403,"errors":[{"domain":"usageLimits","reason":"userRateLimitExceeded"}]}}`, http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"403 dailyLimitExceeded", http.StatusForbidden, `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"usageLimits","reason":"dailyLimitExceeded"}]}}`, http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"403 quotaExceeded", http.StatusForbidden, `{"error":{"code":403,"errors":[{"domain":"usageLimits","reason":"quotaExceeded"}]}}`, http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"403 insufficientPermissions", http.StatusForbidden, `{"error":{"code":403,"errors":[{"domain":"global","reason":"insufficientPermissions"}]}}`, http.StatusOK, "", "broken"},
-		{"429", http.StatusTooManyRequests, "INTERNAL-SENTINEL", http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"503", http.StatusServiceUnavailable, "INTERNAL-SENTINEL", http.StatusServiceUnavailable, "google_unavailable", ""},
-		{"403 forbidden", http.StatusForbidden, `{"error":{"code":403,"errors":[{"domain":"global","reason":"forbidden"}]}}`, http.StatusOK, "", "broken"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fake.set(func(f *fakeFamilyGoogle) { f.listStatus, f.listBody = tc.status, tc.body })
-			defer fake.set(func(f *fakeFamilyGoogle) { f.listStatus, f.listBody = 0, "" })
-			resp := s.doResp("GET", hp+"/events?"+rangeQuery(novFrom, novTo), a.AccessToken, nil)
-			if resp.status != tc.want {
-				t.Fatalf("events: %d %s, want %d", resp.status, resp.body, tc.want)
-			}
-			if strings.Contains(resp.body, "INTERNAL-SENTINEL") || strings.Contains(resp.body, "usageLimits") {
-				t.Errorf("events response leaks Google's body: %s", resp.body)
-			}
-			if tc.code != "" {
-				var e apiError
-				_ = json.Unmarshal([]byte(resp.body), &e)
-				if e.Error.Code != tc.code || resp.retryAfter == "" {
-					t.Errorf("events: code %q Retry-After %q, want %q with Retry-After", e.Error.Code, resp.retryAfter, tc.code)
-				}
-			} else {
-				var got familyEntries
-				_ = json.Unmarshal([]byte(resp.body), &got)
-				if got.Status != tc.family {
-					t.Errorf("events status %q, want %q", got.Status, tc.family)
-				}
-			}
-			if c := s.connection(a.User.ID); c.Broken {
-				t.Error("connection marked broken")
-			}
-		})
-	}
-}
+// Google error bodies shared by the refusal tables. INTERNAL-SENTINEL is the
+// text that must never reach a client.
+const (
+	rateLimit403    = `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"usageLimits","reason":"rateLimitExceeded"}]}}`
+	userRateLimit   = `{"error":{"code":403,"errors":[{"domain":"usageLimits","reason":"userRateLimitExceeded"}]}}`
+	dailyLimit403   = `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"usageLimits","reason":"dailyLimitExceeded"}]}}`
+	quotaExceeded   = `{"error":{"code":403,"errors":[{"domain":"usageLimits","reason":"quotaExceeded"}]}}`
+	forbiddenReason = `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"global","reason":"forbidden"}]}}`
+	insufficient403 = `{"error":{"code":403,"message":"INTERNAL-SENTINEL","errors":[{"domain":"global","reason":"insufficientPermissions"}]}}`
+)
 
-// CLM-11: with the setter's token expired and the refresh rejected
-// (invalid_grant), status and events report broken, with no /events request
-// and no 5xx.
-func TestFamilyCalendar_BrokenConnection(t *testing.T) {
-	fake := newFakeFamilyGoogle(t)
-	s := newFamilyTestServer(t, fake)
-	a := s.member(fake, "fambrokena", calY)
-	outsider := s.member(fake, "fambrokenb")
-	hp := s.household(a)
-	fake.set(func(f *fakeFamilyGoogle) {
-		f.events[calY.ID] = []map[string]any{{"id": "e1", "summary": "Soccer",
-			"start": map[string]any{"dateTime": "2026-11-05T18:00:00Z"}, "end": map[string]any{"dateTime": "2026-11-05T19:00:00Z"}}}
-	})
-	if code, _ := s.setFamily(hp, a.AccessToken, calY.ID); code != http.StatusOK {
-		t.Fatalf("set Y: %d", code)
-	}
-	if _, err := s.pool.Exec(context.Background(),
-		"UPDATE google_calendar_connections SET token_expiry = $1 WHERE user_id = $2", time.Now().Add(-time.Hour), a.User.ID); err != nil {
-		t.Fatal(err)
-	}
-	fake.set(func(f *fakeFamilyGoogle) { f.refreshError = "invalid_grant" })
-
-	before := len(fake.recorded())
-	status, raw := s.doRaw("GET", hp+"/events?"+rangeQuery(novFrom, novTo), a.AccessToken, nil)
-	var got familyEntries
-	_ = json.Unmarshal([]byte(raw), &got)
-	if status != http.StatusOK || got.Status != "broken" || got.Items == nil || len(got.Items) != 0 {
-		t.Fatalf("entries: %d %s, want 200 broken with []", status, raw)
-	}
-	reqs := fake.since(before)
-	if len(reqs) != 1 || reqs[0].Path != "/token" {
-		t.Errorf("requests = %+v, want only the refused refresh", reqs)
-	}
-	if c := s.connection(a.User.ID); !c.Broken {
-		t.Error("A's connection not marked broken")
-	}
-
-	// Already broken: no refresh, no events, still broken.
-	before = len(fake.recorded())
-	if st := s.familyStatus(hp, a.AccessToken); st.Status != "broken" || st.CalendarID != calY.ID {
-		t.Errorf("status = %+v, want broken (still Y)", st)
-	}
-	if got := s.entries(hp, a.AccessToken, novFrom, novTo); got.Status != "broken" || len(got.Items) != 0 {
-		t.Errorf("entries again = %+v, want broken []", got)
-	}
-	s.expectOutsider("GET", hp+"/events?"+rangeQuery(novFrom, novTo), outsider.AccessToken, nil)
-	if reqs := fake.since(before); len(reqs) != 0 {
-		t.Errorf("broken connection still contacted Google: %+v", reqs)
-	}
+// failureCodes are every cause and owner code the connection can store. None
+// may appear in a response: they are stored, not shown.
+var failureCodes = []string{
+	"legacy_unknown", "refresh_token_unreadable", "refresh_grant_rejected", "token_unauthorized",
+	"calendar_list_refused", "connection_owner", "broken_cause", "broken_owner",
+	"calendar_forbidden", "calendar_not_found", "family_calendar_setter",
+	"refusal_cause", "refusal_owner", "refusal_credential",
+	"INTERNAL-SENTINEL", "google calendar api",
 }
