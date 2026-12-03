@@ -58,7 +58,8 @@ type QuestSchedule struct {
 // ErrWrongPIN); a non-member gets ErrNotFound. A missing date, one that is
 // not YYYY-MM-DD, or one before today in the household's timezone is a
 // ValidationError on "date". A quest or member not in this household is
-// ErrNotFound and nothing is written.
+// ErrNotFound and nothing is written. A special event quest is a
+// ValidationError on "quest_id": event quests are never scheduled.
 //
 // A schedule for today, made after the household already rolled over today,
 // is assigned at once under the rollover's rules (a held or resting quest
@@ -94,6 +95,18 @@ func (s *QuestScheduleService) Schedule(ctx context.Context, userID, householdID
 		return QuestSchedule{}, err
 	}
 	startDate := pgtype.Date{Time: date, Valid: true}
+	// An event quest is one-time inside its own window and is never
+	// scheduled. The read is household-scoped, so a missing or foreign quest
+	// stays ErrNotFound; CreateQuestSchedule refuses an event quest too, for
+	// an edit that makes it one after this read.
+	quest, err := notFoundIfNoRows(qtx.GetHouseholdQuest(ctx, db.GetHouseholdQuestParams{HouseholdID: householdID, ID: in.QuestID}))
+	if err != nil {
+		return QuestSchedule{}, err
+	}
+	if quest.EventStartDate.Valid {
+		v.fail("quest_id", "is a special event quest and can't be scheduled")
+		return QuestSchedule{}, v.err()
+	}
 	id, err := uuid.NewV7()
 	if err != nil {
 		return QuestSchedule{}, fmt.Errorf("generate quest schedule id: %w", err)
