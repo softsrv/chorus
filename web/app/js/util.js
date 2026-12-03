@@ -296,3 +296,120 @@ export function emailLinkRoute(pathname, search) {
   if (!hash) return null;
   return { hash, token: new URLSearchParams(search).get('token') || '' };
 }
+
+// ── Event rewards in the notes text ───────────────────────────────────────────
+// A special event's rewards live in the quest's notes (description) text:
+//   Description
+//
+//   Rewards:
+//   - reward 1
+//   - reward 2
+// formatQuestNotes writes it, parseQuestNotes splits it back without loss, and
+// questNotesLength is the length the server will count (it stores the text
+// trimmed with Go's strings.TrimSpace, so the text is trimmed the same way here).
+
+// isGoSpace is Go's unicode.IsSpace (the set strings.TrimSpace trims); every
+// member is a single UTF-16 unit. JavaScript's own \s differs (it holds U+FEFF
+// and lacks U+0085), so it is not used.
+const isGoSpace = (c) => c === 0x20 || (c >= 0x09 && c <= 0x0d) || c === 0x85 || c === 0xa0 || c === 0x1680
+  || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000;
+
+// goTrim is strings.TrimSpace.
+function goTrim(s) {
+  let a = 0;
+  let b = s.length;
+  while (a < b && isGoSpace(s.charCodeAt(a))) a++;
+  while (b > a && isGoSpace(s.charCodeAt(b - 1))) b--;
+  return a === 0 && b === s.length ? s : s.slice(a, b);
+}
+
+// collapseSpace trims s and turns each run of whitespace inside it into one space.
+function collapseSpace(s) {
+  const t = goTrim(s);
+  let out = '';
+  let from = 0;
+  let inRun = false;
+  for (let i = 0; i < t.length; i++) {
+    const space = isGoSpace(t.charCodeAt(i));
+    if (space && !inRun) {
+      out += `${t.slice(from, i)} `;
+      inRun = true;
+    } else if (!space && inRun) {
+      from = i;
+      inRun = false;
+    }
+  }
+  return inRun ? out : out + t.slice(from);
+}
+
+// lineSpans is the one line splitter: the [start, end) of each line of t,
+// split on \r\n, \n or a lone \r.
+function lineSpans(t) {
+  const spans = [];
+  let start = 0;
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    if (c !== 0x0a && c !== 0x0d) continue;
+    spans.push([start, i]);
+    if (c === 0x0d && t.charCodeAt(i + 1) === 0x0a) i++;
+    start = i + 1;
+  }
+  spans.push([start, t.length]);
+  return spans;
+}
+
+// findRewardsBlock finds the block that closes the (trimmed) text: a line that
+// is exactly 'Rewards:', at the start or after a blank line, then only '- x'
+// lines to the end. It returns { start, rows } (start is the offset of the
+// 'Rewards:' line) or null. A block with no lines is allowed: it is how a
+// description that itself looks like a block is told apart from one.
+function findRewardsBlock(t) {
+  const spans = lineSpans(t);
+  const rows = [];
+  let i = spans.length - 1;
+  for (; i >= 0; i--) {
+    const line = t.slice(spans[i][0], spans[i][1]);
+    const row = line.startsWith('- ') ? collapseSpace(line.slice(2)) : '';
+    if (row === '') break;
+    rows.push(row);
+  }
+  if (i < 0 || t.slice(spans[i][0], spans[i][1]) !== 'Rewards:') return null;
+  if (i > 0 && goTrim(t.slice(spans[i - 1][0], spans[i - 1][1])) !== '') return null;
+  return { start: spans[i][0], rows: rows.reverse() };
+}
+
+// formatQuestNotes joins a description and reward rows into the notes text,
+// already trimmed. Rows are trimmed, their whitespace runs collapsed, and
+// empty ones dropped. With no rows the description stands alone, except that a
+// description which itself ends like a rewards block gets an empty one after
+// it, so parseQuestNotes reads it back as that description.
+export function formatQuestNotes(description, rewards = []) {
+  const desc = goTrim(description || '');
+  const rows = (rewards || []).map(collapseSpace).filter((r) => r !== '');
+  if (rows.length === 0) return findRewardsBlock(desc) ? `${desc}\n\nRewards:` : desc;
+  return `${desc === '' ? '' : `${desc}\n\n`}Rewards:\n${rows.map((r) => `- ${r}`).join('\n')}`;
+}
+
+// parseQuestNotes splits notes text back into { description, rewards }.
+export function parseQuestNotes(text) {
+  const t = goTrim(text || '');
+  const block = findRewardsBlock(t);
+  if (!block) return { description: t, rewards: [] };
+  return { description: goTrim(t.slice(0, block.start)), rewards: block.rows };
+}
+
+// questNotesLength is the length, in characters, the server counts for the
+// notes the form would send.
+export function questNotesLength(description, rewards = []) {
+  const t = formatQuestNotes(description, rewards);
+  let n = 0;
+  for (let i = 0; i < t.length; i++) {
+    const c = t.charCodeAt(i);
+    if (c >= 0xd800 && c <= 0xdbff && i + 1 < t.length) {
+      const d = t.charCodeAt(i + 1);
+      if (d >= 0xdc00 && d <= 0xdfff) i++;
+    }
+    n++;
+  }
+  return n;
+}
