@@ -1,7 +1,7 @@
 import { ApiError, api, session } from './api.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { avatar, brand, confirmSheet, empty, errorText, loading, pinPad, sectionHead, sheet, toast } from './ui.js';
-import { addDays, agoText, dateRangeText, eventWindowText, isEvent, localToday, plural, questIcon, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
+import { addDays, agoText, dateRangeText, eventWindowText, formatQuestNotes, isEvent, localToday, parseQuestNotes, plural, questIcon, questNotesLength, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
 import { adminHeaders, memberById, store } from './store.js';
 import { signOut } from './auth.js';
 import { go } from './nav.js';
@@ -454,7 +454,9 @@ async function questsTab(ctx) {
     });
     const holder = q.claimed_by && memberById(q.claimed_by);
     const status = questStatus(q, holder);
-    const kind = isEvent(q) ? `🎉 ${eventWindowText(q, localToday(store.household?.timezone))}` : repeatText(q.repeat_days);
+    let kind = isEvent(q) ? `🎉 ${eventWindowText(q, localToday(store.household?.timezone))}` : repeatText(q.repeat_days);
+    const gifts = isEvent(q) ? parseQuestNotes(q.notes).rewards.length : 0;
+    if (gifts > 0) kind += ` · 🎁 ${plural(gifts, 'reward')}`;
     return h('div', { class: 'gu-item' },
       h('div', { class: 'gi-icon' }, emoji(questIcon(q.name))),
       h('div', { class: 'gi-body' },
@@ -504,7 +506,28 @@ function questSheet(q, ctx) {
   if (q && !REPEATS.some(([d]) => d === q.repeat_days)) repeatSel.append(h('option', { value: String(q.repeat_days), text: repeatText(q.repeat_days) }));
   repeatSel.value = String(q?.repeat_days ?? 1);
   const repeat = field('Comes back', repeatSel);
-  const notes = field('Notes (optional)', h('textarea', { class: 'input', maxLength: 2000, value: q?.notes || '', placeholder: 'Tips for doing it well' }));
+  // An event's notes text is a description plus a Rewards list; the form shows
+  // them apart. A normal quest's notes stay one text, whatever they hold.
+  const seed = isEvent(q) ? parseQuestNotes(q.notes) : { description: q?.notes || '', rewards: [] };
+  const notesArea = h('textarea', { class: 'input', maxLength: 2000, value: seed.description, placeholder: 'Tips for doing it well' });
+  const notes = field('Notes (optional)', notesArea);
+  const notesLabel = notes.querySelector('label');
+  const rewardInputs = [];
+  const rewardList = h('div', { class: 'stack' });
+  const addReward = (value = '') => {
+    const inp = input({ value, placeholder: 'e.g. Ice cream trip', attrs: { 'aria-label': 'Reward' } });
+    const row = h('div', { class: 'reward-row' }, inp);
+    const del = h('button', { class: 'btn btn-ghost btn-small', type: 'button', text: '✕', attrs: { 'aria-label': 'Remove reward' } });
+    del.addEventListener('click', () => { rewardInputs.splice(rewardInputs.indexOf(inp), 1); row.remove(); });
+    row.append(del);
+    rewardInputs.push(inp);
+    rewardList.append(row);
+  };
+  const clearRewards = () => { rewardInputs.length = 0; rewardList.replaceChildren(); };
+  const addBtn = h('button', { class: 'btn btn-soft btn-small', type: 'button' }, emoji('➕'), 'Add a reward');
+  addBtn.addEventListener('click', () => addReward());
+  const rewards = h('div', { class: 'field' }, h('label', { text: 'Rewards (optional)' }), rewardList, addBtn);
+  const rewardValues = () => rewardInputs.map((i) => i.value);
   const streak = field('Streak bonus (optional)', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(q?.streak_bonus ?? 0) }), 'Extra stars from the 3rd time in a row.');
   const shareBox = h('input', { type: 'checkbox', checked: Boolean(q?.shareable) });
   const shareable = h('label', { class: 'check' }, shareBox, 'Team quest (kids can do it together)');
@@ -521,18 +544,34 @@ function questSheet(q, ctx) {
   const eventStart = field('First day', startIn);
   const eventEnd = field('Last day (optional)', endIn, 'Leave blank for a single day.');
   const eventDates = h('div', { class: 'grid-2' }, eventStart, eventEnd);
+  let wasEvent = eventBox.checked;
   const syncEvent = () => {
     const on = eventBox.checked;
+    if (on && !wasEvent) {
+      // Split the typed text into a description and reward rows.
+      const parts = parseQuestNotes(notesArea.value);
+      notesArea.value = parts.description;
+      parts.rewards.forEach((r) => addReward(r));
+    } else if (!on && wasEvent) {
+      // Fold the rows back into the text: nothing typed is lost.
+      notesArea.value = formatQuestNotes(notesArea.value, rewardValues());
+      clearRewards();
+    }
+    if (on && rewardInputs.length === 0) addReward();
+    wasEvent = on;
+    notesLabel.textContent = on ? 'Description (optional)' : 'Notes (optional)';
+    rewards.classList.toggle('hidden', !on);
     eventDates.classList.toggle('hidden', !on);
     repeat.classList.toggle('hidden', on);
     streak.classList.toggle('hidden', on);
   };
+  seed.rewards.forEach((r) => addReward(r));
   eventBox.addEventListener('change', syncEvent);
   syncEvent();
   const fields = { name, points, repeat_days: repeat, notes, streak_bonus: streak, teamwork_bonus: teamwork, event_start_date: eventStart, event_end_date: eventEnd };
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: q ? 'Save quest' : 'Add quest' });
   const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } },
-    name, eventToggle, eventDates, h('div', { class: 'grid-2' }, points, repeat), notes, h('div', { class: 'grid-2' }, streak, h('div', { class: 'stack' }, shareable, teamwork)), save);
+    name, eventToggle, eventDates, h('div', { class: 'grid-2' }, points, repeat), notes, rewards, h('div', { class: 'grid-2' }, streak, h('div', { class: 'stack' }, shareable, teamwork)), save);
   const s = sheet({ title: q ? 'Edit quest' : 'New quest', body: form });
   name.querySelector('input').focus();
 
@@ -542,12 +581,16 @@ function questSheet(q, ctx) {
     const isEv = eventBox.checked;
     const start = startIn.value;
     if (isEv && !start) { eventStart.setError('Pick the first day.'); return; }
+    if (isEv && questNotesLength(notesArea.value, rewardValues()) > 2000) {
+      notes.setError('Description and rewards are too long: 2000 characters at most.');
+      return;
+    }
     const body = {
       name: name.querySelector('input').value.trim(),
       points: num(points),
       // An event never repeats and has no streak, whatever the hidden fields hold.
       repeat_days: isEv ? 1 : num(repeat),
-      notes: notes.querySelector('textarea').value.trim(),
+      notes: isEv ? formatQuestNotes(notesArea.value, rewardValues()) : notesArea.value.trim(),
       streak_bonus: isEv ? 0 : num(streak),
       shareable: shareBox.checked,
       teamwork_bonus: shareBox.checked ? num(teamwork) : 0,
