@@ -1,7 +1,7 @@
 import { ApiError, api, session } from './api.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { avatar, brand, confirmSheet, empty, errorText, loading, pinPad, sectionHead, sheet, toast } from './ui.js';
-import { addDays, agoText, dateRangeText, localToday, plural, questIcon, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
+import { addDays, agoText, dateRangeText, eventWindowText, isEvent, localToday, plural, questIcon, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
 import { adminHeaders, memberById, store } from './store.js';
 import { signOut } from './auth.js';
 import { go } from './nav.js';
@@ -453,12 +453,13 @@ async function questsTab(ctx) {
       ctx.rerender();
     });
     const holder = q.claimed_by && memberById(q.claimed_by);
-    const status = q.available ? 'Ready to pick' : holder ? `${holder.name} is on it` : 'Resting';
+    const status = questStatus(q, holder);
+    const kind = isEvent(q) ? `🎉 ${eventWindowText(q, localToday(store.household?.timezone))}` : repeatText(q.repeat_days);
     return h('div', { class: 'gu-item' },
       h('div', { class: 'gi-icon' }, emoji(questIcon(q.name))),
       h('div', { class: 'gi-body' },
         h('div', { class: 'gi-title', text: q.name }),
-        h('div', { class: 'gi-sub', text: `⭐ ${q.points} · ${repeatText(q.repeat_days)} · ${status}${q.shareable ? ' · 🤝 Team quest' : ''}` })),
+        h('div', { class: 'gi-sub', text: `⭐ ${q.points} · ${kind} · ${status}${q.shareable ? ' · 🤝 Team quest' : ''}` })),
       h('div', { class: 'gi-actions' }, del, edit));
   });
   const libItems = (library.items || []).filter((l) => !have.has(l.id)).map((l) => {
@@ -480,6 +481,20 @@ async function questsTab(ctx) {
       h('div', { class: 'library' }, libItems)));
 }
 
+// questStatus is the admin row's status word. A completion being checked comes
+// ahead of an event's Done; the server's event_done is the only done rule.
+function questStatus(q, holder) {
+  if (isEvent(q)) {
+    if (q.awaiting_approval) return 'Being checked';
+    if (q.event_done) return 'Done';
+    if (q.available) return 'Ready to pick';
+    if (holder) return `${holder.name} is on it`;
+    return q.event_state === 'before' ? 'Not open yet' : 'Ended';
+  }
+  if (q.available) return 'Ready to pick';
+  return holder ? `${holder.name} is on it` : 'Resting';
+}
+
 const REPEATS = [[1, 'Every day'], [2, 'Every 2 days'], [3, 'Every 3 days'], [7, 'Every week'], [14, 'Every 2 weeks'], [30, 'Every month']];
 
 function questSheet(q, ctx) {
@@ -497,27 +512,51 @@ function questSheet(q, ctx) {
   const syncTeam = () => teamwork.classList.toggle('hidden', !shareBox.checked);
   shareBox.addEventListener('change', syncTeam);
   syncTeam();
-  const fields = { name, points, repeat_days: repeat, notes, streak_bonus: streak, teamwork_bonus: teamwork };
+  // Special event: one-time, on a date or a range (household-local days).
+  const eventBox = h('input', { type: 'checkbox', checked: isEvent(q) });
+  const eventToggle = h('label', { class: 'check' }, eventBox, 'Special event (one-time, on a date or dates)');
+  const today = localToday(store.household?.timezone);
+  const startIn = input({ type: 'date', value: q?.event_start_date || today });
+  const endIn = input({ type: 'date', value: q?.event_end_date || '' });
+  const eventStart = field('First day', startIn);
+  const eventEnd = field('Last day (optional)', endIn, 'Leave blank for a single day.');
+  const eventDates = h('div', { class: 'grid-2' }, eventStart, eventEnd);
+  const syncEvent = () => {
+    const on = eventBox.checked;
+    eventDates.classList.toggle('hidden', !on);
+    repeat.classList.toggle('hidden', on);
+    streak.classList.toggle('hidden', on);
+  };
+  eventBox.addEventListener('change', syncEvent);
+  syncEvent();
+  const fields = { name, points, repeat_days: repeat, notes, streak_bonus: streak, teamwork_bonus: teamwork, event_start_date: eventStart, event_end_date: eventEnd };
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: q ? 'Save quest' : 'Add quest' });
   const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } },
-    name, h('div', { class: 'grid-2' }, points, repeat), notes, h('div', { class: 'grid-2' }, streak, h('div', { class: 'stack' }, shareable, teamwork)), save);
+    name, eventToggle, eventDates, h('div', { class: 'grid-2' }, points, repeat), notes, h('div', { class: 'grid-2' }, streak, h('div', { class: 'stack' }, shareable, teamwork)), save);
   const s = sheet({ title: q ? 'Edit quest' : 'New quest', body: form });
   name.querySelector('input').focus();
 
   async function send() {
     Object.values(fields).forEach((f) => f.setError(''));
     const num = (f) => Number(f.querySelector('input, select').value);
+    const isEv = eventBox.checked;
+    const start = startIn.value;
+    if (isEv && !start) { eventStart.setError('Pick the first day.'); return; }
     const body = {
       name: name.querySelector('input').value.trim(),
       points: num(points),
-      repeat_days: num(repeat),
+      // An event never repeats and has no streak, whatever the hidden fields hold.
+      repeat_days: isEv ? 1 : num(repeat),
       notes: notes.querySelector('textarea').value.trim(),
-      streak_bonus: num(streak),
+      streak_bonus: isEv ? 0 : num(streak),
       shareable: shareBox.checked,
       teamwork_bonus: shareBox.checked ? num(teamwork) : 0,
       // PUT replaces the whole quest: keep the age range this form doesn't show.
       min_age: q?.min_age ?? null,
       max_age: q?.max_age ?? null,
+      event_start_date: isEv ? start : null,
+      // A blank last day means a single day: the API wants both dates.
+      event_end_date: isEv ? (endIn.value || start) : null,
     };
     try {
       if (q) await admin('PUT', hpath(`/quests/${q.id}`), body);

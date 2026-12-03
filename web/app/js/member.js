@@ -1,7 +1,7 @@
 import { ApiError, api } from './api.js';
 import { busy, emoji, h, mount } from './dom.js';
 import { avatar, celebrate, confirmSheet, empty, errorText, look, loading, pinPad, sectionHead, sheet, toast } from './ui.js';
-import { BUDDIES, COLORS, agoText, cheer, greeting, historyIcon, historyText, nextGoal, partitionQuests, plural, questIcon, repeatText, rewardIcon, whenText } from './util.js';
+import { BUDDIES, COLORS, agoText, cheer, eventRestingText, eventWindowText, greeting, historyIcon, historyText, isEvent, localToday, nextGoal, partitionQuests, plural, questIcon, repeatText, rewardIcon, whenText } from './util.js';
 import { lookPrefs, memberBody, memberById, memberHeaders, store } from './store.js';
 import { unlockMember } from './home.js';
 import { go, route } from './nav.js';
@@ -263,14 +263,20 @@ function questsPane(v, parts, a) {
     const btn = h('button', { class: 'btn btn-grape', type: 'button', text: 'Let’s do it!' });
     btn.addEventListener('click', () => a.accept(q, btn));
     return questCard(q, '', i, [
-      h('span', { class: 'chip' }, emoji('🔁'), repeatText(q.repeat_days)),
+      isEvent(q) ? eventChips(q) : h('span', { class: 'chip' }, emoji('🔁'), repeatText(q.repeat_days)),
       q.shareable && h('span', { class: 'chip chip-sky' }, emoji('🤝'), 'Team quest'),
       q.streak_bonus > 0 && h('span', { class: 'chip chip-coral' }, emoji('🔥'), `+${q.streak_bonus} streak bonus`),
     ], [btn]);
   });
   const resting = parts.resting.map((q, i) => questCard(q, 'resting', i, [
-    q.available_at && h('span', { class: 'chip' }, emoji('💤'), `Back ${whenText(q.available_at)}`),
+    isEvent(q) && eventChips(q),
+    isEvent(q) && eventRestingText(q, today()) && h('span', { class: 'chip' }, emoji('💤'), eventRestingText(q, today())),
+    !isEvent(q) && q.available_at && h('span', { class: 'chip' }, emoji('💤'), `Back ${whenText(q.available_at)}`),
     q.awaiting_approval && h('span', { class: 'chip chip-star' }, emoji('⏳'), 'Being checked'),
+  ], []));
+  const done = parts.done.map((q, i) => questCard(q, 'resting', i, [
+    eventChips(q),
+    h('span', { class: 'chip chip-mint' }, emoji('✅'), 'Done'),
   ], []));
   const taken = parts.taken.map((q, i) => questCard(q, 'resting', i, [
     h('span', { class: 'chip chip-grape' }, emoji('🏃'), `${nameOf(q.claimed_by)} is on it`),
@@ -283,9 +289,22 @@ function questsPane(v, parts, a) {
     h('section', { class: 'stack' },
       sectionHead('Pick a quest', parts.available.length || null),
       avail.length ? h('div', { class: 'quest-list two' }, avail) : empty('🌈', 'All the quests are taken', 'New ones show up after midnight.')),
+    done.length > 0 && h('section', { class: 'stack' },
+      sectionHead('Done', done.length),
+      h('div', { class: 'quest-list two' }, done)),
     resting.length + taken.length > 0 && h('details', { class: 'fold' },
       h('summary', { text: `Resting & taken (${resting.length + taken.length})` }),
       h('div', { class: 'quest-list two' }, taken, resting)),
+  ];
+}
+
+const today = () => localToday(store.household?.timezone);
+
+// eventChips marks a special event card: its label and its dates.
+function eventChips(q) {
+  return [
+    h('span', { class: 'chip chip-sky' }, emoji('🎉'), 'Special event'),
+    h('span', { class: 'chip' }, emoji('📅'), eventWindowText(q, today())),
   ];
 }
 

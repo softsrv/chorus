@@ -74,15 +74,18 @@ export function rewardIcon(description) {
 }
 
 // partitionQuests sorts the household's quests for one member, using only the
-// server's fields: a quest the member holds or shares is mine; an available
-// quest is up for grabs unless the server's age check lists the member as
-// ineligible; a quest someone else holds is taken; anything else is resting on
-// its cooldown.
+// server's fields: a special event the server calls done (and whose completion
+// is no longer being checked) is done; a quest the
+// member holds or shares is mine; an available quest is up for grabs unless
+// the server's age check lists the member as ineligible; a quest someone else
+// holds is taken; anything else is resting on its cooldown, or (for an event)
+// not open yet, ended, or being checked.
 export function partitionQuests(items, memberId) {
-  const out = { mine: [], available: [], leftOut: [], taken: [], resting: [] };
+  const out = { mine: [], available: [], leftOut: [], taken: [], resting: [], done: [] };
   for (const q of items || []) {
     const onIt = q.claimed_by === memberId || (q.participants || []).includes(memberId);
-    if (q.available) ((q.ineligible_member_ids || []).includes(memberId) ? out.leftOut : out.available).push(q);
+    if (q.event_done && !q.awaiting_approval) out.done.push(q);
+    else if (q.available) ((q.ineligible_member_ids || []).includes(memberId) ? out.leftOut : out.available).push(q);
     else if (onIt) out.mine.push(q);
     else if (q.claimed_by) out.taken.push(q);
     else out.resting.push(q);
@@ -239,6 +242,25 @@ export function dateRangeText(start, end, today = '') {
   if (start === end) return fmt(a, { month: 'short', day: 'numeric' });
   if (start.slice(5, 7) === end.slice(5, 7)) return `${fmt(a, { month: 'short', day: 'numeric' })} – ${fmt(b, { day: 'numeric' })}`;
   return `${fmt(a, { month: 'short', day: 'numeric' })} – ${fmt(b, { month: 'short', day: 'numeric' })}`;
+}
+
+// ── Special events ─────────────────────────────────────────────────────────
+// A special event quest has household-local dates (event_start_date, and
+// event_end_date equal to it for one day). The server decides state and done.
+export const isEvent = (q) => Boolean(q && q.event_start_date);
+
+// eventWindowText is the event's dates for a card: 'Dec 20' or 'Dec 20 – 27'.
+export function eventWindowText(q, today = '') {
+  if (!isEvent(q)) return '';
+  return dateRangeText(q.event_start_date, q.event_end_date || q.event_start_date, today);
+}
+
+// eventRestingText labels an event resting outside its window: 'Starts Dec 20'
+// before it opens, 'Ended Dec 27' after it closed, '' otherwise.
+export function eventRestingText(q, today = '') {
+  if (q?.event_state === 'before') return `Starts ${eventWindowText({ event_start_date: q.event_start_date }, today)}`;
+  if (q?.event_state === 'ended') return `Ended ${eventWindowText({ event_start_date: q.event_end_date || q.event_start_date }, today)}`;
+  return '';
 }
 
 // vacationStatus places a vacation against the household's today:

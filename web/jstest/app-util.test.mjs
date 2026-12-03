@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BUDDIES, COLORS, agoText, defaultLook, emailLinkRoute, greeting, historyText, lookFor, nextGoal, partitionQuests,
+  BUDDIES, COLORS, agoText, defaultLook, emailLinkRoute, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, nextGoal, partitionQuests,
   plural, questIcon, repeatText, rewardIcon, whenText,
 } from '../app/js/util.js';
 
@@ -100,4 +100,33 @@ test('emailLinkRoute maps emailed link paths to hash routes and keeps the token'
   assert.deepEqual(emailLinkRoute('/verify-email', ''), { hash: '#/verify', token: '' });
   assert.equal(emailLinkRoute('/', '?token=abc'), null);
   assert.equal(emailLinkRoute('/toString', ''), null);
+});
+
+test('partitionQuests puts done events in done, but a completion being checked rests', () => {
+  const ev = { event_start_date: '2031-12-20', event_end_date: '2031-12-20' };
+  const qs = [
+    { id: 'done', ...ev, event_done: true, available: false },
+    { id: 'checking', ...ev, event_done: true, awaiting_approval: true, available: false },
+    { id: 'stale', ...ev, event_done: false, completed_at: '2031-11-01T00:00:00Z', available: true },
+    { id: 'held', ...ev, event_done: true, claimed_by: 'me', available: false },
+  ];
+  const p = partitionQuests(qs, 'me');
+  assert.deepEqual(p.done.map((q) => q.id), ['done', 'held']);
+  assert.deepEqual(p.resting.map((q) => q.id), ['checking']);
+  assert.deepEqual(p.available.map((q) => q.id), ['stale']);
+  assert.deepEqual(partitionQuests([], 'me').done, []);
+});
+
+test('event helpers name the window and the resting label from the server fields', () => {
+  assert.equal(isEvent({ event_start_date: '2031-12-20' }), true);
+  assert.equal(isEvent({ event_start_date: null }), false);
+  assert.equal(isEvent(null), false);
+  const range = { event_start_date: '2031-12-20', event_end_date: '2031-12-27' };
+  assert.match(eventWindowText(range, '2031-12-01'), /^Dec 20 – 27$/);
+  assert.doesNotMatch(eventWindowText({ event_start_date: '2031-12-20' }, '2031-12-01'), /–/);
+  assert.equal(eventWindowText({ event_start_date: null }), '');
+  assert.match(eventRestingText({ ...range, event_state: 'before' }, '2031-12-01'), /^Starts Dec 20$/);
+  assert.match(eventRestingText({ ...range, event_state: 'ended' }, '2031-12-01'), /^Ended Dec 27$/);
+  assert.equal(eventRestingText({ ...range, event_state: 'open' }, '2031-12-01'), '');
+  assert.equal(eventRestingText(null), '');
 });
