@@ -5,6 +5,7 @@ package app_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -419,9 +420,13 @@ func TestIntegration_CompletedEventStaysClosedAfterTimezoneChange(t *testing.T) 
 // 1.11 for a recurring quest converted to an event while it has several prior
 // completions, some pending and some approved: conversion, reject and
 // cancellation agree on which completion owns the closed state. The event
-// stays closed while any completion of it is pending and reopens when the
-// last pending one is rejected or cancelled, whichever completion
-// completed_at names (here the newest, an approved one).
+// stays closed while any completion of it is pending and, when the last
+// pending one is rejected or cancelled, reopens unless a sibling was approved
+// in its current done state (approved_at at or after completed_at): then it
+// stays done. Every approval here follows the last mark-done, so each case
+// with an 'a' ends done and each without one reopens. The orders pa, ap and
+// apa used to reopen the quest; the approval of a sibling now keeps it done,
+// so an approved quest is never reopened to be paid a second time.
 func TestIntegration_EventConversionWithSeveralCompletions(t *testing.T) {
 	// statuses is the completions oldest first: p pending, a approved.
 	for _, tc := range []struct {
@@ -491,6 +496,11 @@ func TestIntegration_EventConversionWithSeveralCompletions(t *testing.T) {
 			}
 			if left := pending(); len(left) != 0 {
 				t.Fatalf("%d completions still pending", len(left))
+			}
+			if strings.Contains(tc.statuses, "a") {
+				w.wantState("last pending completion ended, a sibling approved", id, "open", true, false)
+				w.wantTaken("last pending completion ended, a sibling approved", id, ben)
+				return
 			}
 			w.wantState("last pending completion ended", id, "open", false, false)
 			if got := w.mustAccept(id, ben); !isHeldBy(got.ClaimedBy, ben) {

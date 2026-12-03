@@ -179,8 +179,9 @@ func (s *QuestService) Approve(ctx context.Context, userID, householdID, complet
 	defer rollbackTransaction(ctx, tx)
 
 	qtx := s.q.WithTx(tx)
-	// Lock order is member rows (ascending id), then completion, the order
-	// FamilyService.Remove and the other quest actions use (member first).
+	// Lock order is member rows (ascending id), then the quest, then the
+	// completion, the order FamilyService.Remove and the other quest actions
+	// use (member first).
 	// Locking the completion first would deadlock against a concurrent removal.
 	ref, err := notFoundIfNoRows(qtx.GetPendingCompletionMembers(ctx, db.GetPendingCompletionMembersParams{HouseholdID: householdID, ID: completionID}))
 	if err != nil {
@@ -204,6 +205,13 @@ func (s *QuestService) Approve(ctx context.Context, userID, householdID, complet
 			return fail(err)
 		}
 		locked[id] = true
+	}
+	// The quest row next, in a statement of its own (member rows, quest,
+	// completion: the order every ending of a completion takes), so the
+	// statement below reads the quest's other completions in a snapshot that
+	// holds every sibling ending that committed while this lock waited.
+	if _, err := notFoundIfNoRows(qtx.LockHouseholdQuest(ctx, db.LockHouseholdQuestParams{HouseholdID: householdID, ID: ref.QuestID})); err != nil {
+		return fail(err)
 	}
 	// Re-read under the locks: a concurrent approval, reject or removal that
 	// committed first leaves no pending row, so this one is ErrNotFound.
@@ -393,8 +401,8 @@ func payCombos(ctx context.Context, qtx *db.Queries, householdID, questID uuid.U
 // removed. Admin only, behind the admin PIN once one is set. A completion
 // that is not pending (or not in this household) is ErrNotFound.
 //
-// Lock order is member row, then completion, the order Approve, MarkDone and
-// FamilyService.Remove use, so a reject serializes with the member's
+// Lock order is member row, then quest row, then completion, the order Approve,
+// MarkDone and FamilyService.Remove use, so a reject serializes with the member's
 // mark-done and approvals instead of deadlocking against them.
 func (s *QuestService) Reject(ctx context.Context, userID, householdID, completionID uuid.UUID, adminPin string) (Completion, error) {
 	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
@@ -417,6 +425,13 @@ func (s *QuestService) Reject(ctx context.Context, userID, householdID, completi
 	}
 	if _, err := notFoundIfNoRows(qtx.LockFamilyMember(ctx, db.LockFamilyMemberParams{HouseholdID: householdID, ID: *ref.MemberID})); err != nil {
 		// The member was removed meanwhile; their completion is cancelled.
+		return Completion{}, err
+	}
+	// The quest row next, in a statement of its own, so RejectCompletion
+	// decides whether this was the last pending completion, and whether a
+	// sibling was approved, from a snapshot that holds every sibling ending
+	// that committed while the lock waited (each takes this lock first).
+	if _, err := notFoundIfNoRows(qtx.LockHouseholdQuest(ctx, db.LockHouseholdQuestParams{HouseholdID: householdID, ID: ref.QuestID})); err != nil {
 		return Completion{}, err
 	}
 	// Re-read under the lock: a concurrent approval, reject or removal that

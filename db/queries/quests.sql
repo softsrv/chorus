@@ -332,7 +332,9 @@ ORDER BY joined_at ASC, member_id ASC;
 
 -- name: LockMemberQuests :many
 -- Locks, in id order, every quest of the household that the member holds or
--- is on, before ReleaseMemberQuests reads them. ReleaseMemberQuests counts
+-- is on, or that has a pending completion the member marked done or is
+-- recorded on (CancelMemberPendingCompletions decides whether to reopen it),
+-- before ReleaseMemberQuests reads them. ReleaseMemberQuests counts
 -- the members left on each quest; it runs as a statement of its own after
 -- this lock, so its snapshot already holds every share, abandon or mark-done
 -- that committed while the lock waited (each takes the quest row lock), and
@@ -344,6 +346,14 @@ WHERE q.household_id = sqlc.arg(household_id)
       SELECT 1 FROM household_quest_participants p
       WHERE p.household_id = q.household_id AND p.quest_id = q.id
         AND p.member_id = sqlc.arg(member_id)::uuid
+  ) OR EXISTS (
+      SELECT 1 FROM quest_completions c
+      WHERE c.household_id = q.household_id AND c.quest_id = q.id AND c.status = 'pending'
+        AND (c.member_id = sqlc.arg(member_id)::uuid OR EXISTS (
+            SELECT 1 FROM quest_completion_members cm
+            WHERE cm.household_id = c.household_id AND cm.completion_id = c.id
+              AND cm.member_id = sqlc.arg(member_id)::uuid
+        ))
   ))
 ORDER BY q.id
 FOR UPDATE OF q;
@@ -532,7 +542,10 @@ FOR UPDATE OF c;
 -- so it does not sit resting. An event quest whose completion was cancelled
 -- (completed_at is its done_at) is reopened the same way even when its window
 -- has since ended: completed_at is cleared, so it is not done, and ClaimQuest
--- still refuses it outside the window. Cooldowns started by anyone else stay. The
+-- still refuses it outside the window, unless a sibling completion was
+-- approved in the quest's current done state (approved_at at or after
+-- completed_at): then it stays done. The caller has locked the quest rows
+-- (LockMemberQuests) first. Cooldowns started by anyone else stay. The
 -- completions are locked after the caller's lock on the member row (member
 -- first, the order Approve uses).
 WITH mine AS (
@@ -576,18 +589,26 @@ SET completed_at = CASE WHEN q.event_start_date IS NULL THEN q.completed_at ELSE
 FROM cancelled c
 WHERE q.household_id = c.household_id AND q.id = c.quest_id
   AND ((q.event_start_date IS NULL AND q.completed_at = c.done_at AND q.available_at > NOW())
-    OR (q.event_start_date IS NOT NULL AND q.completed_at IS NOT NULL AND NOT EXISTS (
-        SELECT 1 FROM quest_completions o
-        WHERE o.household_id = c.household_id AND o.quest_id = c.quest_id AND o.status = 'pending'
-          AND o.id NOT IN (SELECT x.id FROM cancelled x)
-    )));
+    OR (q.event_start_date IS NOT NULL AND q.completed_at IS NOT NULL
+        AND NOT EXISTS (
+            SELECT 1 FROM quest_completions o
+            WHERE o.household_id = c.household_id AND o.quest_id = c.quest_id AND o.status = 'pending'
+              AND o.id NOT IN (SELECT x.id FROM cancelled x)
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM quest_completions o
+            WHERE o.household_id = c.household_id AND o.quest_id = c.quest_id AND o.status = 'approved'
+              AND o.approved_at >= q.completed_at
+        )));
 
 -- name: GetPendingCompletionMembers :one
 -- The marker of a pending completion and every member it covers (earliest
 -- recorded first), read without a lock so Approve can lock those members'
--- rows before it locks the completion (the order FamilyService.Remove uses).
--- A completion recorded before quest sharing has no member rows.
-SELECT c.member_id,
+-- rows before it locks the quest and the completion (the order
+-- FamilyService.Remove uses). quest_id is the quest the caller locks
+-- (LockHouseholdQuest) before it ends the completion. A completion recorded
+-- before quest sharing has no member rows.
+SELECT c.member_id, c.quest_id,
        ARRAY(
            SELECT cm.member_id FROM quest_completion_members cm
            WHERE cm.household_id = c.household_id AND cm.completion_id = c.id
@@ -788,7 +809,7 @@ WITH pending AS (
     FOR UPDATE OF pc
 ), approved AS (
     UPDATE quest_completions c
-    SET status = 'approved', approved_at = NOW(), status_by = sqlc.arg(status_by)::uuid
+    SET status = 'approved', approved_at = clock_timestamp(), status_by = sqlc.arg(status_by)::uuid
     FROM pending p
     WHERE c.id = p.id AND c.status = 'pending'
     RETURNING c.id, c.household_id, c.quest_id, c.member_id, c.done_at, c.approved_at, p.points, p.teamwork_bonus,
@@ -819,10 +840,15 @@ WHERE household_id = sqlc.arg(household_id) AND completion_id = sqlc.arg(complet
 -- again right away. An event quest (event_start_date set) that is done
 -- (completed_at set) is reopened when this was its last pending completion,
 -- whichever completion completed_at names (a quest converted to an event with
--- several completions pending stays closed until the last is decided), and
--- whether or not its window has closed: completed_at
+-- several completions pending stays closed until the last is decided), unless
+-- a sibling completion was approved in the quest's current done state
+-- (approved_at at or after completed_at): an approved quest stays done, so it
+-- is never reopened to be paid twice. The window does not matter: completed_at
 -- is cleared (it is not done) and available_at is now, so it is claimable
--- inside the window and, by ClaimQuest's window rule, not after it. Other
+-- inside the window and, by ClaimQuest's window rule, not after it. The
+-- caller holds the quest's row lock first (LockHouseholdQuest, a statement of
+-- its own), so the pending and approved siblings are read in a snapshot that
+-- holds every sibling ending that committed while the lock waited. Other
 -- completions and the quest's holder are untouched.
 WITH rejected AS (
     UPDATE quest_completions rc
@@ -837,11 +863,17 @@ WITH rejected AS (
     FROM rejected r
     WHERE q.household_id = r.household_id AND q.id = r.quest_id
       AND ((q.event_start_date IS NULL AND q.completed_at = r.done_at AND q.available_at > NOW())
-        OR (q.event_start_date IS NOT NULL AND q.completed_at IS NOT NULL AND NOT EXISTS (
-            SELECT 1 FROM quest_completions o
-            WHERE o.household_id = r.household_id AND o.quest_id = r.quest_id AND o.status = 'pending'
-              AND o.id <> r.id
-        )))
+        OR (q.event_start_date IS NOT NULL AND q.completed_at IS NOT NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM quest_completions o
+                WHERE o.household_id = r.household_id AND o.quest_id = r.quest_id AND o.status = 'pending'
+                  AND o.id <> r.id
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM quest_completions o
+                WHERE o.household_id = r.household_id AND o.quest_id = r.quest_id AND o.status = 'approved'
+                  AND o.approved_at >= q.completed_at
+            )))
     RETURNING q.id
 )
 SELECT r.id, r.quest_id, r.member_id, r.done_at, r.status

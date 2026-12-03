@@ -73,7 +73,10 @@ type Querier interface {
 	// so it does not sit resting. An event quest whose completion was cancelled
 	// (completed_at is its done_at) is reopened the same way even when its window
 	// has since ended: completed_at is cleared, so it is not done, and ClaimQuest
-	// still refuses it outside the window. Cooldowns started by anyone else stay. The
+	// still refuses it outside the window, unless a sibling completion was
+	// approved in the quest's current done state (approved_at at or after
+	// completed_at): then it stays done. The caller has locked the quest rows
+	// (LockMemberQuests) first. Cooldowns started by anyone else stay. The
 	// completions are locked after the caller's lock on the member row (member
 	// first, the order Approve uses).
 	CancelMemberPendingCompletions(ctx context.Context, arg CancelMemberPendingCompletionsParams) error
@@ -243,8 +246,10 @@ type Querier interface {
 	GetPasswordResetTokenByHash(ctx context.Context, tokenHash string) (PasswordResetToken, error)
 	// The marker of a pending completion and every member it covers (earliest
 	// recorded first), read without a lock so Approve can lock those members'
-	// rows before it locks the completion (the order FamilyService.Remove uses).
-	// A completion recorded before quest sharing has no member rows.
+	// rows before it locks the quest and the completion (the order
+	// FamilyService.Remove uses). quest_id is the quest the caller locks
+	// (LockHouseholdQuest) before it ends the completion. A completion recorded
+	// before quest sharing has no member rows.
 	GetPendingCompletionMembers(ctx context.Context, arg GetPendingCompletionMembersParams) (GetPendingCompletionMembersRow, error)
 	// The member of a pending request, read without a lock so Approve and Reject
 	// can lock that member's row before they lock the request (member first, the
@@ -421,7 +426,9 @@ type Querier interface {
 	// removal of another member on the same completion has committed.
 	LockMemberPendingCompletions(ctx context.Context, arg LockMemberPendingCompletionsParams) ([]uuid.UUID, error)
 	// Locks, in id order, every quest of the household that the member holds or
-	// is on, before ReleaseMemberQuests reads them. ReleaseMemberQuests counts
+	// is on, or that has a pending completion the member marked done or is
+	// recorded on (CancelMemberPendingCompletions decides whether to reopen it),
+	// before ReleaseMemberQuests reads them. ReleaseMemberQuests counts
 	// the members left on each quest; it runs as a statement of its own after
 	// this lock, so its snapshot already holds every share, abandon or mark-done
 	// that committed while the lock waited (each takes the quest row lock), and
@@ -569,10 +576,15 @@ type Querier interface {
 	// again right away. An event quest (event_start_date set) that is done
 	// (completed_at set) is reopened when this was its last pending completion,
 	// whichever completion completed_at names (a quest converted to an event with
-	// several completions pending stays closed until the last is decided), and
-	// whether or not its window has closed: completed_at
+	// several completions pending stays closed until the last is decided), unless
+	// a sibling completion was approved in the quest's current done state
+	// (approved_at at or after completed_at): an approved quest stays done, so it
+	// is never reopened to be paid twice. The window does not matter: completed_at
 	// is cleared (it is not done) and available_at is now, so it is claimable
-	// inside the window and, by ClaimQuest's window rule, not after it. Other
+	// inside the window and, by ClaimQuest's window rule, not after it. The
+	// caller holds the quest's row lock first (LockHouseholdQuest, a statement of
+	// its own), so the pending and approved siblings are read in a snapshot that
+	// holds every sibling ending that committed while the lock waited. Other
 	// completions and the quest's holder are untouched.
 	RejectCompletion(ctx context.Context, arg RejectCompletionParams) (RejectCompletionRow, error)
 	RejectRewardRedemption(ctx context.Context, arg RejectRewardRedemptionParams) (RewardRedemption, error)
