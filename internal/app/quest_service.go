@@ -78,11 +78,19 @@ func NewQuestService(q *db.Queries, pool pgxBeginner) *QuestService {
 // household's members whose birthday puts them outside the quest's age range
 // today (quest_age_eligible, the rule Accept and Share apply); it is empty
 // for a quest with no limits and never holds a member without a birthday.
+// EventState is 'none' for a normal quest, else 'before', 'open' or 'ended'
+// for a special event quest's household-local window, and EventDone says an
+// event quest has been completed (a completion still pending counts; the
+// caller shows AwaitingApproval ahead of it). Both come from
+// GetHouseholdQuestView / ListHouseholdQuests, the one SQL owner of the
+// window rule (quest_event_state); no Go code restates it.
 type QuestView struct {
 	db.HouseholdQuest
 	AwaitingApproval    bool
 	Participants        []uuid.UUID
 	IneligibleMemberIDs []uuid.UUID
+	EventState          string
+	EventDone           bool
 }
 
 // Shared reports whether more than one member is on the quest.
@@ -182,22 +190,33 @@ func releaseMemberQuests(ctx context.Context, qtx *db.Queries, actorID, househol
 	return nil
 }
 
-// view adds awaiting_approval and the participants to a quest just read or
-// written.
+// view returns a quest just read or written as every route shows it: the
+// quest is re-read through GetHouseholdQuestView, the same SQL as List, so
+// awaiting_approval, participants, event_state and event_done are never built
+// from a bare row. A quest that is gone is ErrNotFound.
 func (s *QuestService) view(ctx context.Context, quest db.HouseholdQuest) (QuestView, error) {
-	pending, err := s.q.QuestHasPendingCompletion(ctx, db.QuestHasPendingCompletionParams{HouseholdID: quest.HouseholdID, QuestID: quest.ID})
+	row, err := s.q.GetHouseholdQuestView(ctx, db.GetHouseholdQuestViewParams{HouseholdID: quest.HouseholdID, ID: quest.ID})
 	if err != nil {
-		return QuestView{}, fmt.Errorf("read pending completion: %w", err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return QuestView{}, ErrNotFound
+		}
+		return QuestView{}, fmt.Errorf("read quest: %w", err)
 	}
-	participants, err := s.q.ListQuestParticipants(ctx, db.ListQuestParticipantsParams{HouseholdID: quest.HouseholdID, QuestID: quest.ID})
-	if err != nil {
-		return QuestView{}, fmt.Errorf("read participants: %w", err)
-	}
-	v := []QuestView{{HouseholdQuest: quest, AwaitingApproval: pending, Participants: participants}}
+	v := []QuestView{viewOfGetRow(row)}
 	if err := addIneligible(ctx, s.q, quest.HouseholdID, v); err != nil {
 		return QuestView{}, err
 	}
 	return v[0], nil
+}
+
+// viewOfGetRow and viewOfListRow are the only places a GetHouseholdQuestView
+// or ListHouseholdQuests row becomes a QuestView.
+func viewOfGetRow(r db.GetHouseholdQuestViewRow) QuestView {
+	return QuestView{HouseholdQuest: r.HouseholdQuest, AwaitingApproval: r.AwaitingApproval, Participants: r.Participants, EventState: r.EventState, EventDone: r.EventDone}
+}
+
+func viewOfListRow(r db.ListHouseholdQuestsRow) QuestView {
+	return QuestView{HouseholdQuest: r.HouseholdQuest, AwaitingApproval: r.AwaitingApproval, Participants: r.Participants, EventState: r.EventState, EventDone: r.EventDone}
 }
 
 // addIneligible fills each view's IneligibleMemberIDs from one household-
@@ -225,16 +244,6 @@ func addIneligible(ctx context.Context, q *db.Queries, householdID uuid.UUID, vi
 		views[i].IneligibleMemberIDs = byQuest[views[i].ID]
 	}
 	return nil
-}
-
-// viewOf takes a single-quest query's result and adds awaiting_approval to
-// its row; no row is ErrNotFound.
-func (s *QuestService) viewOf(ctx context.Context, quest db.HouseholdQuest, err error) (QuestView, error) {
-	quest, err = notFoundIfNoRows(quest, err)
-	if err != nil {
-		return QuestView{}, err
-	}
-	return s.view(ctx, quest)
 }
 
 // List returns up to p.Limit quests of the household, and whether more remain
@@ -267,7 +276,7 @@ func (s *QuestService) List(ctx context.Context, userID, householdID uuid.UUID, 
 	}
 	quests := make([]QuestView, len(rows))
 	for i, r := range rows {
-		quests[i] = QuestView{HouseholdQuest: r.HouseholdQuest, AwaitingApproval: r.AwaitingApproval, Participants: r.Participants}
+		quests[i] = viewOfListRow(r)
 	}
 	if len(quests) > p.Limit {
 		quests = quests[:p.Limit]
@@ -292,7 +301,7 @@ func (s *QuestService) Get(ctx context.Context, userID, householdID, questID uui
 	if err != nil {
 		return QuestView{}, err
 	}
-	v := []QuestView{{HouseholdQuest: row.HouseholdQuest, AwaitingApproval: row.AwaitingApproval, Participants: row.Participants}}
+	v := []QuestView{viewOfGetRow(row)}
 	if err := addIneligible(ctx, s.q, householdID, v); err != nil {
 		return QuestView{}, err
 	}
@@ -323,27 +332,50 @@ func (s *QuestService) Update(ctx context.Context, userID, householdID, questID 
 	if err != nil {
 		return QuestView{}, err
 	}
+	// The quest's row lock is taken first, in a statement of its own, so the
+	// pending-completion test inside UpdateHouseholdQuest sees a mark-done
+	// that committed while the lock waited: an edit of the dates can never
+	// reopen a quest whose completion is pending.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return QuestView{}, fmt.Errorf("begin tx: %w", err)
+	}
+	defer rollbackTransaction(ctx, tx)
+	qtx := s.q.WithTx(tx)
+	if _, err := notFoundIfNoRows(qtx.LockHouseholdQuest(ctx, db.LockHouseholdQuestParams{HouseholdID: householdID, ID: questID})); err != nil {
+		return QuestView{}, err
+	}
+	existing, err := notFoundIfNoRows(qtx.GetHouseholdQuest(ctx, db.GetHouseholdQuestParams{HouseholdID: householdID, ID: questID}))
+	if err != nil {
+		return QuestView{}, err
+	}
 	if !in.StreakBonus.Set {
-		existing, err := notFoundIfNoRows(s.q.GetHouseholdQuest(ctx, db.GetHouseholdQuestParams{HouseholdID: householdID, ID: questID}))
-		if err != nil {
-			return QuestView{}, err
-		}
 		v.streakBonus = existing.StreakBonus
 	}
-	quest, err := s.q.UpdateHouseholdQuest(ctx, db.UpdateHouseholdQuestParams{
-		HouseholdID:   householdID,
-		ID:            questID,
-		Name:          v.name,
-		Points:        v.points,
-		RepeatDays:    v.repeatDays,
-		Notes:         v.notes,
-		Shareable:     v.shareable,
-		TeamworkBonus: v.teamworkBonus,
-		StreakBonus:   v.streakBonus,
-		MinAge:        v.minAge,
-		MaxAge:        v.maxAge,
-	})
-	return s.viewOf(ctx, quest, err)
+	// The event dates are not editable through this service yet: the stored
+	// pair is written back unchanged, so an edit never moves the window.
+	quest, err := notFoundIfNoRows(qtx.UpdateHouseholdQuest(ctx, db.UpdateHouseholdQuestParams{
+		HouseholdID:    householdID,
+		ID:             questID,
+		Name:           v.name,
+		Points:         v.points,
+		RepeatDays:     v.repeatDays,
+		Notes:          v.notes,
+		Shareable:      v.shareable,
+		TeamworkBonus:  v.teamworkBonus,
+		StreakBonus:    v.streakBonus,
+		MinAge:         v.minAge,
+		MaxAge:         v.maxAge,
+		EventStartDate: existing.EventStartDate,
+		EventEndDate:   existing.EventEndDate,
+	}))
+	if err != nil {
+		return QuestView{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return QuestView{}, fmt.Errorf("commit: %w", err)
+	}
+	return s.view(ctx, quest)
 }
 
 // Delete removes a quest from the household.
@@ -435,11 +467,14 @@ func (s *QuestService) Accept(ctx context.Context, userID, householdID, questID 
 	}
 	// No row: the quest is not in this household, it is not available, or
 	// the member is outside its age range.
-	existing, err := notFoundIfNoRows(qtx.GetHouseholdQuest(ctx, db.GetHouseholdQuestParams{HouseholdID: householdID, ID: questID}))
+	// Read through GetHouseholdQuestView for the window's state: an event
+	// quest outside its window is taken, never age restricted.
+	existing, err := notFoundIfNoRows(qtx.GetHouseholdQuestView(ctx, db.GetHouseholdQuestViewParams{HouseholdID: householdID, ID: questID}))
 	if err != nil {
 		return QuestView{}, err
 	}
-	if QuestAvailable(existing, time.Now()) && (existing.MinAge.Valid || existing.MaxAge.Valid) {
+	inWindow := existing.EventState == "none" || existing.EventState == "open"
+	if inWindow && QuestAvailable(existing.HouseholdQuest, time.Now()) && (existing.HouseholdQuest.MinAge.Valid || existing.HouseholdQuest.MaxAge.Valid) {
 		// The same household-scoped rule ClaimQuest applied, asked of this
 		// one quest: a member it lists is out of range.
 		rows, err := qtx.ListIneligibleMemberIDs(ctx, db.ListIneligibleMemberIDsParams{HouseholdID: householdID, QuestIds: []uuid.UUID{questID}})
@@ -757,11 +792,7 @@ func (s *QuestService) MarkDone(ctx context.Context, userID, householdID, questI
 	if err := tx.Commit(ctx); err != nil {
 		return QuestView{}, fmt.Errorf("commit: %w", err)
 	}
-	v := []QuestView{{HouseholdQuest: db.HouseholdQuest(row), AwaitingApproval: true}}
-	if err := addIneligible(ctx, s.q, householdID, v); err != nil {
-		return QuestView{}, err
-	}
-	return v[0], nil
+	return s.view(ctx, db.HouseholdQuest(row))
 }
 
 // verifyActingMember checks the user belongs to the household and that the
@@ -784,8 +815,8 @@ func (s *QuestService) ListLibrary(ctx context.Context) ([]db.QuestLibrary, erro
 	return items, nil
 }
 
-// insert creates a quest; a new quest has no completions, so it is never
-// awaiting approval.
+// insert creates a quest and returns it through view, as every route shows
+// it; a new quest has no completions, so it is never awaiting approval.
 func (s *QuestService) insert(ctx context.Context, householdID uuid.UUID, libraryID *uuid.UUID, v validQuest) (QuestView, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -804,15 +835,14 @@ func (s *QuestService) insert(ctx context.Context, householdID uuid.UUID, librar
 		StreakBonus:   v.streakBonus,
 		MinAge:        v.minAge,
 		MaxAge:        v.maxAge,
+		// A new quest is a normal one until event input is accepted.
+		EventStartDate: pgtype.Date{},
+		EventEndDate:   pgtype.Date{},
 	})
 	if err != nil {
 		return QuestView{}, fmt.Errorf("create quest: %w", err)
 	}
-	views := []QuestView{{HouseholdQuest: quest}}
-	if err := addIneligible(ctx, s.q, householdID, views); err != nil {
-		return QuestView{}, err
-	}
-	return views[0], nil
+	return s.view(ctx, quest)
 }
 
 // validQuest is a QuestInput that passed validateQuest. A library copy

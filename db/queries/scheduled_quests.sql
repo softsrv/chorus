@@ -7,13 +7,15 @@
 -- Stores a schedule of one of the household's quests for one of its
 -- members. The quest and the member are read only from this household: a
 -- quest or member of another household (or none) matches no row and nothing
--- is written. Returns the schedule with the quest's and member's names.
+-- is written, and neither does an event quest (event_start_date set): event
+-- quests are never scheduled. Returns the schedule with the quest's and member's names.
 WITH ins AS (
     INSERT INTO quest_schedules (id, household_id, quest_id, member_id, start_date, repeat)
     SELECT sqlc.arg(id)::uuid, q.household_id, q.id, m.id, sqlc.arg(start_date)::date, sqlc.arg(repeat)::boolean
     FROM household_quests q
     JOIN family_members m ON m.household_id = q.household_id
     WHERE q.household_id = sqlc.arg(household_id)::uuid AND q.id = sqlc.arg(quest_id)::uuid
+      AND q.event_start_date IS NULL
       AND m.id = sqlc.arg(member_id)::uuid
     RETURNING id, household_id, quest_id, member_id, start_date, repeat, created_at
 )
@@ -33,6 +35,11 @@ JOIN household_quests q ON q.household_id = s.household_id AND q.id = s.quest_id
 JOIN family_members m ON m.household_id = s.household_id AND m.id = s.member_id
 WHERE s.household_id = sqlc.arg(household_id)
 ORDER BY s.start_date, s.created_at, s.id;
+
+-- name: CountQuestSchedules :one
+-- How many schedules, one-off or repeated, the household has for one quest.
+SELECT count(*) FROM quest_schedules
+WHERE household_id = sqlc.arg(household_id) AND quest_id = sqlc.arg(quest_id);
 
 -- name: DeleteQuestSchedule :execrows
 DELETE FROM quest_schedules
@@ -129,7 +136,9 @@ FOR UPDATE;
 -- quest each time the quest is free at a pass, so the quest's own cooldown
 -- (available_at, set from repeat_days when it is marked done) is its cadence
 -- and the schedule stores no interval. schedule_id, when set, narrows it to
--- that one schedule. Of several schedules of one quest the one with the
+-- that one schedule. A schedule of an event quest (event_start_date set) is
+-- never due: a stale row, left from before the quest became an event or
+-- written around the service, is inert. Of several schedules of one quest the one with the
 -- latest date wins (then the earliest created): after missed midnights the
 -- claim is for local_date, so the schedule nearest it is the one assigned and
 -- a one-off dated on an earlier missed day ends with its day.
@@ -142,6 +151,7 @@ WHERE s.household_id = sqlc.arg(household_id)::uuid
   AND s.start_date <= sqlc.arg(local_date)::date
   AND (s.repeat OR sqlc.narg(after_date)::date IS NULL OR s.start_date > sqlc.narg(after_date)::date)
   AND (sqlc.narg(schedule_id)::uuid IS NULL OR s.id = sqlc.narg(schedule_id)::uuid)
+  AND q.event_start_date IS NULL
   AND q.claimed_by IS NULL
   AND (q.available_at IS NULL OR q.available_at <= sqlc.arg(now)::timestamptz)
   AND quest_age_eligible(m.birthday, h.timezone, q.min_age, q.max_age)
@@ -153,7 +163,9 @@ ORDER BY s.quest_id, s.start_date DESC, s.created_at, s.id;
 -- or resting. A schedule skipped because the member is outside the quest's
 -- age range is kept for the admin to see; it is never due again, since its
 -- date is now at or before the household's last rollover date. A repeated
--- schedule is never deleted here: it stays until the admin removes it.
+-- schedule is never deleted here: it stays until the admin removes it. A
+-- one-off of an event quest is not deleted either (ListDueSchedules never
+-- judged it).
 DELETE FROM quest_schedules s
 USING household_quests q, family_members m, households h
 WHERE s.household_id = sqlc.arg(household_id)::uuid
@@ -161,6 +173,7 @@ WHERE s.household_id = sqlc.arg(household_id)::uuid
   AND q.household_id = s.household_id AND q.id = s.quest_id
   AND m.household_id = s.household_id AND m.id = s.member_id
   AND h.id = s.household_id
+  AND q.event_start_date IS NULL
   AND s.start_date <= sqlc.arg(local_date)::date
   AND (sqlc.narg(after_date)::date IS NULL OR s.start_date > sqlc.narg(after_date)::date)
   AND (sqlc.narg(schedule_id)::uuid IS NULL OR s.id = sqlc.narg(schedule_id)::uuid)
@@ -175,12 +188,14 @@ ON CONFLICT (household_id) DO UPDATE
 SET last_rollover_date = GREATEST(household_quest_rollovers.last_rollover_date, EXCLUDED.last_rollover_date);
 
 -- name: ListMemberUpcomingSchedules :many
--- The member's schedules with quest details, filtered by household_id and member_id.
+-- The member's schedules with quest details, filtered by household_id and
+-- member_id. Event quests (event_start_date set) are never listed.
 SELECT s.id, s.household_id, s.quest_id, s.member_id, s.start_date, s.repeat, s.created_at,
        q.name AS quest_name, q.available_at
 FROM quest_schedules s
 JOIN household_quests q ON q.household_id = s.household_id AND q.id = s.quest_id
 JOIN family_members m ON m.household_id = s.household_id AND m.id = s.member_id
 WHERE s.household_id = sqlc.arg(household_id) AND s.member_id = sqlc.arg(member_id)
+  AND q.event_start_date IS NULL
 ORDER BY s.start_date, q.name, s.id;
 

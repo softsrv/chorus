@@ -48,8 +48,9 @@ type Querier interface {
 	ApproveRewardRedemption(ctx context.Context, arg ApproveRewardRedemptionParams) (RewardRedemption, error)
 	// Assigns a quest to the member a schedule names, at now (the rollover's
 	// instant, or the moment a schedule for today is stored), under ClaimQuest's
-	// rules: the quest is not held, not resting (available_at at or before now)
-	// and the member, read only from this household, is within its age range. The
+	// rules: the quest is not held, not resting (available_at at or before now),
+	// an event quest is inside its window at now (quest_event_state) and the
+	// member, read only from this household, is within its age range. The
 	// quest is left as Accept leaves it: claimed_by and claimed_at set,
 	// claim_expires_at the household-local midnight ending the day of now. No row
 	// when the quest is not free. The caller holds the household's member locks.
@@ -68,7 +69,10 @@ type Querier interface {
 	// points move. As on reject, a quest whose running cooldown a cancelled
 	// completion started (the quest's completed_at is its done_at, available_at
 	// still ahead) is available again right away: the chore was never approved,
-	// so it does not sit resting. Cooldowns started by anyone else stay. The
+	// so it does not sit resting. An event quest whose completion was cancelled
+	// (completed_at is its done_at) is reopened the same way even when its window
+	// has since ended: completed_at is cleared, so it is not done, and ClaimQuest
+	// still refuses it outside the window. Cooldowns started by anyone else stay. The
 	// completions are locked after the caller's lock on the member row (member
 	// first, the order Approve uses).
 	CancelMemberPendingCompletions(ctx context.Context, arg CancelMemberPendingCompletionsParams) error
@@ -91,9 +95,10 @@ type Querier interface {
 	// the quest's age range (quest_age_eligible, in the household's timezone: no
 	// birthday or no limits always pass), read only from this household's
 	// members; a member out of range, or not in this household, gets no row.
-	// Accepting stamps claim_expires_at: the household-local midnight that ends
-	// today (quest_claim_expires_at), after which the expiry sweep returns the
-	// quest to the pool.
+	// An event quest is claimable only inside its window (quest_event_state at
+	// NOW() is 'none' or 'open'). Accepting stamps claim_expires_at: the
+	// household-local midnight that ends today (quest_claim_expires_at), after
+	// which the expiry sweep returns the quest to the pool.
 	ClaimQuest(ctx context.Context, arg ClaimQuestParams) (HouseholdQuest, error)
 	// Clears the selection's refusal after a good call on its calendar, when that
 	// call used the setter's current credential. Only that selection: another
@@ -103,6 +108,8 @@ type Querier interface {
 	// statement, so all are cleared or none.
 	ClearHouseholdCalendarRefusalsBySetter(ctx context.Context, setBy uuid.UUID) (int64, error)
 	CountHouseholdQuestsByIDs(ctx context.Context, arg CountHouseholdQuestsByIDsParams) (int64, error)
+	// How many schedules, one-off or repeated, the household has for one quest.
+	CountQuestSchedules(ctx context.Context, arg CountQuestSchedulesParams) (int64, error)
 	CountRecentPasswordResetsByEmail(ctx context.Context, email string) (int64, error)
 	CountRecentVerificationCodesByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
 	// Every event query is scoped by household_id; see quests.sql.
@@ -114,7 +121,8 @@ type Querier interface {
 	CreateHousehold(ctx context.Context, arg CreateHouseholdParams) (Household, error)
 	CreateHouseholdCombo(ctx context.Context, arg CreateHouseholdComboParams) (Combo, error)
 	// min_age and max_age are the quest's inclusive age limits; NULL is no limit
-	// on that side.
+	// on that side. event_start_date and event_end_date are the household-local
+	// dates of a special event quest, both or neither (the table's CHECKs).
 	CreateHouseholdQuest(ctx context.Context, arg CreateHouseholdQuestParams) (HouseholdQuest, error)
 	CreateHouseholdReward(ctx context.Context, arg CreateHouseholdRewardParams) (HouseholdReward, error)
 	// Scheduled quests: the admin's one-off and repeated schedules and the per-household
@@ -124,7 +132,8 @@ type Querier interface {
 	// Stores a schedule of one of the household's quests for one of its
 	// members. The quest and the member are read only from this household: a
 	// quest or member of another household (or none) matches no row and nothing
-	// is written. Returns the schedule with the quest's and member's names.
+	// is written, and neither does an event quest (event_start_date set): event
+	// quests are never scheduled. Returns the schedule with the quest's and member's names.
 	CreateQuestSchedule(ctx context.Context, arg CreateQuestScheduleParams) (CreateQuestScheduleRow, error)
 	// A member's request to redeem a reward, waiting for the administrator, with
 	// the reward's description and cost snapshotted. A request for a reward the
@@ -149,7 +158,9 @@ type Querier interface {
 	// or resting. A schedule skipped because the member is outside the quest's
 	// age range is kept for the admin to see; it is never due again, since its
 	// date is now at or before the household's last rollover date. A repeated
-	// schedule is never deleted here: it stays until the admin removes it.
+	// schedule is never deleted here: it stays until the admin removes it. A
+	// one-off of an event quest is not deleted either (ListDueSchedules never
+	// judged it).
 	DeleteFinishedSchedules(ctx context.Context, arg DeleteFinishedSchedulesParams) (int64, error)
 	// Returns the deleted row so its token can be revoked at Google afterwards.
 	DeleteGoogleCalendarConnectionByUser(ctx context.Context, userID uuid.UUID) (GoogleCalendarConnection, error)
@@ -206,8 +217,14 @@ type Querier interface {
 	GetHouseholdForMember(ctx context.Context, arg GetHouseholdForMemberParams) (GetHouseholdForMemberRow, error)
 	GetHouseholdMember(ctx context.Context, arg GetHouseholdMemberParams) (HouseholdMember, error)
 	GetHouseholdQuest(ctx context.Context, arg GetHouseholdQuestParams) (HouseholdQuest, error)
-	// One quest with awaiting_approval and participants, as ListHouseholdQuests
-	// reads it.
+	// One quest with awaiting_approval, participants, event_state and event_done,
+	// as ListHouseholdQuests reads it, and the one read every quest the service
+	// returns goes through (QuestService.view). event_state is
+	// quest_event_state at NOW() in the household's timezone: 'none' (no dates),
+	// 'before', 'open' or 'ended'. event_done: an event quest with a completion
+	// on it (completed_at set) that nobody holds; a completion still pending
+	// counts, and the callers show awaiting_approval ahead of it. A re-date that
+	// reopens the quest clears completed_at, so it stops being done.
 	GetHouseholdQuestView(ctx context.Context, arg GetHouseholdQuestViewParams) (GetHouseholdQuestViewRow, error)
 	GetHouseholdReward(ctx context.Context, arg GetHouseholdRewardParams) (HouseholdReward, error)
 	// The household's local date at now and the last date it rolled over (NULL
@@ -280,7 +297,9 @@ type Querier interface {
 	// quest each time the quest is free at a pass, so the quest's own cooldown
 	// (available_at, set from repeat_days when it is marked done) is its cadence
 	// and the schedule stores no interval. schedule_id, when set, narrows it to
-	// that one schedule. Of several schedules of one quest the one with the
+	// that one schedule. A schedule of an event quest (event_start_date set) is
+	// never due: a stale row, left from before the quest became an event or
+	// written around the service, is inert. Of several schedules of one quest the one with the
 	// latest date wins (then the earliest created): after missed midnights the
 	// claim is for local_date, so the schedule nearest it is the one assigned and
 	// a one-off dated on an earlier missed day ends with its day.
@@ -309,6 +328,7 @@ type Querier interface {
 	ListHouseholdCombos(ctx context.Context, householdID uuid.UUID) ([]Combo, error)
 	// awaiting_approval: the quest has a completion waiting for the administrator.
 	// participants: the members on the quest when it is shared, earliest first.
+	// event_state and event_done: see GetHouseholdQuestView.
 	ListHouseholdQuests(ctx context.Context, arg ListHouseholdQuestsParams) ([]ListHouseholdQuestsRow, error)
 	ListHouseholdRewards(ctx context.Context, householdID uuid.UUID) ([]HouseholdReward, error)
 	// Households, after after_id in id order and at most max_rows, that have a
@@ -333,7 +353,8 @@ type Querier interface {
 	// the description and cost snapshotted on the request, so editing or
 	// deleting the reward later never changes the history.
 	ListMemberRewardHistory(ctx context.Context, arg ListMemberRewardHistoryParams) ([]RewardRedemption, error)
-	// The member's schedules with quest details, filtered by household_id and member_id.
+	// The member's schedules with quest details, filtered by household_id and
+	// member_id. Event quests (event_start_date set) are never listed.
 	ListMemberUpcomingSchedules(ctx context.Context, arg ListMemberUpcomingSchedulesParams) ([]ListMemberUpcomingSchedulesRow, error)
 	// Completions waiting for approval, one row each, oldest mark-done first,
 	// with the chore's name, current points and teamwork bonus, the member who
@@ -430,7 +451,14 @@ type Querier interface {
 	// matches no row and writes nothing, and neither does a quest whose claim has
 	// run out (claim_expires_at at or before now, the end of the day it was
 	// accepted), even before the sweep has released it: no completion, no streak
-	// step. No points move here. The caller holds
+	// step. An event quest must be inside its window (quest_event_state at now
+	// is 'none' or 'open'): a hold left from before a re-date that now lies
+	// outside the window matches no row either, and neither does a quest the
+	// window has closed on. For an event quest available_at is not a cooldown:
+	// it is the close of the window (quest_event_end_at), so the quest is done
+	// and closed with nothing to refresh it, and no streak is stepped (an event
+	// has no member_quest_streaks row; its completion's streak counts are NULL,
+	// as for a completion recorded before streaks). No points move here. The caller holds
 	// the row locks of every member on the quest and then the quest's row lock
 	// (LockHouseholdQuest, a statement of its own), so the participants recorded
 	// and cleared here are the committed ones.
@@ -461,8 +489,6 @@ type Querier interface {
 	// inside one transaction this agrees with ShareQuest's and MarkQuestDone's
 	// own expiry checks. A quest not in this household gets no row.
 	QuestClaimLapsed(ctx context.Context, arg QuestClaimLapsedParams) (bool, error)
-	// Whether the quest has a completion waiting for the administrator.
-	QuestHasPendingCompletion(ctx context.Context, arg QuestHasPendingCompletionParams) (bool, error)
 	// Check whether a member of a household is age-eligible for a quest in that
 	// household. Returns quest_age_eligible using the household timezone and quest
 	// age limits. Filters family_members, households and household_quests by
@@ -534,7 +560,11 @@ type Querier interface {
 	// Rejects one pending completion: no points. If it started the quest's
 	// running cooldown (the quest's completed_at is its done_at) and that
 	// cooldown has not ended, the cooldown is cancelled so the chore is available
-	// again right away. Other completions and the quest's holder are untouched.
+	// again right away. An event quest (event_start_date set) whose completed_at
+	// is that done_at is reopened whether or not its window has closed: completed_at
+	// is cleared (it is not done) and available_at is now, so it is claimable
+	// inside the window and, by ClaimQuest's window rule, not after it. Other
+	// completions and the quest's holder are untouched.
 	RejectCompletion(ctx context.Context, arg RejectCompletionParams) (RejectCompletionRow, error)
 	RejectRewardRedemption(ctx context.Context, arg RejectRewardRedemptionParams) (RewardRedemption, error)
 	// Re-arms first-sign-in provisioning for a user who has no household left.
@@ -598,6 +628,24 @@ type Querier interface {
 	// paid from the quest as it stands when it is approved. A new age range
 	// applies from the next accept or share: a member who already holds or is on
 	// the quest keeps it.
+	//
+	// When the event dates change (the stored pair IS DISTINCT FROM the new
+	// one), the quest's done state follows them:
+	//   a. no completion is pending: completed_at and available_at are cleared,
+	//      so the quest is open again inside its new window (a normal quest
+	//      resting on a cooldown is reopened the same way);
+	//   b. a completion is pending and the new dates are set: completed_at stays
+	//      and available_at moves to the close of the NEW window
+	//      (quest_event_end_at), so ClaimQuest cannot reopen it and
+	//      RejectCompletion's completed_at = done_at AND available_at > NOW()
+	//      match still holds (the caller checks the new end is today or later);
+	//   c. a completion is pending and the new dates are NULL (turned into a
+	//      normal quest): completed_at stays and available_at is the normal
+	//      cooldown for the new repeat_days (quest_next_available_at).
+	// With the dates unchanged, completed_at and available_at are untouched. The
+	// pending completion is read in the same statement; the caller holds the
+	// quest's row lock first (LockHouseholdQuest, a statement of its own), so a
+	// mark-done that committed while it waited is seen.
 	UpdateHouseholdQuest(ctx context.Context, arg UpdateHouseholdQuestParams) (HouseholdQuest, error)
 	UpdateHouseholdReward(ctx context.Context, arg UpdateHouseholdRewardParams) (HouseholdReward, error)
 	UpdatePasswordHash(ctx context.Context, arg UpdatePasswordHashParams) error

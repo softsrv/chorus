@@ -30,6 +30,8 @@ type legacyWorld struct {
 	ctx               context.Context
 	pool              *pgxpool.Pool
 	hh, quest, member uuid.UUID
+	// current is set once the migrations after 000027 are applied.
+	current bool
 }
 
 // newLegacyWorld is a scratch schema migrated through version through, with
@@ -144,8 +146,25 @@ func (w *legacyWorld) reject(id uuid.UUID) {
 
 func intp(n int) *int { return &n }
 
+// migrateCurrent applies every migration after 000027, once: MarkQuestDone is
+// today's query, and reads columns later migrations added (000031's event
+// dates). The streak rules under test are 000027's and unchanged by them.
+func (w *legacyWorld) migrateCurrent() {
+	w.t.Helper()
+	if w.current {
+		return
+	}
+	for _, p := range loadMigrationPairs(w.t) {
+		if p.version > 27 {
+			applyUps(w.t, w.pool, []migrationPair{p})
+		}
+	}
+	w.current = true
+}
+
 func (w *legacyWorld) markDone() uuid.UUID {
 	w.t.Helper()
+	w.migrateCurrent()
 	w.exec("hold quest", `UPDATE household_quests SET claimed_by = $2, claimed_at = NOW(), claim_expires_at = NOW() + interval '1 hour' WHERE id = $1`, w.quest, w.member)
 	id := uuid.New()
 	if _, err := db.New(w.pool).MarkQuestDone(w.ctx, db.MarkQuestDoneParams{HouseholdID: w.hh, ID: w.quest, MemberID: w.member, CompletionID: id}); err != nil {
