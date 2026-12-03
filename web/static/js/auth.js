@@ -169,7 +169,7 @@ export async function verifyEmailView(token) {
   } catch (err) {
     appRoot().replaceChildren(el('div', { class: 'max-w-md mx-auto' }, card('Verification failed',
       alertBox('error', err.message),
-      el('a', { class: 'btn', href: '/', text: 'Back to sign in' }))));
+      el('a', { class: 'btn', href: '/dev/', text: 'Back to sign in' }))));
   }
 }
 

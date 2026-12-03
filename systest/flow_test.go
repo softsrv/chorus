@@ -12,12 +12,13 @@ import (
 )
 
 const (
-	scriptPath     = "/static/js/app.js"
-	stylesheetPath = "/static/css/dist/app.css"
+	appScriptPath  = "/js/app.js"
+	scriptPath     = "/dev/js/app.js"
+	stylesheetPath = "/dev/css/dist/app.css"
 )
 
-// staticRef matches every src="/static/..." and href="/static/..." on a page.
-var staticRef = regexp.MustCompile(`(?:src|href)="(/static/[^"]+)"`)
+// localRef matches every root-relative src="/..." and href="/..." on a page.
+var localRef = regexp.MustCompile(`(?:src|href)="(/[^/"][^"]*)"`)
 
 // TestSystem_CoreFlow drives the started app the way a new user does,
 // against a freshly migrated database of its own with no users: health and
@@ -48,48 +49,59 @@ func TestSystem_CoreFlow(t *testing.T) {
 		}
 	})
 
-	t.Run("web client", func(t *testing.T) {
+	t.Run("web pages", func(t *testing.T) {
 		// The app runs from an empty directory, so every asset comes from
-		// the embedded filesystem of the binary or image under test.
-		index := app.do("GET", "/", "", nil).expect(t, "GET /", http.StatusOK)
-		page := string(index.Body)
-		if !strings.Contains(page, "<title>Chorus</title>") {
-			t.Fatalf("GET / is not the app's page:\n%s", page)
-		}
-
-		// Every /static asset the page links must be linked and must load.
-		linked := map[string]bool{}
-		for _, m := range staticRef.FindAllStringSubmatch(page, -1) {
-			linked[m[1]] = true
-		}
-		for _, want := range []string{scriptPath, stylesheetPath} {
-			if !linked[want] {
-				t.Fatalf("GET / does not reference %s:\n%s", want, page)
+		// the embedded filesystem of the binary or image under test. The
+		// family app is the site root; the web test client is under /dev/.
+		for _, pg := range []struct {
+			path, mark string
+			want       []string
+		}{
+			{"/", "<title>Chorus · Family quests</title>", []string{appScriptPath}},
+			{"/verify-email?token=x", "<title>Chorus · Family quests</title>", []string{appScriptPath}},
+			{"/dev/", "API test client", []string{scriptPath, stylesheetPath}},
+		} {
+			index := app.do("GET", pg.path, "", nil).expect(t, "GET "+pg.path, http.StatusOK)
+			page := string(index.Body)
+			if !strings.Contains(page, pg.mark) {
+				t.Fatalf("GET %s is not the expected page:\n%s", pg.path, page)
 			}
-		}
-		paths := make([]string, 0, len(linked))
-		for p := range linked {
-			paths = append(paths, p)
-		}
-		sort.Strings(paths)
 
-		// Every linked asset is asserted in both modes, the generated
-		// stylesheet included: the image builds it in its Dockerfile, and
-		// binary mode needs it built before TestMain embeds it (make
-		// test-system and CI run `make tailwind` first). A missing stylesheet
-		// fails here rather than being skipped.
-		for _, p := range paths {
-			if p == stylesheetPath && os.Getenv("SYSTEST_IMAGE") == "" {
-				if _, err := os.Stat("../web/static/css/dist/app.css"); err != nil {
-					t.Errorf("binary mode: web/static/css/dist/app.css is not built, so the binary under test cannot serve %s; run `make test-system` (it runs `make tailwind` first): %v", p, err)
+			// Every local asset the page links must load, and the page must
+			// link the ones it needs.
+			linked := map[string]bool{}
+			for _, m := range localRef.FindAllStringSubmatch(page, -1) {
+				linked[m[1]] = true
+			}
+			for _, want := range pg.want {
+				if !linked[want] {
+					t.Fatalf("GET %s does not reference %s:\n%s", pg.path, want, page)
 				}
 			}
-			r := app.do("GET", p, "", nil).expect(t, "GET "+p, http.StatusOK)
-			if len(r.Body) == 0 {
-				t.Fatalf("GET %s returned an empty body", p)
+			paths := make([]string, 0, len(linked))
+			for p := range linked {
+				paths = append(paths, p)
 			}
-			if p == stylesheetPath && !strings.HasPrefix(r.Header.Get("Content-Type"), "text/css") {
-				t.Fatalf("GET %s Content-Type = %q, want text/css", p, r.Header.Get("Content-Type"))
+			sort.Strings(paths)
+
+			// Every linked asset is asserted in both modes, the generated
+			// stylesheet included: the image builds it in its Dockerfile, and
+			// binary mode needs it built before TestMain embeds it (make
+			// test-system and CI run `make tailwind` first). A missing
+			// stylesheet fails here rather than being skipped.
+			for _, p := range paths {
+				if p == stylesheetPath && os.Getenv("SYSTEST_IMAGE") == "" {
+					if _, err := os.Stat("../web/static/css/dist/app.css"); err != nil {
+						t.Errorf("binary mode: web/static/css/dist/app.css is not built, so the binary under test cannot serve %s; run `make test-system` (it runs `make tailwind` first): %v", p, err)
+					}
+				}
+				r := app.do("GET", p, "", nil).expect(t, "GET "+p, http.StatusOK)
+				if len(r.Body) == 0 {
+					t.Fatalf("GET %s returned an empty body", p)
+				}
+				if p == stylesheetPath && !strings.HasPrefix(r.Header.Get("Content-Type"), "text/css") {
+					t.Fatalf("GET %s Content-Type = %q, want text/css", p, r.Header.Get("Content-Type"))
+				}
 			}
 		}
 	})

@@ -172,6 +172,77 @@ export function verifyView(root, { onVerified, onSignOut }) {
         h('p', { class: 'auth-foot' }, h('button', { class: 'link-btn', type: 'button', text: 'Sign out', onclick: onSignOut }))))));
 }
 
+// ── Emailed links ─────────────────────────────────────────────────────────
+// app.js takes the token out of the address bar before these run, so a
+// reload lands here with no token and gets the "ask for a new link" card.
+
+// verifyLinkView spends an emailed verification token, which also signs the
+// grown-up in on this device. Resolves true once signed in.
+export async function verifyLinkView(root, token) {
+  if (!token) { linkTroubleView(root, 'verify'); return false; }
+  mount(root, linkPage('💌', 'Checking your link…', h('p', { class: 'muted center', text: 'Just a moment.' })));
+  try {
+    setTokens(await publicApi('POST', '/auth/verify-email', { token, device_name: DEVICE_NAME }));
+  } catch (err) {
+    linkTroubleView(root, 'verify', err);
+    return false;
+  }
+  toast('Email verified! Welcome to Chorus. 🎉', 'good');
+  return true;
+}
+
+// resetView sets a new password with an emailed reset token. The server signs
+// out every device, so this one forgets its session too.
+export function resetView(root, token) {
+  if (!token) { linkTroubleView(root, 'reset'); return; }
+  const formError = h('div', { class: 'form-error hidden', attrs: { role: 'alert' } });
+  const password = field('New password', input({ name: 'password', type: 'password', autocomplete: 'new-password', required: true, minLength: 8, maxLength: 72 }), 'At least 8 characters.');
+  const submit = h('button', { class: 'btn btn-big btn-block btn-grape', type: 'submit', text: 'Save my new password' });
+  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => { e.preventDefault(); busy(submit, send); } }, formError, password, submit);
+  async function send() {
+    formError.classList.add('hidden');
+    password.setError('');
+    try {
+      await publicApi('POST', '/auth/reset-password', { token, password: password.querySelector('input').value });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 422) password.setError(sentence(err.fields.password || errorText(err)));
+      else if (err instanceof ApiError && err.status === 400) linkTroubleView(root, 'reset', err);
+      else { formError.textContent = errorText(err); formError.classList.remove('hidden'); }
+      return;
+    }
+    clearTokens();
+    toast('Password changed! Sign in with your new one. 🔐', 'good');
+    go('#/signin');
+  }
+  mount(root, linkPage('🔑', 'Choose a new password', h('p', { class: 'sub', text: 'Pick something you’ll remember. This signs you out everywhere else.' }), form));
+  password.querySelector('input').focus();
+}
+
+// linkTroubleView explains a missing, used or expired emailed link. A refused
+// token is a 400; anything else (say, no connection) shows its own message.
+function linkTroubleView(root, kind, err) {
+  const refused = !err || (err instanceof ApiError && err.status === 400);
+  const why = refused
+    ? (kind === 'verify'
+      ? 'It may have expired or already been used. Sign in, and if your email still needs checking you can send yourself a fresh link.'
+      : 'Reset links work once and expire after a while. Ask for a new one and we’ll email it right over.')
+    : errorText(err);
+  const action = kind === 'verify'
+    ? h('a', { class: 'btn btn-big btn-block btn-grape', href: '#/signin', text: 'Go to sign in' })
+    : h('a', { class: 'btn btn-big btn-block btn-grape', href: '#/forgot', text: 'Send me a new link' });
+  mount(root, linkPage('🙈', refused ? 'That link didn’t work' : 'We couldn’t check your link', h('p', { class: 'muted center', text: why }), action));
+}
+
+function linkPage(icon, title, ...body) {
+  return h('div', { class: 'page narrow' },
+    h('header', { class: 'topbar' }, brand()),
+    h('main', { class: 'auth-wrap' },
+      h('div', { class: 'card auth-card' },
+        h('div', { class: 'auth-emoji' }, emoji(icon)),
+        h('h1', { text: title }),
+        ...body)));
+}
+
 export async function signOut() {
   try { await api('POST', '/auth/logout'); } catch { /* signing out anyway */ }
   clearTokens();

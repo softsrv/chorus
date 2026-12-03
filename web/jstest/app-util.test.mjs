@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BUDDIES, COLORS, agoText, defaultLook, greeting, historyText, lookFor, nextGoal, partitionQuests,
+  BUDDIES, COLORS, agoText, defaultLook, emailLinkRoute, greeting, historyText, lookFor, nextGoal, partitionQuests,
   plural, questIcon, repeatText, rewardIcon, whenText,
 } from '../app/js/util.js';
 
@@ -91,4 +91,13 @@ test('small words', () => {
   assert.equal(historyText({ kind: 'streak', reason: 'streak: Feed the cat 4' }), '4 in a row: Feed the cat');
   assert.equal(historyText({ kind: 'reward', reason: 'Redeemed: Pizza night' }), 'Got Pizza night');
   assert.equal(historyText({ kind: 'quest', reason: 'Feed the cat' }), 'Feed the cat');
+});
+
+test('emailLinkRoute maps emailed link paths to hash routes and keeps the token', () => {
+  assert.deepEqual(emailLinkRoute('/verify-email', '?token=abc-123_'), { hash: '#/verify', token: 'abc-123_' });
+  assert.deepEqual(emailLinkRoute('/reset-password', '?token=xyz'), { hash: '#/reset', token: 'xyz' });
+  assert.deepEqual(emailLinkRoute('/forgot-password', ''), { hash: '#/forgot', token: '' });
+  assert.deepEqual(emailLinkRoute('/verify-email', ''), { hash: '#/verify', token: '' });
+  assert.equal(emailLinkRoute('/', '?token=abc'), null);
+  assert.equal(emailLinkRoute('/toString', ''), null);
 });

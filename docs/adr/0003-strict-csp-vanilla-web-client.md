@@ -23,7 +23,7 @@ Single Page Application (SPA) frameworks (React, Vue, Angular) and heavy client 
    - Section modules import flat utility modules (`api.js`, `state.js`, `dom.js`) but never import `app.js`.
    - Web client scripts remain strictly within `web/` and do not leak into backend packages.
 
-The family app (`web/app/`, served at `/app/`) is held to the same decision: vanilla ES modules, no framework or bundler, hand-written CSS (no Tailwind build), fonts self-hosted because `font-src` is `'self'`, and API data inserted with `textContent` only. Per-element animation delays and progress widths are set through the CSSOM (`el.style.x = …`), which the CSP allows; `style=` attributes are not.
+The family app (`web/app/`, served at the site root) is held to the same decision: vanilla ES modules, no framework or bundler, hand-written CSS (no Tailwind build), fonts self-hosted because `font-src` is `'self'`, and API data inserted with `textContent` only. Per-element animation delays and progress widths are set through the CSSOM (`el.style.x = …`), which the CSP allows; `style=` attributes are not.
 
 ## Consequences
 

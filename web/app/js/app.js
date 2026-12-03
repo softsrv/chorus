@@ -2,18 +2,20 @@
 //
 //   #/            landing (signed out) or the member picker (signed in)
 //   #/signin, #/signup, #/forgot
+//   #/verify, #/reset   emailed links (/verify-email, /reset-password)
 //   #/home        who's here? (member picker)
 //   #/m/<id>      one family member's page
 //   #/grownups[/<tab>]
 import { api, hasStoredSession, refresh, session } from './api.js';
 import { h, mount } from './dom.js';
-import { authView, forgotView, landingView, signOut, verifyView } from './auth.js';
+import { authView, forgotView, landingView, resetView, signOut, verifyLinkView, verifyView } from './auth.js';
 import { homeView } from './home.js';
 import { memberView, stopMemberPolling } from './member.js';
 import { grownupsView } from './grownups.js';
 import { empty, errorText, loading } from './ui.js';
 import { resetStore, store } from './store.js';
 import { go, onNavigate, route } from './nav.js';
+import { emailLinkRoute } from './util.js';
 
 const root = document.getElementById('app');
 const PUBLIC = new Set(['', 'signin', 'signup', 'forgot']);
@@ -27,6 +29,23 @@ async function loadFamily() {
   store.household = hh;
   const members = await api('GET', `/households/${hh.id}/family-members`);
   store.members = members.items || [];
+}
+
+// An emailed link opens a real path (/verify-email?token=…). Keep its token
+// in memory only and swap the URL for the hash route, so the token leaves the
+// address bar and browser history.
+let linkToken = '';
+const emailLink = emailLinkRoute(location.pathname, location.search);
+if (emailLink) {
+  linkToken = emailLink.token;
+  history.replaceState(null, '', `/${emailLink.hash}`);
+}
+
+// takeLinkToken hands the emailed token to one view: it is single use.
+function takeLinkToken() {
+  const token = linkToken;
+  linkToken = '';
+  return token;
 }
 
 let restoring = null;
@@ -44,6 +63,19 @@ async function render() {
   stopMemberPolling();
   const { name, args } = route();
   window.scrollTo(0, 0);
+
+  // Emailed links work whoever is signed in here: verifying signs in as that
+  // grown-up, and a reset signs every device out.
+  if (name === 'verify') {
+    resetStore();
+    if (await verifyLinkView(root, takeLinkToken())) go('#/home');
+    return;
+  }
+  if (name === 'reset') {
+    resetStore();
+    resetView(root, takeLinkToken());
+    return;
+  }
 
   const signedIn = await ensureSession();
   if (!signedIn) {

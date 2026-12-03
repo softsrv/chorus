@@ -37,11 +37,11 @@ The core application packages implement business logic, HTTP routing, and data a
   - `internal/archtest`: Architectural boundary tests enforcing allowed import rules
 
 ### 3. `web`
-The web client (`web/static/`) is an embedded vanilla-JS web test client (HTML and vanilla JS modules, with no frontend frameworks), served at `/`.
+The web client (`web/static/`) is an embedded vanilla-JS web test client (HTML and vanilla JS modules, with no frontend frameworks), served under `/dev/` in development only (its own views use `/dev/account`, `/dev/verify-email`, `/dev/reset-password`, `/dev/forgot-password`). Production (`APP_ENV=production`) does not serve it.
 
-The family app (`web/app/`) is the designed, kid-friendly web UI, served at `/app/` with hash routing (`#/home`, `#/m/<member>`, `#/grownups/<tab>`). It follows the same rules as the test client: vanilla ES modules, hand-written CSS, self-hosted fonts, no build step, and the same strict CSP.
+The family app (`web/app/`) is the designed, kid-friendly web UI and the site itself: its page is served at `/` with hash routing (`#/home`, `#/m/<member>`, `#/grownups/<tab>`), and its assets at `/css/`, `/js/`, `/fonts/` and `/icon.svg` (`web.AppAssetPaths`). Emailed links (`/verify-email?token=…`, `/reset-password?token=…`, `/forgot-password`) open the same page; the app moves the token into memory, replaces the URL with `#/verify`, `#/reset` or `#/forgot`, and spends the token at the API. The old `/app/` address redirects to `/`. It follows the same rules as the test client: vanilla ES modules, hand-written CSS, self-hosted fonts, no build step, and the same strict CSP.
 - In development, assets are served from disk.
-- In production, assets are embedded directly into the Go application binary.
+- In production, the family app's assets are embedded directly into the Go application binary; the test client is not served.
 
 ## System Testing (`systest`)
 

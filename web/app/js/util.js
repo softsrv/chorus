@@ -264,3 +264,13 @@ export function sortVacations(items, today) {
     return a === 'past' ? y.end_date.localeCompare(x.end_date) : x.start_date.localeCompare(y.start_date);
   });
 }
+
+// Emailed links land on real paths (so native apps can claim them as
+// universal links). emailLinkRoute maps one to the app's hash route and the
+// link's token ('' when it has none), or returns null for any other path.
+const EMAIL_LINKS = { '/verify-email': '#/verify', '/reset-password': '#/reset', '/forgot-password': '#/forgot' };
+export function emailLinkRoute(pathname, search) {
+  const hash = Object.hasOwn(EMAIL_LINKS, pathname) ? EMAIL_LINKS[pathname] : null;
+  if (!hash) return null;
+  return { hash, token: new URLSearchParams(search).get('token') || '' };
+}

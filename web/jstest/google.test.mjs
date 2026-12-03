@@ -206,11 +206,11 @@ test('CLM-2: a GIS credential is exchanged at POST /auth/google, tokens are stor
   assert.equal(posted[0].body.id_token, 'tok');
   assert.equal(posted[0].body.device_name, 'Web test client');
   assert.equal(sessionStorage.getItem(REFRESH_KEY), 'fake-refresh', 'setTokens stored the pair');
-  assert.deepEqual(replaced, ['/'], 'goHome ran (in-page route change to /)');
+  assert.deepEqual(replaced, ['/dev/'], 'goHome ran (in-page route change to /dev/)');
   assert.ok(calls.some((c) => c.method === 'GET' && c.path === '/households'), 'boot rendered the signed-in home');
   assert.equal(buttonSlots().length, 0, 'left the sign-in view');
   assert.equal(window.location, undefined, 'window.location never assigned');
-  assert.equal(location.pathname, '/', 'no full-page navigation');
+  assert.equal(location.pathname, '/dev/', 'no full-page navigation');
 });
 
 // ── CLM-6 / CLM-4: calendar connect through Google's code-client popup ──────
@@ -232,7 +232,7 @@ async function openAccount(connectHandler) {
   };
   srv.config = { google_sign_in: true, google_calendar: true, google_client_id: CLIENT_ID };
   sessionStorage.setItem(REFRESH_KEY, 'fake-refresh');
-  location.pathname = '/account';
+  location.pathname = '/dev/account';
   calls = installFetch({
     'GET /auth/config': () => [200, srv.config],
     'POST /auth/refresh': () => [200, TOKENS],
@@ -275,7 +275,7 @@ test('CLM-6: Connect opens the popup code client with exactly the two calendar s
   assert.match(card, new RegExp(CAL_OK.replace('.', '\\.')));
   assert.equal(connectButton(), undefined, 'Connect replaced by the connected card');
   assert.equal(window.location, undefined, 'window.location never assigned');
-  assert.equal(location.pathname, '/account', 'stayed on the Account page');
+  assert.equal(location.pathname, '/dev/account', 'stayed on the Account page');
 });
 
 test('CLM-6: a read-only grant renders the read-only access line', async () => {

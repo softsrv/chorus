@@ -619,16 +619,16 @@ func TestGoogleCalendar_Disconnect(t *testing.T) {
 	}
 }
 
-// The Account page at /account serves the web client.
+// The test client's Account page at /dev/account serves the web client.
 func TestGoogleCalendar_AccountPageServesIndex(t *testing.T) {
 	s := newCalendarTestServer(t, nil)
-	resp, err := noRedirect.Get(s.srv.URL + "/account?google_calendar=connected")
+	resp, err := noRedirect.Get(s.srv.URL + "/dev/account?google_calendar=connected")
 	if err != nil {
-		t.Fatalf("GET /account: %v", err)
+		t.Fatalf("GET /dev/account: %v", err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html") {
-		t.Errorf("GET /account: status %d Content-Type %q, want 200 text/html", resp.StatusCode, resp.Header.Get("Content-Type"))
+		t.Errorf("GET /dev/account: status %d Content-Type %q, want 200 text/html", resp.StatusCode, resp.Header.Get("Content-Type"))
 	}
 }
 

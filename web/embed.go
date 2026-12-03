@@ -12,16 +12,22 @@ var embedded embed.FS
 //go:embed app
 var embeddedApp embed.FS
 
-// Static returns the web client's files (index.html, js, css). Production
-// serves the copy embedded in the binary; development reads from disk so edits
-// to the client show up on reload without restarting the server.
+// AppAssetPaths are the router patterns (directories end in "/") that serve
+// the family app's files at the site root. TestApp_AssetPathsCoverApp keeps
+// it in step with web/app.
+var AppAssetPaths = []string{"/css/", "/js/", "/fonts/", "/icon.svg"}
+
+// Static returns the web test client's files (index.html, js, css), served
+// under /dev/. Production serves the copy embedded in the binary; development
+// reads from disk so edits to the client show up on reload without restarting
+// the server.
 func Static(fromDisk bool) fs.FS {
 	return pick(embedded, "static", fromDisk)
 }
 
 // App returns the family web app's files (index.html, js, css, fonts), served
-// at /app/. Like Static, development reads from disk and production serves the
-// embedded copy.
+// at the site root. Like Static, development reads from disk and production
+// serves the embedded copy.
 func App(fromDisk bool) fs.FS {
 	return pick(embeddedApp, "app", fromDisk)
 }

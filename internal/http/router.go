@@ -276,32 +276,52 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 		respond.Error(r.Context(), w, http.StatusNotFound, "not_found", "No such endpoint.")
 	})
 
-	// ── Top-level mux: API, health checks, the web test client and the app ────
+	// ── Top-level mux: API, health checks, the family app and the test client ─
 	mux := http.NewServeMux()
 	mux.Handle("/api/", noStore(apiRL.Middleware(api)))
 	mux.HandleFunc("GET /health", handlers.HandleLiveness)
 	mux.HandleFunc("GET /ready", handlers.HandleReadiness(cfg.Pool))
 
-	staticFS := web.Static(!cfg.Secure)
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(staticFS)))
-	// The web client is a single page; these are the paths emailed links and
-	// the Account page land on.
-	serveIndex := func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-cache")
-		http.ServeFileFS(w, r, staticFS, "index.html")
-	}
-	for _, p := range []string{"/{$}", "/verify-email", "/reset-password", "/forgot-password", "/account"} {
-		mux.HandleFunc("GET "+p, serveIndex)
-	}
-
-	// The family web app is a separate single page at /app/ with hash routing,
-	// so only its root serves index.html; everything else under /app/ is a file.
+	// The family app is the site: a single page at the root with hash routing.
+	// Emailed links land on real paths ({APP_BASE_URL}/verify-email?token=…,
+	// /reset-password?token=…, /forgot-password) so native apps can claim
+	// them as universal links; on the web they open the same page, which
+	// reads the token and moves to a hash route. Its assets are served from
+	// their own top-level paths; a catch-all "GET /" would overlap "/api/".
 	appFS := web.App(!cfg.Secure)
-	mux.HandleFunc("GET /app/{$}", func(w http.ResponseWriter, r *http.Request) {
+	serveApp := func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		http.ServeFileFS(w, r, appFS, "index.html")
-	})
-	mux.Handle("GET /app/", http.StripPrefix("/app/", http.FileServerFS(appFS)))
+	}
+	for _, p := range []string{"/{$}", "/verify-email", "/reset-password", "/forgot-password"} {
+		mux.HandleFunc("GET "+p, serveApp)
+	}
+	appFiles := http.FileServerFS(appFS)
+	for _, p := range web.AppAssetPaths {
+		mux.Handle("GET "+p, appFiles)
+	}
+	// The app used to live at /app/; send old bookmarks home (the browser
+	// keeps the #/route across the redirect).
+	toRoot := func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/", http.StatusMovedPermanently)
+	}
+	mux.HandleFunc("GET /app", toRoot)
+	mux.HandleFunc("GET /app/{$}", toRoot)
+
+	// The web test client is a separate single page under /dev/; these are
+	// the paths its views use. It is a development harness, so production
+	// does not serve it (/dev/ is a 404 there).
+	if !cfg.Secure {
+		devFS := web.Static(true)
+		serveDev := func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-cache")
+			http.ServeFileFS(w, r, devFS, "index.html")
+		}
+		for _, p := range []string{"/dev/{$}", "/dev/verify-email", "/dev/reset-password", "/dev/forgot-password", "/dev/account"} {
+			mux.HandleFunc("GET "+p, serveDev)
+		}
+		mux.Handle("GET /dev/", http.StripPrefix("/dev/", http.FileServerFS(devFS)))
+	}
 
 	// ── Global middleware chain (outermost first) ─────────────────────────────
 	// Recover sits inside Logging so a recovered panic is logged as a 500.

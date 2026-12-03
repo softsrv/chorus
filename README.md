@@ -16,7 +16,7 @@ make dev
 
 The app reads `.env` itself (or the file named by `ENV_FILE`); real environment variables override it. The Makefile and docker compose don't load it: `make migrate-*` and the test targets default to the local compose databases, and take `DATABASE_URL`/`TEST_DATABASE_URL` from the environment to target anything else.
 
-Then open http://localhost:8080. Register, then open the verification email in smtp4dev at http://localhost:5080. The right-hand panel logs every API request and response.
+Then open http://localhost:8080 for the family app. Register, then open the verification email in smtp4dev at http://localhost:5080; its link opens the family app, which verifies the email and signs you in. The web test client is at http://localhost:8080/dev/ (development only; production does not serve it); its right-hand panel logs every API request and response.
 
 ## What's here
 

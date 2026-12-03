@@ -16,14 +16,14 @@ export async function eventsTab(h, $root) {
     $root.replaceChildren(card(null,
       el('h3', { class: 'font-semibold', text: 'Calendar' }),
       el('p', { class: 'text-sm opacity-70', text: 'No family calendar is connected for this household yet. A member can connect Google Calendar and pick one on their Account page.' }),
-      el('a', { class: 'link link-primary text-sm', href: '/account', text: 'Go to Account', onclick: toAccount })));
+      el('a', { class: 'link link-primary text-sm', href: '/dev/account', text: 'Go to Account', onclick: toAccount })));
     return;
   }
   if (status === 'broken') {
     $root.replaceChildren(card(null,
       el('h3', { class: 'font-semibold', text: 'Calendar' }),
       alertBox('error', 'The Google Calendar connection behind this family calendar is broken. The member who connected it needs to Reconnect on their Account page.'),
-      el('a', { class: 'link link-primary text-sm', href: '/account', text: 'Go to Account', onclick: toAccount })));
+      el('a', { class: 'link link-primary text-sm', href: '/dev/account', text: 'Go to Account', onclick: toAccount })));
     return;
   }
   if (status !== 'ok') {
