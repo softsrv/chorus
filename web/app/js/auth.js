@@ -40,12 +40,20 @@ export function authView(root, mode) {
   const val = (f) => f.querySelector('input').value;
 
   const submit = h('button', { class: 'btn btn-big btn-block btn-grape', type: 'submit', text: isSignup ? 'Create my family' : 'Sign in' });
-  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => { e.preventDefault(); busy(submit, send); } },
+  const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(submit, send); } },
     formError, isSignup && name, email, password, submit);
 
   async function send() {
     showFormError('');
     Object.values(fields).forEach((f) => f.setError(''));
+    // The browser's own validation is off (its bubbles don't match the app),
+    // so blank and malformed fields are caught here, before any request.
+    let bad = false;
+    if (isSignup && !val(name).trim()) { name.setError('Please add your name.'); bad = true; }
+    const emailMsg = emailProblem(val(email));
+    if (emailMsg) { email.setError(emailMsg); bad = true; }
+    if (!val(password)) { password.setError('Please enter your password.'); bad = true; } else if (isSignup && val(password).length < 8) { password.setError('Use at least 8 characters.'); bad = true; }
+    if (bad) return;
     try {
       if (isSignup) {
         await publicApi('POST', '/auth/register', { email: val(email).trim(), password: val(password), display_name: val(name).trim() });
@@ -82,6 +90,15 @@ export function authView(root, mode) {
   (isSignup ? name : email).querySelector('input').focus();
 }
 
+// emailProblem says what is wrong with an email address the user typed, or
+// '' when it looks usable (the server has the final word).
+function emailProblem(value) {
+  const v = value.trim();
+  if (!v) return 'Please enter your email.';
+  if (!/^[^\s@]+@[^\s@]+$/.test(v)) return 'That doesn’t look like an email address.';
+  return '';
+}
+
 const sentence = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? '' : '.') : '');
 
 function checkInboxView(root, address) {
@@ -100,8 +117,12 @@ export function forgotView(root) {
   const email = field('Email', input({ type: 'email', autocomplete: 'email', inputMode: 'email', required: true }));
   const note = h('div', { class: 'form-note hidden', attrs: { role: 'status' } });
   const submit = h('button', { class: 'btn btn-big btn-block btn-grape', type: 'submit', text: 'Send me a reset link' });
-  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => { e.preventDefault(); busy(submit, send); } }, note, email, submit);
+  const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(submit, send); } }, note, email, submit);
   async function send() {
+    email.setError('');
+    note.classList.add('hidden');
+    const emailMsg = emailProblem(email.querySelector('input').value);
+    if (emailMsg) { email.setError(emailMsg); return; }
     try {
       await publicApi('POST', '/auth/forgot-password', { email: email.querySelector('input').value.trim() });
       note.textContent = 'If that email has an account, a reset link is on its way. 📨';
