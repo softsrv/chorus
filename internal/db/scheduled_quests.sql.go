@@ -12,6 +12,24 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countQuestSchedules = `-- name: CountQuestSchedules :one
+SELECT count(*) FROM quest_schedules
+WHERE household_id = $1 AND quest_id = $2
+`
+
+type CountQuestSchedulesParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	QuestID     uuid.UUID `json:"quest_id"`
+}
+
+// How many schedules, one-off or repeated, the household has for one quest.
+func (q *Queries) CountQuestSchedules(ctx context.Context, arg CountQuestSchedulesParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countQuestSchedules, arg.HouseholdID, arg.QuestID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createQuestSchedule = `-- name: CreateQuestSchedule :one
 
 WITH ins AS (
@@ -20,6 +38,7 @@ WITH ins AS (
     FROM household_quests q
     JOIN family_members m ON m.household_id = q.household_id
     WHERE q.household_id = $4::uuid AND q.id = $5::uuid
+      AND q.event_start_date IS NULL
       AND m.id = $6::uuid
     RETURNING id, household_id, quest_id, member_id, start_date, repeat, created_at
 )
@@ -58,7 +77,8 @@ type CreateQuestScheduleRow struct {
 // Stores a schedule of one of the household's quests for one of its
 // members. The quest and the member are read only from this household: a
 // quest or member of another household (or none) matches no row and nothing
-// is written. Returns the schedule with the quest's and member's names.
+// is written, and neither does an event quest (event_start_date set): event
+// quests are never scheduled. Returns the schedule with the quest's and member's names.
 func (q *Queries) CreateQuestSchedule(ctx context.Context, arg CreateQuestScheduleParams) (CreateQuestScheduleRow, error) {
 	row := q.db.QueryRow(ctx, createQuestSchedule,
 		arg.ID,
@@ -91,6 +111,7 @@ WHERE s.household_id = $1::uuid
   AND q.household_id = s.household_id AND q.id = s.quest_id
   AND m.household_id = s.household_id AND m.id = s.member_id
   AND h.id = s.household_id
+  AND q.event_start_date IS NULL
   AND s.start_date <= $2::date
   AND ($3::date IS NULL OR s.start_date > $3::date)
   AND ($4::uuid IS NULL OR s.id = $4::uuid)
@@ -109,7 +130,9 @@ type DeleteFinishedSchedulesParams struct {
 // or resting. A schedule skipped because the member is outside the quest's
 // age range is kept for the admin to see; it is never due again, since its
 // date is now at or before the household's last rollover date. A repeated
-// schedule is never deleted here: it stays until the admin removes it.
+// schedule is never deleted here: it stays until the admin removes it. A
+// one-off of an event quest is not deleted either (ListDueSchedules never
+// judged it).
 func (q *Queries) DeleteFinishedSchedules(ctx context.Context, arg DeleteFinishedSchedulesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteFinishedSchedules,
 		arg.HouseholdID,
@@ -224,6 +247,7 @@ WHERE s.household_id = $1::uuid
   AND s.start_date <= $2::date
   AND (s.repeat OR $3::date IS NULL OR s.start_date > $3::date)
   AND ($4::uuid IS NULL OR s.id = $4::uuid)
+  AND q.event_start_date IS NULL
   AND q.claimed_by IS NULL
   AND (q.available_at IS NULL OR q.available_at <= $5::timestamptz)
   AND quest_age_eligible(m.birthday, h.timezone, q.min_age, q.max_age)
@@ -256,7 +280,9 @@ type ListDueSchedulesRow struct {
 // quest each time the quest is free at a pass, so the quest's own cooldown
 // (available_at, set from repeat_days when it is marked done) is its cadence
 // and the schedule stores no interval. schedule_id, when set, narrows it to
-// that one schedule. Of several schedules of one quest the one with the
+// that one schedule. A schedule of an event quest (event_start_date set) is
+// never due: a stale row, left from before the quest became an event or
+// written around the service, is inert. Of several schedules of one quest the one with the
 // latest date wins (then the earliest created): after missed midnights the
 // claim is for local_date, so the schedule nearest it is the one assigned and
 // a one-off dated on an earlier missed day ends with its day.
@@ -344,6 +370,7 @@ FROM quest_schedules s
 JOIN household_quests q ON q.household_id = s.household_id AND q.id = s.quest_id
 JOIN family_members m ON m.household_id = s.household_id AND m.id = s.member_id
 WHERE s.household_id = $1 AND s.member_id = $2
+  AND q.event_start_date IS NULL
 ORDER BY s.start_date, q.name, s.id
 `
 
@@ -364,7 +391,8 @@ type ListMemberUpcomingSchedulesRow struct {
 	AvailableAt pgtype.Timestamptz `json:"available_at"`
 }
 
-// The member's schedules with quest details, filtered by household_id and member_id.
+// The member's schedules with quest details, filtered by household_id and
+// member_id. Event quests (event_start_date set) are never listed.
 func (q *Queries) ListMemberUpcomingSchedules(ctx context.Context, arg ListMemberUpcomingSchedulesParams) ([]ListMemberUpcomingSchedulesRow, error) {
 	rows, err := q.db.Query(ctx, listMemberUpcomingSchedules, arg.HouseholdID, arg.MemberID)
 	if err != nil {
