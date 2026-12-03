@@ -187,6 +187,53 @@ func TestIntegration_QuestEventsMigration(t *testing.T) {
 			}
 		}
 	}
+
+	// The first instant of a day whose local midnight repeats, in two zones:
+	// Havana's rollback stays on the same date (01:00 back to 00:00), St John's
+	// 2009-11-01 crosses it (00:31 back to 23:01 of Oct 31), so the instant
+	// before the second midnight is on the PREVIOUS date. The day D starts at
+	// the first midnight, and D-1 ends there, whatever the session timezone is.
+	for _, session := range []string{"UTC", "America/Los_Angeles", "Asia/Tokyo"} {
+		if _, err := conn.Exec(ctx, `SET TIME ZONE '`+session+`'`); err != nil {
+			t.Fatalf("set session timezone: %v", err)
+		}
+		for _, c := range []struct {
+			tz, day, prev string
+			first         time.Time
+		}{
+			{"America/Havana", "2025-11-02", "2025-11-01", utc(2025, 11, 2, 4)},
+			{"America/St_Johns", "2009-11-01", "2009-10-31", time.Date(2009, 11, 1, 2, 30, 0, 0, time.UTC)},
+		} {
+			one := time.Second
+			for _, w := range []struct {
+				name        string
+				start, end  string
+				when        time.Time
+				want        string
+				endAtWanted bool
+			}{
+				{"start: 1s before", c.day, c.day, c.first.Add(-one), "before", false},
+				{"start: at the first instant", c.day, c.day, c.first, "open", false},
+				{"end: 1s before", c.prev, c.prev, c.first.Add(-one), "open", true},
+				{"end: at the first instant", c.prev, c.prev, c.first, "ended", true},
+			} {
+				var state string
+				if err := conn.QueryRow(ctx, `SELECT quest_event_state($1::date, $2::date, $3, $4::timestamptz)`, dateOf(t, w.start), dateOf(t, w.end), c.tz, w.when).Scan(&state); err != nil || state != w.want {
+					t.Errorf("session %s, %s, %s: state = %q (%v), want %q", session, c.tz, w.name, state, err, w.want)
+				}
+				if w.endAtWanted {
+					var endAt time.Time
+					if err := conn.QueryRow(ctx, `SELECT quest_event_end_at($1::date, $2)`, dateOf(t, w.end), c.tz).Scan(&endAt); err != nil || !endAt.Equal(c.first) {
+						t.Errorf("session %s, %s, %s: end_at = %v (%v), want %v", session, c.tz, w.name, endAt, err, c.first)
+					}
+				}
+			}
+			var dayStart time.Time
+			if err := conn.QueryRow(ctx, `SELECT quest_event_day_start($1::date, $2)`, dateOf(t, c.day), c.tz).Scan(&dayStart); err != nil || !dayStart.Equal(c.first) {
+				t.Errorf("session %s, %s: day_start = %v (%v), want %v", session, c.tz, dayStart, err, c.first)
+			}
+		}
+	}
 	if _, err := conn.Exec(ctx, `RESET TIME ZONE`); err != nil {
 		t.Fatalf("reset session timezone: %v", err)
 	}
