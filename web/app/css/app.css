@@ -442,7 +442,10 @@ select.input {
 .quest .q-body { display: grid; gap: 4px; min-width: 0; }
 .quest .q-name { font-family: var(--font-display); font-weight: 600; font-size: 1.2rem; overflow-wrap: anywhere; }
 .quest .q-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.quest .q-notes { color: var(--ink-soft); font-size: 0.95rem; overflow-wrap: anywhere; }
+.quest .q-notes { color: var(--ink-soft); font-size: 0.95rem; overflow-wrap: anywhere; white-space: pre-line; }
+.quest .q-rewards { list-style: none; margin: 2px 0 0; padding: 0; display: grid; gap: 2px; color: var(--ink-soft); font-size: 0.95rem; }
+.quest .q-rewards li { display: flex; gap: 6px; align-items: baseline; }
+.quest .q-rewards .q-reward-text { min-width: 0; overflow-wrap: anywhere; }
 .quest .q-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
 .quest.mine { border-color: var(--accent); background: linear-gradient(180deg, #fff 0%, var(--accent-soft) 160%); }
 .quest.mine .q-icon { background: var(--accent); box-shadow: inset 0 -4px 0 var(--accent-deep); animation: bob 2.6s ease-in-out infinite; }

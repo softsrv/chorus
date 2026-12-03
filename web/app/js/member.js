@@ -1,7 +1,7 @@
 import { ApiError, api } from './api.js';
 import { busy, emoji, h, mount } from './dom.js';
 import { avatar, celebrate, confirmSheet, empty, errorText, look, loading, pinPad, sectionHead, sheet, toast } from './ui.js';
-import { BUDDIES, COLORS, agoText, cheer, eventRestingText, eventWindowText, greeting, historyIcon, historyText, isEvent, localToday, nextGoal, partitionQuests, plural, questIcon, repeatText, rewardIcon, whenText } from './util.js';
+import { BUDDIES, COLORS, agoText, cheer, eventRestingText, eventWindowText, greeting, historyIcon, historyText, isEvent, localToday, nextGoal, parseQuestNotes, partitionQuests, plural, questIcon, repeatText, rewardIcon, whenText } from './util.js';
 import { lookPrefs, memberBody, memberById, memberHeaders, store } from './store.js';
 import { unlockMember } from './home.js';
 import { go, route } from './nav.js';
@@ -308,6 +308,19 @@ function eventChips(q) {
   ];
 }
 
+// questNotes is the card's description and reward list. An event quest's
+// notes hold both (see parseQuestNotes); any other quest's notes are shown as
+// they are. Every reward goes in as text, with its gift emoji in a span of its own.
+function questNotes(q) {
+  if (!isEvent(q)) return q.notes && h('div', { class: 'q-notes', text: q.notes });
+  const { description, rewards } = parseQuestNotes(q.notes);
+  return [
+    description && h('div', { class: 'q-notes', text: description }),
+    rewards.length > 0 && h('ul', { class: 'q-rewards' },
+      rewards.map((r) => h('li', {}, emoji('🎁'), h('span', { class: 'q-reward-text', text: r })))),
+  ];
+}
+
 function questCard(q, kind, i, chips, buttons) {
   const card = h('article', { class: `quest ${kind}`.trim() },
     h('div', { class: 'q-icon' }, emoji(questIcon(q.name))),
@@ -316,7 +329,7 @@ function questCard(q, kind, i, chips, buttons) {
       h('div', { class: 'q-meta' },
         h('span', { class: 'chip chip-star' }, emoji('⭐'), String(q.points)),
         chips),
-      q.notes && h('div', { class: 'q-notes', text: q.notes })),
+      questNotes(q)),
     buttons.filter(Boolean).length > 0 && h('div', { class: 'q-actions' }, buttons));
   card.style.animationDelay = `${Math.min(i, 8) * 60}ms`;
   return card;
