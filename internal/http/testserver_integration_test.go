@@ -69,6 +69,13 @@ const secret = "router-integration-secret-at-least-32-bytes"
 
 func newTestServer(t *testing.T) *testServer {
 	t.Helper()
+	return newTestServerWith(t, nil)
+}
+
+// newTestServerWith is newTestServer with a hook to adjust the router config
+// (for example, Secure for production behavior) before the router is built.
+func newTestServerWith(t *testing.T, configure func(*internalhttp.RouterConfig)) *testServer {
+	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
@@ -89,13 +96,17 @@ func newTestServer(t *testing.T) *testServer {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	handler := internalhttp.NewRouter(ctx, internalhttp.RouterConfig{
+	cfg := internalhttp.RouterConfig{
 		Queries: q, Pool: pool, AuthSvc: authSvc,
 		UserSvc:      app.NewUserService(q),
 		HouseholdSvc: app.NewHouseholdService(q, pool),
 		FamilySvc:    app.NewFamilyService(q, pool, 4),
 		JWTSecret:    secret,
-	})
+	}
+	if configure != nil {
+		configure(&cfg)
+	}
+	handler := internalhttp.NewRouter(ctx, cfg)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return &testServer{t: t, srv: srv, mail: mail, pool: pool}

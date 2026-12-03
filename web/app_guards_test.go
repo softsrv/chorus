@@ -65,14 +65,14 @@ func TestApp_NoInlineMarkupStylesOrScripts(t *testing.T) {
 		}
 	}
 	for _, m := range scriptSrc.FindAllStringSubmatch(html, -1) {
-		if !strings.HasPrefix(m[1], "/app/") {
-			t.Errorf("app/index.html loads script %q; the app loads only its own /app/ scripts", m[1])
+		if !strings.HasPrefix(m[1], "/js/") {
+			t.Errorf("app/index.html loads script %q; the app loads only its own /js/ scripts", m[1])
 		}
 	}
 }
 
-// assetRef matches every same-origin /app/ reference in index.html.
-var assetRef = regexp.MustCompile(`(?:href|src)="/app/([^"#?]+)"`)
+// assetRef matches every same-origin, root-relative reference in index.html.
+var assetRef = regexp.MustCompile(`(?:href|src)="/([^/"#?][^"#?]*)"`)
 
 func TestApp_ReferencedAssetsExist(t *testing.T) {
 	html := readApp(t, "index.html")
@@ -82,13 +82,58 @@ func TestApp_ReferencedAssetsExist(t *testing.T) {
 	}
 	for _, m := range refs {
 		if _, err := fs.Stat(App(false), m[1]); err != nil {
-			t.Errorf("index.html references /app/%s, which is not in web/app: %v", m[1], err)
+			t.Errorf("index.html references /%s, which is not in web/app: %v", m[1], err)
+		}
+		if !servedAtRoot(m[1]) {
+			t.Errorf("index.html references /%s, which no web.AppAssetPaths pattern serves", m[1])
 		}
 	}
 	css := readApp(t, "css/app.css")
 	for _, m := range regexp.MustCompile(`url\("\.\./([^"]+)"\)`).FindAllStringSubmatch(css, -1) {
 		if _, err := fs.Stat(App(false), m[1]); err != nil {
 			t.Errorf("app.css references ../%s, which is not in web/app: %v", m[1], err)
+		}
+	}
+}
+
+// servedAtRoot reports whether a web/app file is under one of the router's
+// AppAssetPaths patterns.
+func servedAtRoot(name string) bool {
+	for _, p := range AppAssetPaths {
+		if p == "/"+name || (strings.HasSuffix(p, "/") && strings.HasPrefix("/"+name, p)) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestApp_AssetPathsCoverApp: the router serves every top-level file and
+// directory of web/app (index.html has its own routes), and nothing else.
+func TestApp_AssetPathsCoverApp(t *testing.T) {
+	entries, err := fs.ReadDir(App(false), ".")
+	if err != nil {
+		t.Fatalf("read web/app: %v", err)
+	}
+	want := map[string]bool{}
+	for _, e := range entries {
+		switch {
+		case e.Name() == "index.html":
+		case e.IsDir():
+			want["/"+e.Name()+"/"] = true
+		default:
+			want["/"+e.Name()] = true
+		}
+	}
+	got := map[string]bool{}
+	for _, p := range AppAssetPaths {
+		got[p] = true
+		if !want[p] {
+			t.Errorf("web.AppAssetPaths has %q, which is not a top-level entry of web/app", p)
+		}
+	}
+	for p := range want {
+		if !got[p] {
+			t.Errorf("web/app has %q, which web.AppAssetPaths does not serve", p)
 		}
 	}
 }

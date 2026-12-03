@@ -134,7 +134,7 @@ func TestClient_NoInlineMarkupStylesOrScripts(t *testing.T) {
 		if isAllowedScriptSrc("https://accounts.google.com/gsi/client/extra") {
 			t.Error("expected detector to reject non-exact GIS URL")
 		}
-		if !isAllowedScriptSrc("/static/js/app.js") {
+		if !isAllowedScriptSrc("/dev/js/app.js") {
 			t.Error("expected detector to allow same-origin script")
 		}
 		if !isAllowedScriptSrc(gisScriptURL) {

@@ -30,13 +30,13 @@ function boot() {
 // route shows the view for the current URL and session.
 async function route() {
   const params = new URLSearchParams(location.search);
-  if (location.pathname === '/verify-email' && params.get('token')) return verifyEmailView(params.get('token'));
-  if (location.pathname === '/reset-password' && params.get('token')) return resetPasswordView(params.get('token'));
-  if (location.pathname === '/forgot-password') return authView('forgot');
+  if (location.pathname === '/dev/verify-email' && params.get('token')) return verifyEmailView(params.get('token'));
+  if (location.pathname === '/dev/reset-password' && params.get('token')) return resetPasswordView(params.get('token'));
+  if (location.pathname === '/dev/forgot-password') return authView('forgot');
 
   if (!session.user) await refresh();
   if (session.user) {
-    if (location.pathname === '/account') return accountView();
+    if (location.pathname === '/dev/account') return accountView();
     return homeView();
   }
   return authView('login');
@@ -48,7 +48,7 @@ window.addEventListener('chorus:signed-out', () => {
 });
 
 function goHome() {
-  history.replaceState(null, '', '/');
+  history.replaceState(null, '', '/dev/');
   route().catch((err) => showError(appRoot(), err));
 }
 

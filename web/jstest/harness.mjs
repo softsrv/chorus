@@ -103,7 +103,7 @@ export function installBrowser() {
   const win = new EventTarget();
   Object.assign(globalThis, {
     Node, Text, Element, document, window: win,
-    location: { pathname: '/', search: '' },
+    location: { pathname: '/dev/', search: '' },
     history: { replaceState() {}, pushState() {} },
     localStorage: store(),
     sessionStorage: store(),

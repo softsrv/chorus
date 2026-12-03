@@ -32,7 +32,7 @@ The contract the iOS/Android apps and the web test client build against. Base pa
 Bearer tokens only (`Authorization: Bearer <access_token>`). The API never reads cookies, so it needs no CSRF protection.
 
 1. `POST /auth/register` → `202`. The response is identical whether or not the email already exists. An existing owner is emailed instead.
-2. User clicks the emailed link: `{APP_BASE_URL}/verify-email?token=…`. The client posts that token to `POST /auth/verify-email` and gets a token pair (auto-login). For native apps, configure universal links / app links for that path.
+2. User clicks the emailed link: `{APP_BASE_URL}/verify-email?token=…` (on the web it opens the family app). The client posts that token to `POST /auth/verify-email` and gets a token pair (auto-login). For native apps, configure universal links / app links for that path.
 3. `POST /auth/login` → token pair. Unverified users can sign in, but every endpoint except `GET/DELETE /me`, `/me/resend-verification`, and `/auth/logout` returns `403 email_not_verified`.
 4. Access tokens last 15 min. On `401 token_expired`, call `POST /auth/refresh` with the refresh token (30 days, not rotated) and retry. Any other `401` means sign in again.
 5. Each login is a **session** (one per device). Logout or revoking a session invalidates its access and refresh tokens **immediately**.
