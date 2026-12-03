@@ -545,16 +545,27 @@ function questSheet(q, ctx) {
   const eventEnd = field('Last day (optional)', endIn, 'Leave blank for a single day.');
   const eventDates = h('div', { class: 'grid-2' }, eventStart, eventEnd);
   let wasEvent = eventBox.checked;
+  // The text as the form first showed it, and the split of it the event view
+  // shows. Turning Special event off with neither touched puts the text back
+  // exactly: the split is lossy (a bare 'Rewards:' heading, spacing), and a
+  // preview must not rewrite notes the grown-up never edited.
+  let split = isEvent(q) ? { raw: q.notes || '', description: seed.description, rewards: seed.rewards } : null;
+  const untouched = () => split !== null && notesArea.value === split.description
+    && JSON.stringify(rewardValues().filter((r) => r !== '')) === JSON.stringify(split.rewards);
   const syncEvent = () => {
     const on = eventBox.checked;
     if (on && !wasEvent) {
       // Split the typed text into a description and reward rows.
-      const parts = parseQuestNotes(notesArea.value);
+      const raw = notesArea.value;
+      const parts = parseQuestNotes(raw);
+      split = { raw, description: parts.description, rewards: parts.rewards };
       notesArea.value = parts.description;
       parts.rewards.forEach((r) => addReward(r));
     } else if (!on && wasEvent) {
-      // Fold the rows back into the text: nothing typed is lost.
-      notesArea.value = formatQuestNotes(notesArea.value, rewardValues());
+      // Fold the rows back into the text: nothing typed is lost, and nothing
+      // untouched is rewritten.
+      notesArea.value = untouched() ? split.raw : formatQuestNotes(notesArea.value, rewardValues());
+      split = null;
       clearRewards();
     }
     if (on && rewardInputs.length === 0) addReward();

@@ -261,6 +261,56 @@ test('2.7: rows typed in the form are folded in when the switch goes off', async
   assert.equal(saved(calls)[0].body.notes, 'Bring sunscreen\n\nRewards:\n- Ice cream');
 });
 
+// 2.7: previewing Special event on an ordinary quest rewrites nothing. The split
+// of notes into description + rows is lossy for text that only looks like a
+// block, so an undone toggle must put the stored text back exactly.
+const ORDINARY = [
+  'Plan\n\nRewards:',
+  'Rewards:',
+  'Wipe it down\n\nRewards:\n- x',
+  'Plan\n\nRewards:\n- not a reward\n\nRewards:',
+  'Before\n\nRewards:\nstill talking\n\nAfter',
+  'A\n\nRewards:\n-   spaced   out',
+  'Plain notes',
+];
+for (const notes of ORDINARY) {
+  test(`2.7: an ordinary quest's notes survive Special event on then off, saved unchanged: ${JSON.stringify(notes)}`, async () => {
+    const calls = await open([quest('q-norm', 'Feed the cat', { notes })], 'Edit');
+    const s = sheetNode();
+    await check(eventBox(s), true);
+    await check(eventBox(s), false);
+    assert.equal(textarea(s).value, notes);
+    assert.equal(rewardRows(s).length, 0);
+    await submit(s.querySelector('form'));
+    const [req] = saved(calls);
+    assert.equal(req.method, 'PUT');
+    assert.equal(req.body.notes, notes);
+    assert.equal(req.body.event_start_date, null);
+    assert.equal(req.body.event_end_date, null);
+  });
+}
+
+test('2.7: rewards typed while Special event is on still fold back into an ordinary quest\'s notes', async () => {
+  const calls = await open([quest('q-norm', 'Feed the cat', { notes: 'Plan\n\nRewards:' })], 'Edit');
+  const s = sheetNode();
+  await check(eventBox(s), true);
+  rewardRows(s)[0].value = 'Ice cream';
+  await check(eventBox(s), false);
+  assert.equal(textarea(s).value, 'Plan\n\nRewards:\n- Ice cream');
+  await submit(s.querySelector('form'));
+  assert.equal(saved(calls)[0].body.notes, 'Plan\n\nRewards:\n- Ice cream');
+});
+
+test('2.7: text edited while Special event is on is folded back, not replaced by the stored text', async () => {
+  const calls = await open([quest('q-norm', 'Feed the cat', { notes: 'Plan\n\nRewards:' })], 'Edit');
+  const s = sheetNode();
+  await check(eventBox(s), true);
+  textarea(s).value = 'New plan';
+  await check(eventBox(s), false);
+  await submit(s.querySelector('form'));
+  assert.equal(saved(calls)[0].body.notes, 'New plan');
+});
+
 // ── 2.8: the admin row's reward count ───────────────────────────────────────
 test('2.8: the admin row of an event with rewards shows its count, singular for one', async () => {
   installFetch(familyRoutes({
