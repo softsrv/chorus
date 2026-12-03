@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -38,7 +39,12 @@ type NumberField struct {
 // StreakBonus is 0 (no streak bonus) on Create; on Update an absent
 // StreakBonus keeps the stored one. MinAge and MaxAge are the quest's
 // inclusive age limits; an absent one is no limit on that side, on Create
-// and on Update alike (Update replaces the whole range).
+// and on Update alike (Update replaces the whole range). EventStartDate and
+// EventEndDate make a special event quest: a start alone is that one day, an
+// end without a start is refused, and neither is a normal quest. On Create
+// an absent date is the same as null; on Update, when neither key was sent
+// the stored dates are kept, and when either was sent the pair is replaced
+// (an absent one then counts as null).
 type QuestInput struct {
 	Name          string
 	Points        NumberField
@@ -49,6 +55,20 @@ type QuestInput struct {
 	StreakBonus   NumberField
 	MinAge        NumberField
 	MaxAge        NumberField
+
+	EventStartDate DateField
+	EventEndDate   DateField
+}
+
+// DateField is a date request field as it arrived: absent (Present false),
+// null (Present and Null), not a string (Present and Invalid), or a Value to
+// parse as YYYY-MM-DD. Carrying the bad case to the service lets one
+// validation error list every bad field.
+type DateField struct {
+	Value   string
+	Present bool
+	Null    bool
+	Invalid bool
 }
 
 // QuestPage narrows List to one page.
@@ -95,6 +115,16 @@ type QuestView struct {
 
 // Shared reports whether more than one member is on the quest.
 func (v QuestView) Shared() bool { return len(v.Participants) > 1 }
+
+// Available reports whether the quest is in the pool at now: QuestAvailable,
+// and an event quest also inside its window (EventState is not 'before' or
+// 'ended') and not done. A held quest is never available.
+func (v QuestView) Available(now time.Time) bool {
+	if v.EventState == "before" || v.EventState == "ended" || v.EventDone {
+		return false
+	}
+	return QuestAvailable(v.HouseholdQuest, now)
+}
 
 // Completion is one time a member marked a chore done. Status is pending,
 // approved, rejected or cancelled; ApprovedAt is set only when approved.
@@ -310,10 +340,15 @@ func (s *QuestService) Get(ctx context.Context, userID, householdID, questID uui
 
 // Create adds a quest to the household.
 func (s *QuestService) Create(ctx context.Context, userID, householdID uuid.UUID, in QuestInput, adminPin string) (QuestView, error) {
-	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
+	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
+	if err != nil {
 		return QuestView{}, err
 	}
-	v, err := validateQuest(in)
+	today, err := householdToday(h, time.Now())
+	if err != nil {
+		return QuestView{}, err
+	}
+	v, err := validateQuest(in, today, nil)
 	if err != nil {
 		return QuestView{}, err
 	}
@@ -323,12 +358,17 @@ func (s *QuestService) Create(ctx context.Context, userID, householdID uuid.UUID
 // Update replaces a quest's editable fields. An omitted StreakBonus keeps
 // the quest's stored streak bonus instead of resetting it to 0, so an older
 // client or a form that leaves the field blank never wipes it; every other
-// omitted field is cleared to its default as on Create.
+// omitted field is cleared to its default as on Create. A body with neither
+// event date key keeps the stored dates; the event rules (repeat_days 1,
+// streak_bonus 0) are then checked against them. When the dates change, only
+// the new end must be today or later (household timezone), and a quest that
+// has schedules cannot become an event quest (422 on event_start_date).
 func (s *QuestService) Update(ctx context.Context, userID, householdID, questID uuid.UUID, in QuestInput, adminPin string) (QuestView, error) {
-	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
+	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
+	if err != nil {
 		return QuestView{}, err
 	}
-	v, err := validateQuest(in)
+	today, err := householdToday(h, time.Now())
 	if err != nil {
 		return QuestView{}, err
 	}
@@ -349,11 +389,21 @@ func (s *QuestService) Update(ctx context.Context, userID, householdID, questID 
 	if err != nil {
 		return QuestView{}, err
 	}
-	if !in.StreakBonus.Set {
-		v.streakBonus = existing.StreakBonus
+	v, err := validateQuest(in, today, &existing)
+	if err != nil {
+		return QuestView{}, err
 	}
-	// The event dates are not editable through this service yet: the stored
-	// pair is written back unchanged, so an edit never moves the window.
+	if v.eventStart.Valid && !existing.EventStartDate.Valid {
+		n, err := qtx.CountQuestSchedules(ctx, db.CountQuestSchedulesParams{HouseholdID: householdID, QuestID: questID})
+		if err != nil {
+			return QuestView{}, fmt.Errorf("count quest schedules: %w", err)
+		}
+		if n > 0 {
+			var sv validator
+			sv.fail("event_start_date", "can't be set on a quest that has schedules; remove its schedules first")
+			return QuestView{}, sv.err()
+		}
+	}
 	quest, err := notFoundIfNoRows(qtx.UpdateHouseholdQuest(ctx, db.UpdateHouseholdQuestParams{
 		HouseholdID:    householdID,
 		ID:             questID,
@@ -366,8 +416,8 @@ func (s *QuestService) Update(ctx context.Context, userID, householdID, questID 
 		StreakBonus:    v.streakBonus,
 		MinAge:         v.minAge,
 		MaxAge:         v.maxAge,
-		EventStartDate: existing.EventStartDate,
-		EventEndDate:   existing.EventEndDate,
+		EventStartDate: v.eventStart,
+		EventEndDate:   v.eventEnd,
 	}))
 	if err != nil {
 		return QuestView{}, err
@@ -376,6 +426,17 @@ func (s *QuestService) Update(ctx context.Context, userID, householdID, questID 
 		return QuestView{}, fmt.Errorf("commit: %w", err)
 	}
 	return s.view(ctx, quest)
+}
+
+// householdToday is the household-local calendar date at now as a UTC-midnight
+// time, the form scheduleDate and the event dates are compared in.
+func householdToday(h Household, now time.Time) (time.Time, error) {
+	loc, err := time.LoadLocation(h.Timezone)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("load household timezone %q: %w", h.Timezone, err)
+	}
+	local := now.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC), nil
 }
 
 // Delete removes a quest from the household.
@@ -823,21 +884,20 @@ func (s *QuestService) insert(ctx context.Context, householdID uuid.UUID, librar
 		return QuestView{}, fmt.Errorf("generate quest id: %w", err)
 	}
 	quest, err := s.q.CreateHouseholdQuest(ctx, db.CreateHouseholdQuestParams{
-		ID:            id,
-		HouseholdID:   householdID,
-		LibraryID:     libraryID,
-		Name:          v.name,
-		Points:        v.points,
-		RepeatDays:    v.repeatDays,
-		Notes:         v.notes,
-		Shareable:     v.shareable,
-		TeamworkBonus: v.teamworkBonus,
-		StreakBonus:   v.streakBonus,
-		MinAge:        v.minAge,
-		MaxAge:        v.maxAge,
-		// A new quest is a normal one until event input is accepted.
-		EventStartDate: pgtype.Date{},
-		EventEndDate:   pgtype.Date{},
+		ID:             id,
+		HouseholdID:    householdID,
+		LibraryID:      libraryID,
+		Name:           v.name,
+		Points:         v.points,
+		RepeatDays:     v.repeatDays,
+		Notes:          v.notes,
+		Shareable:      v.shareable,
+		TeamworkBonus:  v.teamworkBonus,
+		StreakBonus:    v.streakBonus,
+		MinAge:         v.minAge,
+		MaxAge:         v.maxAge,
+		EventStartDate: v.eventStart,
+		EventEndDate:   v.eventEnd,
 	})
 	if err != nil {
 		return QuestView{}, fmt.Errorf("create quest: %w", err)
@@ -858,6 +918,8 @@ type validQuest struct {
 	streakBonus   int32
 	minAge        pgtype.Int4
 	maxAge        pgtype.Int4
+	eventStart    pgtype.Date
+	eventEnd      pgtype.Date
 }
 
 // validateQuest checks every field and reports each bad one: name 1-200
@@ -866,7 +928,11 @@ type validQuest struct {
 // above 0 only on a shareable quest, streak_bonus a whole number >= 0
 // (absent is 0, no streak bonus), min_age and max_age each absent (no limit)
 // or a whole number >= 0, and min_age not above max_age when both are set.
-func validateQuest(in QuestInput) (validQuest, error) {
+// Event dates follow validator.eventDates (today is the household-local date
+// as a UTC-midnight time; stored is the quest being updated, nil on Create),
+// and a special event quest needs repeat_days 1 and streak_bonus 0; an
+// omitted streak_bonus on Update is the stored one when that is checked.
+func validateQuest(in QuestInput, today time.Time, stored *db.HouseholdQuest) (validQuest, error) {
 	var v validator
 	out := validQuest{
 		name:          v.text("name", in.Name, 1, 200, false),
@@ -878,6 +944,18 @@ func validateQuest(in QuestInput) (validQuest, error) {
 		streakBonus:   v.intField("streak_bonus", in.StreakBonus, 0, 0),
 		minAge:        optionalAge(&v, "min_age", in.MinAge),
 		maxAge:        optionalAge(&v, "max_age", in.MaxAge),
+	}
+	out.eventStart, out.eventEnd = v.eventDates(in, today, stored)
+	if stored != nil && !in.StreakBonus.Set {
+		out.streakBonus = stored.StreakBonus
+	}
+	if out.eventStart.Valid {
+		if out.repeatDays != 1 {
+			v.fail("repeat_days", "must be 1 for a special event")
+		}
+		if out.streakBonus != 0 {
+			v.fail("streak_bonus", "must be 0 for a special event")
+		}
 	}
 	if out.minAge.Valid && out.maxAge.Valid && out.minAge.Int32 > out.maxAge.Int32 {
 		v.fail("max_age", "Minimum age can't be above the maximum age.")
@@ -892,6 +970,59 @@ func validateQuest(in QuestInput) (validQuest, error) {
 		v.fail("teamwork_bonus", fmt.Sprintf("together with points must not exceed %d", math.MaxInt32))
 	}
 	return out, v.err()
+}
+
+// eventDates resolves a quest's event window from the request and checks it.
+// With neither key sent on an update, the stored pair is kept and not
+// checked, so an in-progress or ended event's other fields stay editable.
+// Otherwise the pair is the request's: a start alone is that one day, an end
+// without a start is an error on event_start_date, an end before the start is
+// an error on event_end_date, and when the pair differs from the stored one
+// (always on Create) the end must not be before today. A quest with no start
+// is a normal one (both dates invalid).
+func (v *validator) eventDates(in QuestInput, today time.Time, stored *db.HouseholdQuest) (start, end pgtype.Date) {
+	if stored != nil && !in.EventStartDate.Present && !in.EventEndDate.Present {
+		return stored.EventStartDate, stored.EventEndDate
+	}
+	s, sSet, sOK := v.eventDate("event_start_date", in.EventStartDate)
+	e, eSet, eOK := v.eventDate("event_end_date", in.EventEndDate)
+	if eSet && !sSet {
+		v.fail("event_start_date", "is required with an end date")
+	}
+	if !sSet || !sOK || !eOK {
+		return pgtype.Date{}, pgtype.Date{}
+	}
+	if !eSet {
+		e = s
+	}
+	if e.Before(s) {
+		v.fail("event_end_date", "can't be before the start date")
+	}
+	start, end = pgtype.Date{Time: s, Valid: true}, pgtype.Date{Time: e, Valid: true}
+	changed := stored == nil || !stored.EventStartDate.Valid || !stored.EventStartDate.Time.Equal(s) || !stored.EventEndDate.Time.Equal(e)
+	if changed && e.Before(today) {
+		v.fail("event_end_date", "can't be in the past")
+	}
+	return start, end
+}
+
+// eventDate reads one event date field. set is false for an absent or null
+// field; a value that is not a real YYYY-MM-DD date is set, not ok, and a
+// field error.
+func (v *validator) eventDate(field string, f DateField) (t time.Time, set, ok bool) {
+	if !f.Present || f.Null {
+		return time.Time{}, false, true
+	}
+	if f.Invalid {
+		v.fail(field, "must be a valid date (YYYY-MM-DD)")
+		return time.Time{}, true, false
+	}
+	t, err := time.Parse(time.DateOnly, strings.TrimSpace(f.Value))
+	if err != nil {
+		v.fail(field, "must be a valid date (YYYY-MM-DD)")
+		return time.Time{}, true, false
+	}
+	return t, true, true
 }
 
 // optionalAge checks an age limit: absent is no limit (not Valid); present it

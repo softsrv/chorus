@@ -49,7 +49,8 @@ func NewQuestHandler(svc questServicer) *QuestHandler {
 // replacement (PUT). points, repeat_days, teamwork_bonus and streak_bonus stay
 // raw so a wrong-typed value is reported as its own field error alongside the others.
 // An absent shareable is false. min_age and max_age are raw too; absent or
-// null is no limit on that side.
+// null is no limit on that side. event_start_date and event_end_date are raw
+// too: absent, null or a YYYY-MM-DD string (see app.QuestInput).
 type questRequest struct {
 	Name          string          `json:"name"`
 	Points        json.RawMessage `json:"points"`
@@ -60,6 +61,9 @@ type questRequest struct {
 	StreakBonus   json.RawMessage `json:"streak_bonus"`
 	MinAge        json.RawMessage `json:"min_age"`
 	MaxAge        json.RawMessage `json:"max_age"`
+
+	EventStartDate json.RawMessage `json:"event_start_date"`
+	EventEndDate   json.RawMessage `json:"event_end_date"`
 }
 
 func (req questRequest) toInput() app.QuestInput {
@@ -73,7 +77,26 @@ func (req questRequest) toInput() app.QuestInput {
 		StreakBonus:   numberField(req.StreakBonus),
 		MinAge:        numberField(req.MinAge),
 		MaxAge:        numberField(req.MaxAge),
+
+		EventStartDate: dateField(req.EventStartDate),
+		EventEndDate:   dateField(req.EventEndDate),
 	}
+}
+
+// dateField reads an optional JSON date: no key is absent, null is null, a
+// string is its Value (checked by the service), anything else is Invalid.
+func dateField(raw json.RawMessage) app.DateField {
+	if len(raw) == 0 {
+		return app.DateField{}
+	}
+	if bytes.Equal(raw, []byte("null")) {
+		return app.DateField{Present: true, Null: true}
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return app.DateField{Present: true, Invalid: true}
+	}
+	return app.DateField{Present: true, Value: s}
 }
 
 // numberField reads an optional JSON integer: absent or null is unset; any

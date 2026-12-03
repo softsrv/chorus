@@ -127,6 +127,15 @@ func TestIntegration_HouseholdIsolation(t *testing.T) {
 	_, checks["create quest"] = quests.Create(ctx, mallory, h.ID, app.QuestInput{Name: "Evil Quest"}, "")
 	_, checks["update quest"] = quests.Update(ctx, mallory, h.ID, aliceQuest.ID, app.QuestInput{Name: "Pwned"}, "")
 	checks["delete quest"] = quests.Delete(ctx, mallory, h.ID, aliceQuest.ID, "")
+	// An outsider cannot create an event quest in, or turn Alice's quest into
+	// an event quest of, Alice's household, even through her own household.
+	eventDates := app.QuestInput{
+		Name:           "Evil Event",
+		EventStartDate: app.DateField{Present: true, Value: time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly)},
+	}
+	_, checks["create event quest"] = quests.Create(ctx, mallory, h.ID, eventDates, "")
+	_, checks["update quest to event"] = quests.Update(ctx, mallory, h.ID, aliceQuest.ID, eventDates, "")
+	_, checks["update quest to event via own household"] = quests.Update(ctx, mallory, mh.ID, aliceQuest.ID, eventDates, "")
 	_, checks["copy quest from library"] = quests.CopyFromLibrary(ctx, mallory, h.ID, libraryItemID, "")
 	requestsBefore := len(google.recorded())
 	_, checks["family calendar status"] = family.Status(ctx, mallory, h.ID)
