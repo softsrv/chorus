@@ -106,8 +106,16 @@ func TestIntegration_QuestEventsMigration(t *testing.T) {
 		}
 		return time.Date(y, m, d, h, min, s, 0, loc)
 	}
+	// SET TIME ZONE is per connection: a pool may run the next query on another
+	// one, so every statement that depends on the session timezone runs on this
+	// single acquired connection, which is reset and released afterwards.
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire connection: %v", err)
+	}
+	defer conn.Release()
 	for _, session := range []string{"UTC", "America/Los_Angeles"} {
-		if _, err := pool.Exec(ctx, `SET TIME ZONE '`+session+`'`); err != nil {
+		if _, err := conn.Exec(ctx, `SET TIME ZONE '`+session+`'`); err != nil {
 			t.Fatalf("set session timezone: %v", err)
 		}
 		for _, tz := range []string{"Pacific/Auckland", "America/Chicago"} {
@@ -123,16 +131,16 @@ func TestIntegration_QuestEventsMigration(t *testing.T) {
 				{"first second after the end day", at(tz, 2031, 12, 23, 0, 0, 0), "ended"},
 			} {
 				var got string
-				if err := pool.QueryRow(ctx, `SELECT quest_event_state('2031-12-20'::date, '2031-12-22'::date, $1, $2::timestamptz)`, tz, c.when).Scan(&got); err != nil || got != c.want {
+				if err := conn.QueryRow(ctx, `SELECT quest_event_state('2031-12-20'::date, '2031-12-22'::date, $1, $2::timestamptz)`, tz, c.when).Scan(&got); err != nil || got != c.want {
 					t.Errorf("session %s, %s, %s: state = %q (%v), want %q", session, tz, c.name, got, err, c.want)
 				}
 			}
 			var end time.Time
-			if err := pool.QueryRow(ctx, `SELECT quest_event_end_at('2031-12-22'::date, $1)`, tz).Scan(&end); err != nil || !end.Equal(at(tz, 2031, 12, 23, 0, 0, 0)) {
+			if err := conn.QueryRow(ctx, `SELECT quest_event_end_at('2031-12-22'::date, $1)`, tz).Scan(&end); err != nil || !end.Equal(at(tz, 2031, 12, 23, 0, 0, 0)) {
 				t.Errorf("session %s, %s: end_at = %v (%v), want local midnight of Dec 23", session, tz, end, err)
 			}
 			var none string
-			if err := pool.QueryRow(ctx, `SELECT quest_event_state(NULL, NULL, $1, now())`, tz).Scan(&none); err != nil || none != "none" {
+			if err := conn.QueryRow(ctx, `SELECT quest_event_state(NULL, NULL, $1, now())`, tz).Scan(&none); err != nil || none != "none" {
 				t.Errorf("a quest with no dates reads %q (%v), want none", none, err)
 			}
 		}
@@ -140,9 +148,49 @@ func TestIntegration_QuestEventsMigration(t *testing.T) {
 	// A DST day: the end instant is the real local midnight, 25 hours after
 	// the previous one on the fall-back day.
 	var end time.Time
-	if err := pool.QueryRow(ctx, `SELECT quest_event_end_at('2031-11-02'::date, 'America/Chicago')`).Scan(&end); err != nil || !end.Equal(at("America/Chicago", 2031, 11, 3, 0, 0, 0)) {
+	if err := conn.QueryRow(ctx, `SELECT quest_event_end_at('2031-11-02'::date, 'America/Chicago')`).Scan(&end); err != nil || !end.Equal(at("America/Chicago", 2031, 11, 3, 0, 0, 0)) {
 		t.Errorf("end_at on a fall-back day = %v (%v), want local midnight of Nov 3", end, err)
 	}
+
+	// The first instant of a day where local midnight repeats: America/Havana
+	// falls back at 01:00 on 2025-11-02, so 00:00 happens at 04:00 UTC and again
+	// at 05:00 UTC. The day starts at the first (04:00 UTC); a plain AT TIME ZONE
+	// picks the second. An event starting that day opens at 04:00 UTC and one
+	// ending the day before closes then, for either session timezone. A day
+	// whose midnight does not repeat is unchanged.
+	utc := func(y int, m time.Month, d, h int) time.Time { return time.Date(y, m, d, h, 0, 0, 0, time.UTC) }
+	for _, session := range []string{"UTC", "America/Los_Angeles", "Asia/Tokyo"} {
+		if _, err := conn.Exec(ctx, `SET TIME ZONE '`+session+`'`); err != nil {
+			t.Fatalf("set session timezone: %v", err)
+		}
+		for _, c := range []struct {
+			name         string
+			start, end   string
+			when         time.Time
+			wantState    string
+			wantEndAtUTC time.Time
+		}{
+			{"before the repeated midnight", "2025-11-02", "2025-11-02", utc(2025, 11, 2, 4).Add(-time.Second), "before", utc(2025, 11, 3, 5)},
+			{"first instant of the repeated day", "2025-11-02", "2025-11-02", utc(2025, 11, 2, 4), "open", utc(2025, 11, 3, 5)},
+			{"the second 00:00 is inside the day", "2025-11-02", "2025-11-02", utc(2025, 11, 2, 5), "open", utc(2025, 11, 3, 5)},
+			{"the day before closes at the first midnight", "2025-11-01", "2025-11-01", utc(2025, 11, 2, 4), "ended", utc(2025, 11, 2, 4)},
+			{"the day before is open until then", "2025-11-01", "2025-11-01", utc(2025, 11, 2, 4).Add(-time.Second), "open", utc(2025, 11, 2, 4)},
+			{"a range ending on the repeated day", "2025-10-31", "2025-11-02", utc(2025, 11, 3, 5).Add(-time.Second), "open", utc(2025, 11, 3, 5)},
+		} {
+			var state string
+			if err := conn.QueryRow(ctx, `SELECT quest_event_state($1::date, $2::date, 'America/Havana', $3::timestamptz)`, dateOf(t, c.start), dateOf(t, c.end), c.when).Scan(&state); err != nil || state != c.wantState {
+				t.Errorf("session %s, Havana, %s: state = %q (%v), want %q", session, c.name, state, err, c.wantState)
+			}
+			var endAt time.Time
+			if err := conn.QueryRow(ctx, `SELECT quest_event_end_at($1::date, 'America/Havana')`, dateOf(t, c.end)).Scan(&endAt); err != nil || !endAt.Equal(c.wantEndAtUTC) {
+				t.Errorf("session %s, Havana, %s: end_at = %v (%v), want %v", session, c.name, endAt, err, c.wantEndAtUTC)
+			}
+		}
+	}
+	if _, err := conn.Exec(ctx, `RESET TIME ZONE`); err != nil {
+		t.Fatalf("reset session timezone: %v", err)
+	}
+	conn.Release()
 
 	execMigration(t, pool, "down "+p.name, p.down)
 	if got := snapshotSchema(t, pool, schema); !slices.Equal(beforeSchema, got) {

@@ -7,17 +7,38 @@
 --    query that needs to know whether an event quest is open calls these;
 --    nothing else restates the arithmetic.
 --
---    quest_event_end_at: the instant the window closes, household-local 00:00
---    of the day after event_end in tz (the window includes the whole end day).
+--    quest_event_day_start: the FIRST instant of the local day d in tz. A
+--    plain d AT TIME ZONE tz picks the later of two instants when local
+--    midnight repeats (a fall-back at 00:00, e.g. America/Havana on
+--    2025-11-02), which would open a window, or close the day before it, an
+--    hour late. The instant just before the candidate is read back in tz: when
+--    it is still on day d the candidate is the second pass, and the day began
+--    earlier by the step the local clock went back. When midnight does not
+--    exist (a spring-forward at 00:00) the candidate is the transition itself,
+--    already the first instant of the day. Both ends of the window use it.
+CREATE FUNCTION quest_event_day_start(d DATE, tz TEXT)
+RETURNS TIMESTAMPTZ
+LANGUAGE sql IMMUTABLE PARALLEL SAFE
+AS $$
+    SELECT CASE
+        WHEN ((c.at - interval '1 microsecond') AT TIME ZONE tz)::date = d
+            THEN c.at - (((c.at - interval '1 microsecond') AT TIME ZONE tz) - (c.at AT TIME ZONE tz) + interval '1 microsecond')
+        ELSE c.at
+    END
+    FROM (SELECT d::timestamp AT TIME ZONE tz AS at) c
+$$;
+
+--    quest_event_end_at: the instant the window closes, the first instant of
+--    the day after event_end in tz (the window includes the whole end day).
 CREATE FUNCTION quest_event_end_at(event_end DATE, tz TEXT)
 RETURNS TIMESTAMPTZ
 LANGUAGE sql IMMUTABLE PARALLEL SAFE
 AS $$
-    SELECT (event_end + 1)::timestamp AT TIME ZONE tz
+    SELECT quest_event_day_start(event_end + 1, tz)
 $$;
 
 --    quest_event_state: 'none' for a quest with no dates; else 'before' until
---    household-local 00:00 of event_start, 'open' from then until
+--    the first instant of event_start in tz, 'open' from then until
 --    quest_event_end_at, and 'ended' from that instant on.
 CREATE FUNCTION quest_event_state(event_start DATE, event_end DATE, tz TEXT, at TIMESTAMPTZ)
 RETURNS TEXT
@@ -25,7 +46,7 @@ LANGUAGE sql IMMUTABLE PARALLEL SAFE
 AS $$
     SELECT CASE
         WHEN event_start IS NULL THEN 'none'
-        WHEN at < event_start::timestamp AT TIME ZONE tz THEN 'before'
+        WHEN at < quest_event_day_start(event_start, tz) THEN 'before'
         WHEN at < quest_event_end_at(event_end, tz) THEN 'open'
         ELSE 'ended'
     END

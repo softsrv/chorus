@@ -10,3 +10,4 @@ ALTER TABLE household_quests
 
 DROP FUNCTION quest_event_state(DATE, DATE, TEXT, TIMESTAMPTZ);
 DROP FUNCTION quest_event_end_at(DATE, TEXT);
+DROP FUNCTION quest_event_day_start(DATE, TEXT);

@@ -372,16 +372,24 @@ func (s *QuestService) Update(ctx context.Context, userID, householdID, questID 
 	if err != nil {
 		return QuestView{}, err
 	}
-	// The quest's row lock is taken first, in a statement of its own, so the
-	// pending-completion test inside UpdateHouseholdQuest sees a mark-done
-	// that committed while the lock waited: an edit of the dates can never
-	// reopen a quest whose completion is pending.
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return QuestView{}, fmt.Errorf("begin tx: %w", err)
 	}
 	defer rollbackTransaction(ctx, tx)
 	qtx := s.q.WithTx(tx)
+	// The household row first, the lock QuestScheduleService.Schedule and the
+	// rollover take before anything else (the existing order: household,
+	// members, quest), so turning a quest into an event quest and scheduling
+	// it serialize before either reads the other's state: the loser sees the
+	// winner's committed row and gets the 422 field error.
+	if _, err := notFoundIfNoRows(qtx.LockHouseholdForRollover(ctx, householdID)); err != nil {
+		return QuestView{}, err
+	}
+	// The quest's row lock next, in a statement of its own, so the
+	// pending-completion test inside UpdateHouseholdQuest sees a mark-done
+	// that committed while the lock waited: an edit of the dates can never
+	// reopen a quest whose completion is pending.
 	if _, err := notFoundIfNoRows(qtx.LockHouseholdQuest(ctx, db.LockHouseholdQuestParams{HouseholdID: householdID, ID: questID})); err != nil {
 		return QuestView{}, err
 	}
@@ -529,12 +537,13 @@ func (s *QuestService) Accept(ctx context.Context, userID, householdID, questID 
 	// No row: the quest is not in this household, it is not available, or
 	// the member is outside its age range.
 	// Read through GetHouseholdQuestView for the window's state: an event
-	// quest outside its window is taken, never age restricted.
+	// quest outside its window, or one already done, is taken, never age
+	// restricted.
 	existing, err := notFoundIfNoRows(qtx.GetHouseholdQuestView(ctx, db.GetHouseholdQuestViewParams{HouseholdID: householdID, ID: questID}))
 	if err != nil {
 		return QuestView{}, err
 	}
-	inWindow := existing.EventState == "none" || existing.EventState == "open"
+	inWindow := (existing.EventState == "none" || existing.EventState == "open") && !existing.EventDone
 	if inWindow && QuestAvailable(existing.HouseholdQuest, time.Now()) && (existing.HouseholdQuest.MinAge.Valid || existing.HouseholdQuest.MaxAge.Valid) {
 		// The same household-scoped rule ClaimQuest applied, asked of this
 		// one quest: a member it lists is out of range.

@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -375,7 +376,18 @@ func TestIntegration_EventQuestReject(t *testing.T) {
 
 		t.Run("after the window ended", func(t *testing.T) {
 			id := complete("Reject after", 2, span{0, 0})
+			// The window ended: age the dates and the stored close instant
+			// (available_at) together, and show the close is in the past
+			// before rejecting, so the reject cannot lean on a live cooldown.
 			w.setEvent(id, &span{-3, -2})
+			if _, err := w.pool.Exec(w.ctx, `UPDATE household_quests SET available_at = $3 WHERE household_id = $1 AND id = $2`, w.h, id, w.localMidnight(-1)); err != nil {
+				t.Fatalf("age the close instant: %v", err)
+			}
+			var closed bool
+			if err := w.pool.QueryRow(w.ctx, `SELECT available_at <= now() FROM household_quests WHERE household_id = $1 AND id = $2`, w.h, id).Scan(&closed); err != nil || !closed {
+				t.Fatalf("stored close instant past before reject = %v (%v), want true", closed, err)
+			}
+			w.wantState("ended, completion pending", id, "ended", true, true)
 			reject(id)
 			w.wantState("rejected after the window", id, "ended", false, false)
 			w.wantTaken("ended window", id, ben)
@@ -807,4 +819,287 @@ func (w *scheduleWorld) listedCount() int {
 		w.t.Fatalf("list quests: %v", err)
 	}
 	return len(list)
+}
+
+// setTimezone changes the household's timezone straight in the table.
+func (w *scheduleWorld) setTimezone(tz string) {
+	w.t.Helper()
+	if _, err := w.pool.Exec(w.ctx, `UPDATE households SET timezone = $2 WHERE id = $1`, w.h, tz); err != nil {
+		w.t.Fatalf("set timezone: %v", err)
+	}
+}
+
+// completions are the quest's completions, oldest first, with their status.
+func (w *scheduleWorld) completions(quest uuid.UUID) (ids []uuid.UUID, statuses []string) {
+	w.t.Helper()
+	rows, err := w.pool.Query(w.ctx, `SELECT id, status FROM quest_completions WHERE household_id = $1 AND quest_id = $2 ORDER BY done_at, id`, w.h, quest)
+	if err != nil {
+		w.t.Fatalf("list completions: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var status string
+		if err := rows.Scan(&id, &status); err != nil {
+			w.t.Fatalf("scan completion: %v", err)
+		}
+		ids, statuses = append(ids, id), append(statuses, status)
+	}
+	if err := rows.Err(); err != nil {
+		w.t.Fatalf("read completions: %v", err)
+	}
+	return ids, statuses
+}
+
+// TestIntegration_CompletedEventStaysClosedAfterTimezoneChange proves claim
+// 1.4 against a timezone edit: an event completed in New York, whose cooldown
+// (available_at) was stamped in New York, is not claimable or assignable
+// again, pending or approved, once the household moves to Los Angeles and the
+// old cooldown is due while the new zone's window is open. The stored
+// completion marker decides, not the cooldown instant. Re-dating reopens it.
+func TestIntegration_CompletedEventStaysClosedAfterTimezoneChange(t *testing.T) {
+	for _, approved := range []bool{false, true} {
+		name := "pending"
+		if approved {
+			name = "approved"
+		}
+		t.Run(name, func(t *testing.T) {
+			w := newScheduleWorldIn(t, "evtzchange", "America/New_York")
+			ann, ben := w.member("Ann"), w.member("Ben")
+			id := w.eventQuest("Done in New York", 2, span{-1, 1})
+			w.mustAccept(id, ann)
+			w.markDone(id, ann)
+			if approved {
+				if _, _, _, _, err := w.quests.Approve(w.ctx, w.admin, w.h, w.pendingCompletion(id), w.pin); err != nil {
+					t.Fatalf("approve: %v", err)
+				}
+			}
+			// The household moves west and the New York cooldown has come
+			// due: what happens after New York midnight and before Los
+			// Angeles midnight, with the dates unchanged.
+			w.setTimezone("America/Los_Angeles")
+			if _, err := w.pool.Exec(w.ctx, `UPDATE household_quests SET available_at = now() - interval '1 hour' WHERE household_id = $1 AND id = $2`, w.h, id); err != nil {
+				t.Fatalf("age the cooldown: %v", err)
+			}
+			w.wantState("after the timezone change", id, "open", true, !approved)
+			w.wantTaken("accept after the timezone change", id, ben)
+			_, err := w.q.AssignScheduledQuest(w.ctx, db.AssignScheduledQuestParams{
+				HouseholdID: w.h, ID: id, MemberID: &ben, Now: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+			})
+			if !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatalf("assign after the timezone change = %v, want no row", err)
+			}
+			if holder, _ := w.claim(id); holder != nil {
+				t.Fatalf("a completed event was claimed by %v", holder)
+			}
+			// The window starts a day back so it is open in the new zone
+			// whichever side of its midnight now falls (New York's date is
+			// never behind Los Angeles's).
+			w.redate(id, &span{-1, 2}, 1)
+			// A completion still pending when the dates are edited keeps it
+			// closed; an approved one is reopened by the edit.
+			w.wantState("re-dated", id, "open", !approved, !approved)
+			if !approved {
+				w.wantTaken("re-dated while pending", id, ben)
+				return
+			}
+			if got := w.mustAccept(id, ben); !isHeldBy(got.ClaimedBy, ben) {
+				t.Fatalf("a re-dated event was not claimable: held by %v", got.ClaimedBy)
+			}
+		})
+	}
+}
+
+// TestIntegration_EventConversionWithSeveralCompletions proves claims 1.10 and
+// 1.11 for a recurring quest converted to an event while it has several prior
+// completions, some pending and some approved: conversion, reject and
+// cancellation agree on which completion owns the closed state. The event
+// stays closed while any completion of it is pending and reopens when the
+// last pending one is rejected or cancelled, whichever completion
+// completed_at names (here the newest, an approved one).
+func TestIntegration_EventConversionWithSeveralCompletions(t *testing.T) {
+	// statuses is the completions oldest first: p pending, a approved.
+	for _, tc := range []struct {
+		name     string
+		statuses string
+		// ends is how the pending completions are ended, in order; after each
+		// but the last the event is still closed.
+		ends []string
+	}{
+		{"approved newer, reject the older", "pa", []string{"reject"}},
+		{"approved newer, cancel the older", "pa", []string{"cancel"}},
+		{"approved older, reject the newer", "ap", []string{"reject"}},
+		{"two pending, reject both", "pp", []string{"reject", "reject"}},
+		{"two pending, cancel both", "pp", []string{"cancel"}},
+		{"approved, pending, approved, reject", "apa", []string{"reject"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newScheduleWorld(t, "evconvert")
+			ann, ben := w.member("Ann"), w.member("Ben")
+			id := w.quest(app.QuestInput{Name: "Recurring", Points: num(2), RepeatDays: num(1)})
+			for range tc.statuses {
+				// Each pass is a fresh completion: the cooldown is cleared so it can be accepted again.
+				if _, err := w.pool.Exec(w.ctx, `UPDATE household_quests SET available_at = NULL WHERE household_id = $1 AND id = $2`, w.h, id); err != nil {
+					t.Fatalf("clear cooldown: %v", err)
+				}
+				w.mustAccept(id, ann)
+				w.markDone(id, ann)
+			}
+			ids, _ := w.completions(id)
+			for i, c := range tc.statuses {
+				if c == 'a' {
+					if _, _, _, _, err := w.quests.Approve(w.ctx, w.admin, w.h, ids[i], w.pin); err != nil {
+						t.Fatalf("approve completion %d: %v", i, err)
+					}
+				}
+			}
+			if _, err := w.quests.Update(w.ctx, w.admin, w.h, id, app.QuestInput{Name: "Recurring", Points: num(2), EventStartDate: dateField(w.date(0)), EventEndDate: dateField(w.date(2))}, w.pin); err != nil {
+				t.Fatalf("convert: %v", err)
+			}
+			w.wantState("converted", id, "open", true, true)
+			w.wantTaken("converted, completions pending", id, ben)
+
+			pending := func() (out []uuid.UUID) {
+				all, statuses := w.completions(id)
+				for i, st := range statuses {
+					if st == "pending" {
+						out = append(out, all[i])
+					}
+				}
+				return out
+			}
+			for i, how := range tc.ends {
+				switch how {
+				case "reject":
+					if _, err := w.quests.Reject(w.ctx, w.admin, w.h, pending()[0], w.pin); err != nil {
+						t.Fatalf("reject: %v", err)
+					}
+				case "cancel":
+					if err := w.family.Remove(w.ctx, w.admin, w.h, ann, w.pin); err != nil {
+						t.Fatalf("remove member: %v", err)
+					}
+				}
+				if last := i == len(tc.ends)-1; !last {
+					w.wantState("one pending completion left", id, "open", true, true)
+					w.wantTaken("one pending completion left", id, ben)
+				}
+			}
+			if left := pending(); len(left) != 0 {
+				t.Fatalf("%d completions still pending", len(left))
+			}
+			w.wantState("last pending completion ended", id, "open", false, false)
+			if got := w.mustAccept(id, ben); !isHeldBy(got.ClaimedBy, ben) {
+				t.Fatalf("the reopened event was not claimable: held by %v", got.ClaimedBy)
+			}
+		})
+	}
+}
+
+// TestIntegration_EventConversionAndScheduleSerialize proves claims 1.14 and
+// 1.15 with two real transactions: Schedule and turning a quest into an event
+// quest are held at the same lock (the household row) before either reads the
+// other's state, so exactly one commits and the loser gets the validation
+// error; never both an event quest and a schedule for it.
+func TestIntegration_EventConversionAndScheduleSerialize(t *testing.T) {
+	w := newScheduleWorld(t, "evrace")
+	ann := w.member("Ann")
+	id := w.quest(app.QuestInput{Name: "Contested", Points: num(1)})
+
+	ctx, cancel := context.WithTimeout(w.ctx, 30*time.Second)
+	defer cancel()
+	poller, err := pgx.ConnectConfig(ctx, w.pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatalf("connect lock poller: %v", err)
+	}
+	defer func() { _ = poller.Close(context.Background()) }()
+	blocker, err := w.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin blocker: %v", err)
+	}
+	defer func() { _ = blocker.Rollback(context.Background()) }()
+	var blockerPID int32
+	if err := blocker.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID); err != nil {
+		t.Fatalf("read blocker PID: %v", err)
+	}
+	if _, err := w.q.WithTx(blocker).LockHouseholdForRollover(ctx, w.h); err != nil {
+		t.Fatalf("lock household in blocker: %v", err)
+	}
+
+	type outcome struct {
+		who string
+		err error
+	}
+	results := make(chan outcome, 2)
+	go func() {
+		_, err := w.quests.Update(ctx, w.admin, w.h, id, app.QuestInput{Name: "Contested", Points: num(1), EventStartDate: dateField(w.date(1)), EventEndDate: dateField(w.date(2))}, w.pin)
+		results <- outcome{"update", err}
+	}()
+	go func() {
+		_, err := w.schedules.Schedule(ctx, w.admin, w.h, app.ScheduleInput{QuestID: id, MemberID: ann, Date: w.date(1)}, w.pin)
+		results <- outcome{"schedule", err}
+	}()
+
+	// Both must be waiting on the household lock the blocker holds: neither
+	// has read the quest or its schedules yet.
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var waiting int
+		// One waiter can queue behind the other on the row's tuple lock, so
+		// follow the chain back to the blocker.
+		if err := poller.QueryRow(ctx, `WITH RECURSIVE waiting(pid) AS (
+			SELECT $1::int
+			UNION
+			SELECT a.pid FROM pg_stat_activity a JOIN waiting w
+			  ON w.pid = ANY(pg_blocking_pids(a.pid))
+			WHERE a.wait_event_type = 'Lock' AND a.query LIKE '%FROM households%FOR NO KEY UPDATE%'
+		) SELECT count(*) - 1 FROM waiting`, blockerPID).Scan(&waiting); err != nil {
+			t.Fatalf("observe both writers waiting for the household lock: %v", err)
+		}
+		if waiting == 2 {
+			break
+		}
+		select {
+		case early := <-results:
+			t.Fatalf("%s returned before the household lock was released: %v", early.who, early.err)
+		case <-ctx.Done():
+			t.Fatalf("only %d writers waiting on the household lock: %v", waiting, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatalf("release household lock: %v", err)
+	}
+
+	got := map[string]error{}
+	for range 2 {
+		select {
+		case r := <-results:
+			got[r.who] = r.err
+		case <-ctx.Done():
+			t.Fatalf("writers did not finish: %v", ctx.Err())
+		}
+	}
+	start, _ := w.storedEvent(id)
+	var schedules int
+	if err := w.pool.QueryRow(w.ctx, `SELECT count(*) FROM quest_schedules WHERE household_id = $1 AND quest_id = $2`, w.h, id).Scan(&schedules); err != nil {
+		t.Fatalf("count schedules: %v", err)
+	}
+	if start != "" && schedules != 0 {
+		t.Fatalf("both committed: event dates %q and %d schedules (update %v, schedule %v)", start, schedules, got["update"], got["schedule"])
+	}
+	switch {
+	case got["update"] == nil && got["schedule"] == nil:
+		t.Fatal("both succeeded")
+	case got["update"] == nil:
+		if start == "" || fieldsOf(got["schedule"])["quest_id"] == "" {
+			t.Fatalf("update won: dates %q, schedule error %v, want a validation error on quest_id", start, got["schedule"])
+		}
+	case got["schedule"] == nil:
+		if schedules != 1 || fieldsOf(got["update"])["event_start_date"] == "" {
+			t.Fatalf("schedule won: %d schedules, update error %v, want a validation error on event_start_date", schedules, got["update"])
+		}
+	default:
+		t.Fatalf("both failed: update %v, schedule %v", got["update"], got["schedule"])
+	}
 }

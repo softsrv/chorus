@@ -201,6 +201,7 @@ SET claimed_by = $1, claimed_at = $2::timestamptz, updated_at = NOW(),
 WHERE household_quests.household_id = $3 AND household_quests.id = $4
   AND household_quests.claimed_by IS NULL
   AND (household_quests.available_at IS NULL OR household_quests.available_at <= $2::timestamptz)
+  AND (household_quests.event_start_date IS NULL OR household_quests.completed_at IS NULL)
   AND EXISTS (
       SELECT 1 FROM households h
       WHERE h.id = household_quests.household_id
@@ -225,8 +226,9 @@ type AssignScheduledQuestParams struct {
 // Assigns a quest to the member a schedule names, at now (the rollover's
 // instant, or the moment a schedule for today is stored), under ClaimQuest's
 // rules: the quest is not held, not resting (available_at at or before now),
-// an event quest is inside its window at now (quest_event_state) and the
-// member, read only from this household, is within its age range. The
+// an event quest is inside its window at now (quest_event_state) and not
+// done (completed_at, the stored completion marker, is NULL: see ClaimQuest)
+// and the member, read only from this household, is within its age range. The
 // quest is left as Accept leaves it: claimed_by and claimed_at set,
 // claim_expires_at the household-local midnight ending the day of now. No row
 // when the quest is not free. The caller holds the household's member locks.
@@ -276,14 +278,19 @@ WITH mine AS (
     SET status = 'cancelled', status_by = $3::uuid
     FROM mine m
     WHERE cc.id = m.id AND m.marker AND m.next_member IS NULL
-    RETURNING cc.household_id, cc.quest_id, cc.done_at
+    RETURNING cc.id, cc.household_id, cc.quest_id, cc.done_at
 )
 UPDATE household_quests q
 SET completed_at = CASE WHEN q.event_start_date IS NULL THEN q.completed_at ELSE NULL END,
     available_at = NOW(), updated_at = NOW()
 FROM cancelled c
 WHERE q.household_id = c.household_id AND q.id = c.quest_id
-  AND q.completed_at = c.done_at AND (q.available_at > NOW() OR q.event_start_date IS NOT NULL)
+  AND ((q.event_start_date IS NULL AND q.completed_at = c.done_at AND q.available_at > NOW())
+    OR (q.event_start_date IS NOT NULL AND q.completed_at IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM quest_completions o
+        WHERE o.household_id = c.household_id AND o.quest_id = c.quest_id AND o.status = 'pending'
+          AND o.id NOT IN (SELECT x.id FROM cancelled x)
+    )))
 `
 
 type CancelMemberPendingCompletionsParams struct {
@@ -327,6 +334,7 @@ SET claimed_by = $1, claimed_at = NOW(), updated_at = NOW(),
 WHERE household_quests.household_id = $2 AND household_quests.id = $3
   AND household_quests.claimed_by IS NULL
   AND (household_quests.available_at IS NULL OR household_quests.available_at <= NOW())
+  AND (household_quests.event_start_date IS NULL OR household_quests.completed_at IS NULL)
   AND EXISTS (
       SELECT 1 FROM households h
       WHERE h.id = household_quests.household_id
@@ -354,7 +362,11 @@ type ClaimQuestParams struct {
 // birthday or no limits always pass), read only from this household's
 // members; a member out of range, or not in this household, gets no row.
 // An event quest is claimable only inside its window (quest_event_state at
-// NOW() is 'none' or 'open'). Accepting stamps claim_expires_at: the
+// NOW() is 'none' or 'open') and only while it is not done: completed_at,
+// the stored marker of a completion that closed it, must be NULL. available_at
+// is a cooldown stamped in the timezone at completion, so a later timezone
+// edit can make it due while the window is open; the marker cannot be moved
+// by that. Accepting stamps claim_expires_at: the
 // household-local midnight that ends today (quest_claim_expires_at), after
 // which the expiry sweep returns the quest to the pool.
 func (q *Queries) ClaimQuest(ctx context.Context, arg ClaimQuestParams) (HouseholdQuest, error) {
@@ -1186,6 +1198,7 @@ WITH done AS (
       AND q.claimed_by IS NOT NULL
       AND q.claim_expires_at > NOW()
       AND quest_event_state(q.event_start_date, q.event_end_date, h.timezone, NOW()) IN ('none', 'open')
+      AND (q.event_start_date IS NULL OR q.completed_at IS NULL)
       AND (q.claimed_by = $3::uuid OR EXISTS (
           SELECT 1 FROM household_quest_participants p
           WHERE p.household_id = q.household_id AND p.quest_id = q.id
@@ -1310,7 +1323,8 @@ type MarkQuestDoneRow struct {
 // step. An event quest must be inside its window (quest_event_state at now
 // is 'none' or 'open'): a hold left from before a re-date that now lies
 // outside the window matches no row either, and neither does a quest the
-// window has closed on. For an event quest available_at is not a cooldown:
+// window has closed on, nor an event quest that is already done (completed_at
+// set: a hold that outlived a conversion with a completion pending). For an event quest available_at is not a cooldown:
 // it is the close of the window (quest_event_end_at), so the quest is done
 // and closed with nothing to refresh it, and no streak is stepped (an event
 // has no member_quest_streaks row; its completion's streak counts are NULL,
@@ -1596,7 +1610,12 @@ WITH rejected AS (
         available_at = NOW(), updated_at = NOW()
     FROM rejected r
     WHERE q.household_id = r.household_id AND q.id = r.quest_id
-      AND q.completed_at = r.done_at AND (q.available_at > NOW() OR q.event_start_date IS NOT NULL)
+      AND ((q.event_start_date IS NULL AND q.completed_at = r.done_at AND q.available_at > NOW())
+        OR (q.event_start_date IS NOT NULL AND q.completed_at IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM quest_completions o
+            WHERE o.household_id = r.household_id AND o.quest_id = r.quest_id AND o.status = 'pending'
+              AND o.id <> r.id
+        )))
     RETURNING q.id
 )
 SELECT r.id, r.quest_id, r.member_id, r.done_at, r.status
@@ -1620,8 +1639,11 @@ type RejectCompletionRow struct {
 // Rejects one pending completion: no points. If it started the quest's
 // running cooldown (the quest's completed_at is its done_at) and that
 // cooldown has not ended, the cooldown is cancelled so the chore is available
-// again right away. An event quest (event_start_date set) whose completed_at
-// is that done_at is reopened whether or not its window has closed: completed_at
+// again right away. An event quest (event_start_date set) that is done
+// (completed_at set) is reopened when this was its last pending completion,
+// whichever completion completed_at names (a quest converted to an event with
+// several completions pending stays closed until the last is decided), and
+// whether or not its window has closed: completed_at
 // is cleared (it is not done) and available_at is now, so it is claimable
 // inside the window and, by ClaimQuest's window rule, not after it. Other
 // completions and the quest's holder are untouched.
@@ -1814,7 +1836,9 @@ WITH cur AS (
            EXISTS (
                SELECT 1 FROM quest_completions c
                WHERE c.household_id = q.household_id AND c.quest_id = q.id AND c.status = 'pending'
-           ) AS pending
+           ) AS pending,
+           (SELECT max(c.done_at) FROM quest_completions c
+            WHERE c.household_id = q.household_id AND c.quest_id = q.id AND c.status = 'pending') AS pending_done_at
     FROM household_quests q
     JOIN households h ON h.id = q.household_id
     WHERE q.household_id = $12 AND q.id = $13
@@ -1825,7 +1849,8 @@ SET name = $1, points = $2, repeat_days = $3, notes = $4,
     min_age = $8, max_age = $9,
     event_start_date = $10::date, event_end_date = $11::date,
     completed_at = CASE
-        WHEN NOT cur.dates_changed OR cur.pending THEN household_quests.completed_at
+        WHEN NOT cur.dates_changed THEN household_quests.completed_at
+        WHEN cur.pending THEN COALESCE(household_quests.completed_at, cur.pending_done_at)
         ELSE NULL
     END,
     available_at = CASE
@@ -1869,10 +1894,14 @@ type UpdateHouseholdQuestParams struct {
 //	   so the quest is open again inside its new window (a normal quest
 //	   resting on a cooldown is reopened the same way);
 //	b. a completion is pending and the new dates are set: completed_at stays
+//	   (or, when it was NULL, takes the newest pending completion's done_at)
 //	   and available_at moves to the close of the NEW window
-//	   (quest_event_end_at), so ClaimQuest cannot reopen it and
-//	   RejectCompletion's completed_at = done_at AND available_at > NOW()
-//	   match still holds (the caller checks the new end is today or later);
+//	   (quest_event_end_at). The quest is closed by completed_at, the stored
+//	   marker ClaimQuest reads, and stays closed while ANY completion of it is
+//	   pending: RejectCompletion and CancelMemberPendingCompletions reopen an
+//	   event quest when the completion they end was its last pending one,
+//	   whichever completion completed_at names (the caller checks the new end
+//	   is today or later);
 //	c. a completion is pending and the new dates are NULL (turned into a
 //	   normal quest): completed_at stays and available_at is the normal
 //	   cooldown for the new repeat_days (quest_next_available_at).
