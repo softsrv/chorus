@@ -36,6 +36,19 @@ const event = (notes, extra) => quest({ notes, event_start_date: '2030-05-01', e
 const cardOf = (name = 'Wipe the table') => walk($app).find((n) => n.tagName === 'ARTICLE' && n.textContent.includes(name));
 const rewardTexts = (card) => walk(card).filter((n) => classOf(n).includes('q-reward-text')).map((n) => n.textContent);
 const items = (card) => walk(card).filter((n) => n.tagName === 'LI');
+// The rendered reward list: exactly one UL.q-rewards, and every LI of the card is a direct child of it.
+const rewardList = (card) => {
+  const uls = walk(card).filter((n) => n.tagName === 'UL' && classOf(n).includes('q-rewards'));
+  assert.equal(uls.length, 1, 'exactly one reward list');
+  assert.deepEqual(items(card), uls[0].children, 'every list item of the card is a direct child of the reward list, in order');
+  return uls[0];
+};
+// What the reward list holds, read through its own direct children: [gift, text] per item.
+const listedRewards = (ul) => ul.children.map((li) => {
+  assert.equal(li.tagName, 'LI', 'only list items inside the reward list');
+  assert.deepEqual(li.children.map((c) => c.tagName), ['SPAN', 'SPAN'].slice(0, li.children.length), 'item holds spans only');
+  return [li.childNodes[0].textContent, li.children.at(-1).textContent];
+});
 const descBlocks = (card) => walk(card).filter((n) => classOf(n).includes('q-notes'));
 
 test('2.5: an event card shows its description and each reward as its own list item, as text', async () => {
@@ -45,9 +58,12 @@ test('2.5: an event card shows its description and each reward as its own list i
   const card = cardOf();
   assert.ok(card, 'the quest card is drawn');
   assert.deepEqual(descBlocks(card).map((n) => n.textContent), ['Clean the garage']);
-  const lis = items(card);
+  const ul = rewardList(card);
+  const lis = ul.children;
   assert.equal(lis.length, 2);
+  assert.deepEqual(listedRewards(ul), rewards.map((r) => ['🎁', r]), 'the list holds each reward, in order, as its own item');
   assert.deepEqual(rewardTexts(card), rewards, 'each reward text is exactly the reward');
+  assert.deepEqual(lis.map((li) => li.children.at(-1).parentNode), lis, 'each reward text sits inside its own item');
   // the gift emoji is its own element, outside the reward's text node
   for (const li of lis) {
     assert.equal(li.childNodes[0].textContent, '🎁');
@@ -77,6 +93,8 @@ test('2.5: an event with one reward and no description shows the list and no des
   await bootFamilyApp('#/m/m-1');
   const card = cardOf();
   assert.equal(descBlocks(card).length, 0, 'no q-notes div');
-  assert.equal(items(card).length, 1);
+  const ul = rewardList(card);
+  assert.equal(ul.children.length, 1);
+  assert.deepEqual(listedRewards(ul), [['🎁', 'Ice cream']]);
   assert.deepEqual(rewardTexts(card), ['Ice cream']);
 });

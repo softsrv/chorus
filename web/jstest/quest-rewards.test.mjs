@@ -18,7 +18,17 @@ const sheetNode = () => walk(document.body).filter((n) => n.tagName === 'DIALOG'
 const buttonEnding = (root, suffix) => find(root, (n) => n.tagName === 'BUTTON' && n.textContent.endsWith(suffix));
 const eventBox = (s) => find(s, (n) => n.tagName === 'INPUT' && n.type === 'checkbox' && n.parentNode.textContent.startsWith('Special event'));
 const textarea = (s) => find(s, (n) => n.tagName === 'TEXTAREA');
-const rewardRows = (s) => walk(s).filter((n) => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Reward');
+// A reward row is an input inside a div.reward-row (with its own Remove button) inside the 'Rewards (optional)' field.
+const rewardBlocks = (s) => {
+  const list = field(s, 'Rewards (optional)');
+  assert.ok(list, 'the Rewards field is in the form');
+  return walk(list).filter((n) => n.tagName === 'DIV' && (n.className || '').split(/\s+/).includes('reward-row'));
+};
+const rewardRows = (s) => rewardBlocks(s).map((row) => {
+  assert.deepEqual(row.children.map((c) => c.getAttribute('aria-label')), ['Reward', 'Remove reward'], 'a row is its input then its Remove button');
+  return row.children[0];
+});
+const removeButtons = (s) => rewardBlocks(s).map((row) => row.children[1]);
 const rewardValues = (s) => rewardRows(s).map((n) => n.value);
 const saved = (calls) => calls.filter((c) => c.method !== 'GET' && c.path.startsWith('/households/h-1/quests'));
 const descriptionError = (s) => field(s, 'Description (optional)').querySelector('.field-error').textContent;
@@ -62,7 +72,7 @@ test('2.2: reward rows are added, edited and removed, and one notes text is sent
   rewardRows(s)[2].value = 'Extra story';
   textarea(s).value = 'Bring sunscreen';
   // Remove the middle row.
-  await click(walk(s).filter((n) => n.getAttribute('aria-label') === 'Remove reward')[1]);
+  await click(removeButtons(s)[1]);
   assert.deepEqual(rewardValues(s), ['Ice cream', 'Extra story']);
   rewardRows(s)[1].value = 'Extra story!';
 
@@ -128,7 +138,8 @@ test('2.3: notes written elsewhere are normalised on the first save', async () =
 test('2.3: re-dating an event sends the new dates with the unchanged notes and age range', async () => {
   const calls = await open([eventQuest('Beach day\n\nRewards:\n- Ice cream', { min_age: 6, max_age: 12 })], 'Edit');
   const s = sheetNode();
-  const [, endIn] = walk(s).filter((n) => n.tagName === 'INPUT' && n.type === 'date');
+  const endIn = field(s, 'Last day (optional)').querySelector('input');
+  assert.equal(endIn.type, 'date');
   endIn.value = '2031-12-30';
   await submit(s.querySelector('form'));
   const { body } = saved(calls)[0];

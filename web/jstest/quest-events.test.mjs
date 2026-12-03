@@ -40,7 +40,14 @@ async function openForm(quests = [], label = 'New quest') {
   return calls;
 }
 
-const dateInputs = (root) => walk(root).filter((n) => n.tagName === 'INPUT' && n.type === 'date');
+// The date inputs are read through their labelled fields: [first day, last day].
+const dateInputs = (root) => ['First day', 'Last day (optional)'].map((label) => {
+  const inp = field(root, label).querySelector('input');
+  assert.equal(inp.type, 'date', `${label} is a date input`);
+  return inp;
+});
+// The Special event switch: the checkbox inside the label that names it (the form has other checkboxes).
+const eventBox = (root) => find(root, (n) => n.tagName === 'INPUT' && n.type === 'checkbox' && n.parentNode.textContent.startsWith('Special event'));
 const saved = (calls) => calls.filter((c) => c.method !== 'GET' && c.path.startsWith('/households/h-1/quests'));
 
 test('Special event hides the repeat and streak fields, shows the dates, and a blank end is sent as the start', async () => {
@@ -56,7 +63,7 @@ test('Special event hides the repeat and streak fields, shows the dates, and a b
   comesBack.querySelector('select').value = '7';
   streak.querySelector('input').value = '4';
   field(s, 'Quest name').querySelector('input').value = 'Birthday clean-up';
-  await check(find(s, (n) => n.tagName === 'INPUT' && n.type === 'checkbox'));
+  await check(eventBox(s));
   assert.ok(isHidden(comesBack) && isHidden(streak), 'repeat and streak are hidden');
   assert.ok(!isHidden(first) && !isHidden(field(s, 'Last day (optional)')), 'dates are shown');
 
@@ -74,7 +81,7 @@ test('a range is sent as typed, and a normal quest sends null dates and keeps it
   let calls = await openForm();
   let s = sheetNode();
   field(s, 'Quest name').querySelector('input').value = 'Trip chores';
-  await check(find(s, (n) => n.tagName === 'INPUT' && n.type === 'checkbox'));
+  await check(eventBox(s));
   const [startIn, endIn] = dateInputs(s);
   startIn.value = '2031-12-20';
   endIn.value = '2031-12-27';
@@ -97,7 +104,7 @@ test('a missing first day is refused on that field and nothing is sent', async (
   const calls = await openForm();
   const s = sheetNode();
   field(s, 'Quest name').querySelector('input').value = 'Dated';
-  await check(find(s, (n) => n.tagName === 'INPUT' && n.type === 'checkbox'));
+  await check(eventBox(s));
   dateInputs(s)[0].value = '';
   await submit(s.querySelector('form'));
   assert.equal(saved(calls).length, 0);
@@ -108,7 +115,7 @@ test('editing an event quest shows its dates, round-trips them and the hidden ag
   const ev = quest('q-ev', 'Holiday clean-up', { ...OPEN, min_age: 6, max_age: 12 });
   const calls = await openForm([ev], 'Edit');
   const s = sheetNode();
-  assert.ok(find(s, (n) => n.tagName === 'INPUT' && n.type === 'checkbox' && n.checked), 'Special event is on');
+  assert.ok(eventBox(s).checked, 'Special event is on');
   assert.ok(isHidden(field(s, 'Comes back')), 'repeat is hidden for an event');
   assert.deepEqual(dateInputs(s).map((n) => n.value), ['2031-12-20', '2031-12-22']);
 
@@ -141,7 +148,7 @@ for (const key of ['event_start_date', 'event_end_date']) {
     await click(buttonEnding($app, 'New quest'));
     const s = sheetNode();
     field(s, 'Quest name').querySelector('input').value = 'Dated';
-    await check(find(s, (n) => n.tagName === 'INPUT' && n.type === 'checkbox'));
+    await check(eventBox(s));
     await submit(s.querySelector('form'));
 
     assert.equal(calls.filter((c) => c.method === 'POST').length, 1);
