@@ -49,8 +49,9 @@ type Querier interface {
 	// Assigns a quest to the member a schedule names, at now (the rollover's
 	// instant, or the moment a schedule for today is stored), under ClaimQuest's
 	// rules: the quest is not held, not resting (available_at at or before now),
-	// an event quest is inside its window at now (quest_event_state) and the
-	// member, read only from this household, is within its age range. The
+	// an event quest is inside its window at now (quest_event_state) and not
+	// done (completed_at, the stored completion marker, is NULL: see ClaimQuest)
+	// and the member, read only from this household, is within its age range. The
 	// quest is left as Accept leaves it: claimed_by and claimed_at set,
 	// claim_expires_at the household-local midnight ending the day of now. No row
 	// when the quest is not free. The caller holds the household's member locks.
@@ -96,7 +97,11 @@ type Querier interface {
 	// birthday or no limits always pass), read only from this household's
 	// members; a member out of range, or not in this household, gets no row.
 	// An event quest is claimable only inside its window (quest_event_state at
-	// NOW() is 'none' or 'open'). Accepting stamps claim_expires_at: the
+	// NOW() is 'none' or 'open') and only while it is not done: completed_at,
+	// the stored marker of a completion that closed it, must be NULL. available_at
+	// is a cooldown stamped in the timezone at completion, so a later timezone
+	// edit can make it due while the window is open; the marker cannot be moved
+	// by that. Accepting stamps claim_expires_at: the
 	// household-local midnight that ends today (quest_claim_expires_at), after
 	// which the expiry sweep returns the quest to the pool.
 	ClaimQuest(ctx context.Context, arg ClaimQuestParams) (HouseholdQuest, error)
@@ -454,7 +459,8 @@ type Querier interface {
 	// step. An event quest must be inside its window (quest_event_state at now
 	// is 'none' or 'open'): a hold left from before a re-date that now lies
 	// outside the window matches no row either, and neither does a quest the
-	// window has closed on. For an event quest available_at is not a cooldown:
+	// window has closed on, nor an event quest that is already done (completed_at
+	// set: a hold that outlived a conversion with a completion pending). For an event quest available_at is not a cooldown:
 	// it is the close of the window (quest_event_end_at), so the quest is done
 	// and closed with nothing to refresh it, and no streak is stepped (an event
 	// has no member_quest_streaks row; its completion's streak counts are NULL,
@@ -560,8 +566,11 @@ type Querier interface {
 	// Rejects one pending completion: no points. If it started the quest's
 	// running cooldown (the quest's completed_at is its done_at) and that
 	// cooldown has not ended, the cooldown is cancelled so the chore is available
-	// again right away. An event quest (event_start_date set) whose completed_at
-	// is that done_at is reopened whether or not its window has closed: completed_at
+	// again right away. An event quest (event_start_date set) that is done
+	// (completed_at set) is reopened when this was its last pending completion,
+	// whichever completion completed_at names (a quest converted to an event with
+	// several completions pending stays closed until the last is decided), and
+	// whether or not its window has closed: completed_at
 	// is cleared (it is not done) and available_at is now, so it is claimable
 	// inside the window and, by ClaimQuest's window rule, not after it. Other
 	// completions and the quest's holder are untouched.
@@ -635,10 +644,14 @@ type Querier interface {
 	//      so the quest is open again inside its new window (a normal quest
 	//      resting on a cooldown is reopened the same way);
 	//   b. a completion is pending and the new dates are set: completed_at stays
+	//      (or, when it was NULL, takes the newest pending completion's done_at)
 	//      and available_at moves to the close of the NEW window
-	//      (quest_event_end_at), so ClaimQuest cannot reopen it and
-	//      RejectCompletion's completed_at = done_at AND available_at > NOW()
-	//      match still holds (the caller checks the new end is today or later);
+	//      (quest_event_end_at). The quest is closed by completed_at, the stored
+	//      marker ClaimQuest reads, and stays closed while ANY completion of it is
+	//      pending: RejectCompletion and CancelMemberPendingCompletions reopen an
+	//      event quest when the completion they end was its last pending one,
+	//      whichever completion completed_at names (the caller checks the new end
+	//      is today or later);
 	//   c. a completion is pending and the new dates are NULL (turned into a
 	//      normal quest): completed_at stays and available_at is the normal
 	//      cooldown for the new repeat_days (quest_next_available_at).
