@@ -7,25 +7,85 @@
 --    query that needs to know whether an event quest is open calls these;
 --    nothing else restates the arithmetic.
 --
---    quest_event_day_start: the FIRST instant of the local day d in tz. A
---    plain d AT TIME ZONE tz picks the later of two instants when local
---    midnight repeats (a fall-back at 00:00, e.g. America/Havana on
---    2025-11-02), which would open a window, or close the day before it, an
---    hour late. The instant just before the candidate is read back in tz: when
---    it is still on day d the candidate is the second pass, and the day began
---    earlier by the step the local clock went back. When midnight does not
---    exist (a spring-forward at 00:00) the candidate is the transition itself,
---    already the first instant of the day. Both ends of the window use it.
+--    quest_event_day_start: the FIRST instant of the local day d in tz, that
+--    is the earliest instant whose local date is d or later. A plain
+--    d AT TIME ZONE tz is wrong when the clock repeats local midnight (a
+--    fall-back at 00:00, America/Havana 2025-11-02, picks the later pass) and
+--    when a fall-back crosses the date line (America/St_Johns 2009-11-01: the
+--    clock goes back from 00:31 to the previous day's 23:01, so midnight
+--    happens at 02:30Z and again at 03:30Z, and the day began at 02:30Z). It
+--    reads no transition shape; it searches candidate instants.
+--      Samples: the offset of tz from UTC at every whole hour from 36 hours
+--      before to 36 hours after d's UTC midnight (73 lookups). Assumption: an
+--      offset stays in force for at least one sample step, so a window holds
+--      at most one transition per step.
+--      A candidates: for every sampled offset o, the instant at which the
+--      local clock reads d 00:00 under o (UTC midnight of d minus o).
+--      B candidates: for every adjacent sample pair whose offset rises (the
+--      clock jumped forward), the first whole second with the new offset,
+--      found by bisection (3600 seconds: at most 12 halvings).
+--      The result is the earliest candidate whose local date is d or later.
+--      Why exact: the earliest such instant is either one where the local
+--      clock reads d 00:00 under the offset then in force (an A candidate) or
+--      one where a forward jump lands on a date of d or later (a B
+--      candidate); every other candidate is itself an instant with local date
+--      d or later, so the minimum is never earlier than the truth. All the
+--      arithmetic is in epoch seconds, so the result never depends on the
+--      session TimeZone (no day-part interval touches a timestamptz), which
+--      IMMUTABLE requires. Both ends of the window use this function.
 CREATE FUNCTION quest_event_day_start(d DATE, tz TEXT)
 RETURNS TIMESTAMPTZ
-LANGUAGE sql IMMUTABLE PARALLEL SAFE
+LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE
 AS $$
-    SELECT CASE
-        WHEN ((c.at - interval '1 microsecond') AT TIME ZONE tz)::date = d
-            THEN c.at - (((c.at - interval '1 microsecond') AT TIME ZONE tz) - (c.at AT TIME ZONE tz) + interval '1 microsecond')
-        ELSE c.at
-    END
-    FROM (SELECT d::timestamp AT TIME ZONE tz AS at) c
+DECLARE
+    base BIGINT := extract(epoch FROM (d::timestamp AT TIME ZONE 'UTC'))::bigint;
+    offs BIGINT[];
+    best BIGINT;
+    cand BIGINT;
+    lo   BIGINT;
+    hi   BIGINT;
+    mid  BIGINT;
+    mid_off BIGINT;
+BEGIN
+    SELECT array_agg(extract(epoch FROM (to_timestamp(base + g.i * 3600) AT TIME ZONE tz
+                                         - to_timestamp(base + g.i * 3600) AT TIME ZONE 'UTC'))::bigint
+                     ORDER BY g.i)
+    INTO offs
+    FROM generate_series(-36, 36) AS g(i);
+
+    FOR k IN 1..73 LOOP
+        cand := base - offs[k];
+        IF (to_timestamp(cand) AT TIME ZONE tz)::date >= d AND (best IS NULL OR cand < best) THEN
+            best := cand;
+        END IF;
+    END LOOP;
+
+    FOR k IN 1..72 LOOP
+        IF offs[k + 1] > offs[k] THEN
+            lo := base + (k - 37) * 3600;
+            hi := lo + 3600;
+            FOR n IN 1..12 LOOP
+                EXIT WHEN hi - lo <= 1;
+                mid := (lo + hi) / 2;
+                mid_off := extract(epoch FROM (to_timestamp(mid) AT TIME ZONE tz
+                                               - to_timestamp(mid) AT TIME ZONE 'UTC'))::bigint;
+                IF mid_off = offs[k] THEN
+                    lo := mid;
+                ELSE
+                    hi := mid;
+                END IF;
+            END LOOP;
+            IF (to_timestamp(hi) AT TIME ZONE tz)::date >= d AND (best IS NULL OR hi < best) THEN
+                best := hi;
+            END IF;
+        END IF;
+    END LOOP;
+
+    IF best IS NULL THEN
+        RAISE EXCEPTION 'no first instant of % in %', d, tz;
+    END IF;
+    RETURN to_timestamp(best);
+END
 $$;
 
 --    quest_event_end_at: the instant the window closes, the first instant of
