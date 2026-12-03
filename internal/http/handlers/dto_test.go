@@ -444,3 +444,66 @@ func TestVacationJSON(t *testing.T) {
 		}
 	}
 }
+
+// TestQuestEventJSON pins the event keys of quest JSON and that available
+// follows the window and the done flag: null dates and state none on a normal
+// quest; YYYY-MM-DD dates, the state and done flag on an event quest; and
+// available false before and after the window and once done, whatever the
+// claim says.
+func TestQuestEventJSON(t *testing.T) {
+	t.Parallel()
+
+	decode := func(v app.QuestView) map[string]any {
+		t.Helper()
+		data, err := json.Marshal(toQuest(v))
+		if err != nil {
+			t.Fatalf("json.Marshal failed: %v", err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(data, &raw); err != nil {
+			t.Fatalf("json.Unmarshal failed: %v", err)
+		}
+		return raw
+	}
+	day := func(y int, m time.Month, d int) pgtype.Date {
+		return pgtype.Date{Time: time.Date(y, m, d, 0, 0, 0, 0, time.UTC), Valid: true}
+	}
+
+	normal := decode(app.QuestView{HouseholdQuest: db.HouseholdQuest{ID: uuid.New(), Name: "Dishes"}, EventState: "none"})
+	for _, key := range []string{"event_start_date", "event_end_date", "event_state", "event_done"} {
+		if _, ok := normal[key]; !ok {
+			t.Errorf("%s missing from quest JSON", key)
+		}
+	}
+	if normal["event_start_date"] != nil || normal["event_end_date"] != nil || normal["event_state"] != "none" || normal["event_done"] != false || normal["available"] != true {
+		t.Errorf("normal quest: %v %v %v %v available %v", normal["event_start_date"], normal["event_end_date"], normal["event_state"], normal["event_done"], normal["available"])
+	}
+
+	cases := []struct {
+		state     string
+		done      bool
+		held      bool
+		available bool
+	}{
+		{"before", false, false, false},
+		{"open", false, false, true},
+		{"open", false, true, false},
+		{"open", true, false, false},
+		{"ended", false, false, false},
+	}
+	for _, c := range cases {
+		quest := db.HouseholdQuest{
+			ID: uuid.New(), Name: "Trip",
+			EventStartDate: day(2030, time.March, 9), EventEndDate: day(2030, time.March, 11),
+		}
+		if c.held {
+			who := uuid.New()
+			quest.ClaimedBy = &who
+		}
+		got := decode(app.QuestView{HouseholdQuest: quest, EventState: c.state, EventDone: c.done})
+		if got["event_start_date"] != "2030-03-09" || got["event_end_date"] != "2030-03-11" || got["event_state"] != c.state || got["event_done"] != c.done || got["available"] != c.available {
+			t.Errorf("state %s done %v held %v: %v..%v %v %v available %v, want available %v",
+				c.state, c.done, c.held, got["event_start_date"], got["event_end_date"], got["event_state"], got["event_done"], got["available"], c.available)
+		}
+	}
+}
