@@ -74,10 +74,3 @@ func (m *SMTPMailer) Send(to, subject, htmlBody, textBody string) error {
 	}
 	return nil
 }
-
-// NoopMailer discards all emails. Useful for testing.
-type NoopMailer struct{}
-
-func (n *NoopMailer) Send(to, subject, htmlBody, textBody string) error {
-	return nil
-}

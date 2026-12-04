@@ -21,31 +21,6 @@ func TestGenerateRefreshToken(t *testing.T) {
 	}
 }
 
-func TestCompareTokenHash(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		raw    string
-		stored string
-		want   bool
-	}{
-		{"matching tokens", "hello", auth.HashToken("hello"), true},
-		{"mismatched tokens", "hello", auth.HashToken("world"), false},
-		{"empty raw", "", auth.HashToken("hello"), false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			got := auth.CompareTokenHash(tt.raw, tt.stored)
-			if got != tt.want {
-				t.Errorf("CompareTokenHash(%q, ...): got %v, want %v", tt.raw, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestGenerateVerificationToken(t *testing.T) {
 	t.Parallel()
 
@@ -59,7 +34,20 @@ func TestGenerateVerificationToken(t *testing.T) {
 	if raw == hashed {
 		t.Fatal("raw and hashed must differ")
 	}
-	if !auth.CompareTokenHash(raw, hashed) {
-		t.Fatal("CompareTokenHash must return true for matching pair")
+	if auth.HashToken(raw) != hashed {
+		t.Fatal("HashToken(raw) must equal the stored hash")
+	}
+	other, _, err := auth.GenerateVerificationToken()
+	if err != nil {
+		t.Fatalf("GenerateVerificationToken: %v", err)
+	}
+	if auth.HashToken(other) == hashed {
+		t.Fatal("a different token must not match the stored hash")
+	}
+	if auth.HashToken(raw+"x") == hashed {
+		t.Fatal("an altered token must not match the stored hash")
+	}
+	if auth.HashToken("") == hashed {
+		t.Fatal("an empty token must not match the stored hash")
 	}
 }

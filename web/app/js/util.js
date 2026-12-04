@@ -6,7 +6,7 @@ export const COLORS = ['grape', 'coral', 'sky', 'mint', 'sun', 'bubble', 'tanger
 
 // hash is a small, stable string hash (FNV-1a), so a member keeps the same
 // default buddy and color on every device.
-export function hash(s) {
+function hash(s) {
   let h = 0x811c9dc5;
   for (let i = 0; i < s.length; i += 1) {
     h ^= s.charCodeAt(i);
@@ -159,15 +159,6 @@ export function repeatText(days) {
   if (days === 14) return 'Every 2 weeks';
   if (days >= 28 && days <= 31) return 'Every month';
   return `Every ${days} days`;
-}
-
-export function ageText(q) {
-  const min = q.min_age ?? null;
-  const max = q.max_age ?? null;
-  if (min === null && max === null) return '';
-  if (min !== null && max !== null) return `Ages ${min}–${max}`;
-  if (min !== null) return `Ages ${min}+`;
-  return `Up to ${max}`;
 }
 
 const CHEERS = [

@@ -120,8 +120,6 @@ type Querier interface {
 	CountQuestSchedules(ctx context.Context, arg CountQuestSchedulesParams) (int64, error)
 	CountRecentPasswordResetsByEmail(ctx context.Context, email string) (int64, error)
 	CountRecentVerificationCodesByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
-	// Every event query is scoped by household_id; see quests.sql.
-	CreateEvent(ctx context.Context, arg CreateEventParams) (Event, error)
 	CreateFamilyMember(ctx context.Context, arg CreateFamilyMemberParams) (FamilyMember, error)
 	// Creates a passwordless account for a Google sign-in. Google has verified the
 	// email, so the account starts verified.
@@ -158,7 +156,6 @@ type Querier interface {
 	CreateVacation(ctx context.Context, arg CreateVacationParams) (HouseholdVacation, error)
 	DeleteAdminPin(ctx context.Context, householdID uuid.UUID) (int64, error)
 	DeleteComboQuests(ctx context.Context, arg DeleteComboQuestsParams) error
-	DeleteEvent(ctx context.Context, arg DeleteEventParams) (int64, error)
 	DeleteExpiredRefreshTokens(ctx context.Context) (int64, error)
 	DeleteFamilyMember(ctx context.Context, arg DeleteFamilyMemberParams) (int64, error)
 	// Ends the one-off schedules ListDueSchedules just judged (same window and
@@ -203,7 +200,6 @@ type Querier interface {
 	// A quest not in this household matches no row either.
 	ExpireQuestClaim(ctx context.Context, arg ExpireQuestClaimParams) (uuid.UUID, error)
 	GetAdminPin(ctx context.Context, householdID uuid.UUID) (HouseholdAdminPin, error)
-	GetEvent(ctx context.Context, arg GetEventParams) (Event, error)
 	GetFamilyMember(ctx context.Context, arg GetFamilyMemberParams) (FamilyMember, error)
 	GetGoogleCalendarConnectionByUser(ctx context.Context, userID uuid.UUID) (GoogleCalendarConnection, error)
 	// Every family-calendar query is scoped by household_id; callers check
@@ -223,7 +219,6 @@ type Querier interface {
 	// the household doesn't exist or the user isn't a member; callers treat both
 	// as "not found" so household IDs can't be probed.
 	GetHouseholdForMember(ctx context.Context, arg GetHouseholdForMemberParams) (GetHouseholdForMemberRow, error)
-	GetHouseholdMember(ctx context.Context, arg GetHouseholdMemberParams) (HouseholdMember, error)
 	GetHouseholdQuest(ctx context.Context, arg GetHouseholdQuestParams) (HouseholdQuest, error)
 	// One quest with awaiting_approval, participants, event_state and event_done,
 	// as ListHouseholdQuests reads it, and the one read every quest the service
@@ -241,7 +236,6 @@ type Querier interface {
 	// lock waited.
 	GetHouseholdRolloverState(ctx context.Context, arg GetHouseholdRolloverStateParams) (GetHouseholdRolloverStateRow, error)
 	GetMemberPendingRedemptionForReward(ctx context.Context, arg GetMemberPendingRedemptionForRewardParams) (RewardRedemption, error)
-	GetMemberQuestStreak(ctx context.Context, arg GetMemberQuestStreakParams) (MemberQuestStreak, error)
 	GetOldestRecentVerificationCode(ctx context.Context, userID uuid.UUID) (pgtype.Timestamptz, error)
 	GetPasswordResetTokenByHash(ctx context.Context, tokenHash string) (PasswordResetToken, error)
 	// The marker of a pending completion and every member it covers (earliest
@@ -314,8 +308,6 @@ type Querier interface {
 	// claim is for local_date, so the schedule nearest it is the one assigned and
 	// a one-off dated on an earlier missed day ends with its day.
 	ListDueSchedules(ctx context.Context, arg ListDueSchedulesParams) ([]ListDueSchedulesRow, error)
-	// Events overlapping [range_start, range_end).
-	ListEventsInRange(ctx context.Context, arg ListEventsInRangeParams) ([]Event, error)
 	// Held quests whose claim has run out (claim_expires_at, the household-local
 	// midnight ending the day the quest was accepted, is now or past), across
 	// every household, earliest deadline first, at most max_rows per run. The
@@ -635,7 +627,6 @@ type Querier interface {
 	// the holder stays the earliest member. Returns the member ids it added.
 	ShareQuest(ctx context.Context, arg ShareQuestParams) ([]uuid.UUID, error)
 	UpdateDisplayName(ctx context.Context, arg UpdateDisplayNameParams) (User, error)
-	UpdateEvent(ctx context.Context, arg UpdateEventParams) (Event, error)
 	// Only on the credential the token was minted from (refresh_token_enc, the
 	// credential's identity: a reconnect that sends no refresh token keeps the
 	// refresh token but Connect stores it under a new ciphertext, so every
