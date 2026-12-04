@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -136,9 +137,8 @@ func connectCalendar(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, access,
 
 // CLM-10: retiring Chorus's own event editing deletes no data. Rows in the
 // events table, inserted with raw SQL (no Go query writes to it any more), are
-// unchanged
-// after the full set of migrations (including 000007) and after the family
-// calendar flows run for the same household.
+// unchanged after the full set of migrations (including 000007) and after the
+// family calendar flows run for the same household.
 func TestIntegration_FamilyCalendarKeepsEvents(t *testing.T) {
 	pool := testDB(t)
 	mailer := &captureMailer{}
@@ -160,13 +160,24 @@ func TestIntegration_FamilyCalendarKeepsEvents(t *testing.T) {
 	}
 	start := time.Date(2026, 11, 5, 18, 0, 0, 0, time.UTC)
 	var seeded []db.Event
+	// Every column gets a distinctive value per row, including the nullable
+	// created_by (NULL on the last row) and created_at/updated_at, which differ
+	// from each other and from the insert time.
 	for i, title := range []string{"Soccer", "Dentist", "Holiday"} {
 		var ev db.Event
+		var createdBy *uuid.UUID
+		if i < 2 {
+			createdBy = &alice
+		}
+		createdAt := time.Date(2025, 3, 1+i, 9, 30, 15, 123456000, time.UTC)
+		updatedAt := createdAt.Add(time.Duration(i+1) * 72 * time.Hour)
 		err := pool.QueryRow(ctx, `INSERT INTO events (id, household_id, title, description, location, starts_at, ends_at, all_day, created_by, created_at, updated_at)
-			VALUES ($1, $2, $3, '', 'Here', $4, $5, $6, $7, NOW(), NOW())
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 			RETURNING `+eventColumns,
 			uuid.Must(uuid.NewV7()), h.ID, title,
-			start.Add(time.Duration(i)*24*time.Hour), start.Add(time.Duration(i)*24*time.Hour+time.Hour), i == 2, alice,
+			"Description of "+title+" with ünïcode, \"quotes\" and a\nnewline", "Location "+title+" #"+strconv.Itoa(i),
+			start.Add(time.Duration(i)*24*time.Hour), start.Add(time.Duration(i)*24*time.Hour+time.Hour), i == 2, createdBy,
+			createdAt, updatedAt,
 		).Scan(scanEvent(&ev)...)
 		if err != nil {
 			t.Fatalf("insert event: %v", err)
@@ -243,10 +254,23 @@ func assertEventsUnchanged(t *testing.T, pool *pgxpool.Pool, householdID uuid.UU
 		t.Fatalf("events rows = %d, want %d", len(got), len(seeded))
 	}
 	for i := range seeded {
-		w, g := seeded[i], got[i]
-		if g.ID != w.ID || g.Title != w.Title || g.Location != w.Location || g.AllDay != w.AllDay ||
-			!g.StartsAt.Time.Equal(w.StartsAt.Time) || !g.EndsAt.Time.Equal(w.EndsAt.Time) || !g.UpdatedAt.Time.Equal(w.UpdatedAt.Time) {
-			t.Errorf("event %d changed: got %+v, want %+v", i, g, w)
+		if !eventsEqual(seeded[i], got[i]) {
+			t.Errorf("event %d changed: got %+v, want %+v", i, got[i], seeded[i])
 		}
 	}
+}
+
+// eventsEqual compares every column of two event rows: timestamps by instant
+// and validity, and the nullable created_by by value.
+func eventsEqual(w, g db.Event) bool {
+	sameTime := func(a, b pgtype.Timestamptz) bool {
+		return a.Valid == b.Valid && a.Time.Equal(b.Time)
+	}
+	sameUser := (w.CreatedBy == nil && g.CreatedBy == nil) ||
+		(w.CreatedBy != nil && g.CreatedBy != nil && *w.CreatedBy == *g.CreatedBy)
+	return g.ID == w.ID && g.HouseholdID == w.HouseholdID && g.Title == w.Title &&
+		g.Description == w.Description && g.Location == w.Location && g.AllDay == w.AllDay &&
+		sameUser &&
+		sameTime(g.StartsAt, w.StartsAt) && sameTime(g.EndsAt, w.EndsAt) &&
+		sameTime(g.CreatedAt, w.CreatedAt) && sameTime(g.UpdatedAt, w.UpdatedAt)
 }

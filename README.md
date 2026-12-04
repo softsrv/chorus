@@ -23,7 +23,7 @@ Then open http://localhost:8080 for the family app. Register, then open the veri
 - **Accounts:** register, email verification, login, refresh, logout, password reset/change, per-device sessions, account deletion
 - **Households:** create, family members with optional PINs, admin PIN protection
 - **Quests:** the household's chores. Accept, abandon, share and complete, with approval, streaks, points and rewards; special event quests run for a date window
-- **Calendar:** events are read from a member's connected Google calendar (`GET /households/{id}/events`); there is no event editing
+- **Calendar:** events are read from the household's Google calendar, the one a connected member picks (`GET /households/{id}/events`). Chorus cannot create, move or delete events; tagging an event with family members updates its title in Google (`PUT /households/{id}/calendar/entries/{eventID}/tags`)
 
 The API contract is in [docs/API.md](docs/API.md). Architecture documentation is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and architecture decisions are in [docs/adr/](docs/adr/). Development notes are in [CLAUDE.md](CLAUDE.md).
 

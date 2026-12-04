@@ -105,7 +105,7 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &rlErr):
 		w.Header().Set("Retry-After", strconv.Itoa(int(time.Until(rlErr.RetryAt).Seconds())+1))
 		respond.Error(r.Context(), w, http.StatusTooManyRequests, "rate_limited", "Too many requests. Try again later.")
-	case errors.Is(err, app.ErrNotFound), errors.Is(err, app.ErrUserNotFound):
+	case errors.Is(err, app.ErrNotFound):
 		respond.Error(r.Context(), w, http.StatusNotFound, "not_found", "Not found.")
 	case errors.Is(err, app.ErrForbidden):
 		respond.Error(r.Context(), w, http.StatusForbidden, "forbidden", "You don't have permission to do that.")
