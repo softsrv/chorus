@@ -135,7 +135,8 @@ func connectCalendar(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, access,
 }
 
 // CLM-10: retiring Chorus's own event editing deletes no data. Rows in the
-// events table, inserted through the sqlc query that remains, are unchanged
+// events table, inserted with raw SQL (no Go query writes to it any more), are
+// unchanged
 // after the full set of migrations (including 000007) and after the family
 // calendar flows run for the same household.
 func TestIntegration_FamilyCalendarKeepsEvents(t *testing.T) {
@@ -160,15 +161,15 @@ func TestIntegration_FamilyCalendarKeepsEvents(t *testing.T) {
 	start := time.Date(2026, 11, 5, 18, 0, 0, 0, time.UTC)
 	var seeded []db.Event
 	for i, title := range []string{"Soccer", "Dentist", "Holiday"} {
-		ev, err := q.CreateEvent(ctx, db.CreateEventParams{
-			ID: uuid.Must(uuid.NewV7()), HouseholdID: h.ID, Title: title, Location: "Here",
-			StartsAt:  pgtype.Timestamptz{Time: start.Add(time.Duration(i) * 24 * time.Hour), Valid: true},
-			EndsAt:    pgtype.Timestamptz{Time: start.Add(time.Duration(i)*24*time.Hour + time.Hour), Valid: true},
-			AllDay:    i == 2,
-			CreatedBy: &alice,
-		})
+		var ev db.Event
+		err := pool.QueryRow(ctx, `INSERT INTO events (id, household_id, title, description, location, starts_at, ends_at, all_day, created_by, created_at, updated_at)
+			VALUES ($1, $2, $3, '', 'Here', $4, $5, $6, $7, NOW(), NOW())
+			RETURNING `+eventColumns,
+			uuid.Must(uuid.NewV7()), h.ID, title,
+			start.Add(time.Duration(i)*24*time.Hour), start.Add(time.Duration(i)*24*time.Hour+time.Hour), i == 2, alice,
+		).Scan(scanEvent(&ev)...)
 		if err != nil {
-			t.Fatalf("CreateEvent: %v", err)
+			t.Fatalf("insert event: %v", err)
 		}
 		seeded = append(seeded, ev)
 	}
@@ -189,7 +190,7 @@ func TestIntegration_FamilyCalendarKeepsEvents(t *testing.T) {
 			t.Fatalf("apply %s: %v", file, err)
 		}
 	}
-	assertEventsUnchanged(t, q, h.ID, seeded, start)
+	assertEventsUnchanged(t, pool, h.ID, seeded, start)
 
 	f := newCalendarStandIn(t, "access-keep")
 	f.cals["fam@group.calendar.google.com"] = "Family"
@@ -204,20 +205,39 @@ func TestIntegration_FamilyCalendarKeepsEvents(t *testing.T) {
 		t.Fatalf("Clear: %v", err)
 	}
 
-	assertEventsUnchanged(t, q, h.ID, seeded, start)
+	assertEventsUnchanged(t, pool, h.ID, seeded, start)
 }
 
-func assertEventsUnchanged(t *testing.T, q *db.Queries, householdID uuid.UUID, seeded []db.Event, start time.Time) {
+const eventColumns = `id, household_id, title, description, location, starts_at, ends_at, all_day, created_by, created_at, updated_at`
+
+func scanEvent(e *db.Event) []any {
+	return []any{&e.ID, &e.HouseholdID, &e.Title, &e.Description, &e.Location, &e.StartsAt, &e.EndsAt,
+		&e.AllDay, &e.CreatedBy, &e.CreatedAt, &e.UpdatedAt}
+}
+
+// assertEventsUnchanged reads the household's events with raw SQL, in the
+// overlap range the test seeded, and compares them with the rows as inserted.
+func assertEventsUnchanged(t *testing.T, pool *pgxpool.Pool, householdID uuid.UUID, seeded []db.Event, start time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	got, err := q.ListEventsInRange(ctx, db.ListEventsInRangeParams{
-		HouseholdID: householdID,
-		RangeStart:  pgtype.Timestamptz{Time: start.Add(-24 * time.Hour), Valid: true},
-		RangeEnd:    pgtype.Timestamptz{Time: start.Add(30 * 24 * time.Hour), Valid: true},
-		RowLimit:    100,
-	})
+	rows, err := pool.Query(ctx, `SELECT `+eventColumns+` FROM events
+		WHERE household_id = $1 AND starts_at < $2 AND ends_at >= $3
+		ORDER BY starts_at ASC, id ASC LIMIT 100`,
+		householdID, start.Add(30*24*time.Hour), start.Add(-24*time.Hour))
 	if err != nil {
-		t.Fatalf("ListEventsInRange: %v", err)
+		t.Fatalf("select events: %v", err)
+	}
+	defer rows.Close()
+	var got []db.Event
+	for rows.Next() {
+		var e db.Event
+		if err := rows.Scan(scanEvent(&e)...); err != nil {
+			t.Fatalf("scan event: %v", err)
+		}
+		got = append(got, e)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read events: %v", err)
 	}
 	if len(got) != len(seeded) {
 		t.Fatalf("events rows = %d, want %d", len(got), len(seeded))

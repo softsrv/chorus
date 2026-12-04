@@ -248,7 +248,12 @@ func (w *streakWorld) markDone(questID uuid.UUID) uuid.UUID {
 // streak reads the member's streak row for the quest; false when none.
 func (w *streakWorld) streak(questID uuid.UUID) (db.MemberQuestStreak, bool) {
 	w.t.Helper()
-	s, err := w.q.GetMemberQuestStreak(w.ctx, db.GetMemberQuestStreakParams{HouseholdID: w.hID, MemberID: w.memberID, QuestID: questID})
+	var s db.MemberQuestStreak
+	err := w.pool.QueryRow(w.ctx, `SELECT household_id, member_id, quest_id, count, last_done_at, expires_at,
+		prev_count, prev_last_done_at, prev_expires_at, created_at, updated_at
+		FROM member_quest_streaks WHERE household_id = $1 AND member_id = $2 AND quest_id = $3`,
+		w.hID, w.memberID, questID).Scan(&s.HouseholdID, &s.MemberID, &s.QuestID, &s.Count, &s.LastDoneAt, &s.ExpiresAt,
+		&s.PrevCount, &s.PrevLastDoneAt, &s.PrevExpiresAt, &s.CreatedAt, &s.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, false
 	}

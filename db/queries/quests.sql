@@ -754,12 +754,6 @@ SELECT d.id, d.household_id, d.library_id, d.name, d.points, d.repeat_days, d.no
        d.min_age, d.max_age, d.claim_expires_at, d.event_start_date, d.event_end_date
 FROM done d;
 
--- name: GetMemberQuestStreak :one
-SELECT * FROM member_quest_streaks
-WHERE household_id = sqlc.arg(household_id)
-  AND member_id = sqlc.arg(member_id)
-  AND quest_id = sqlc.arg(quest_id);
-
 -- name: ListPendingCompletions :many
 -- Completions waiting for approval, one row each, oldest mark-done first,
 -- with the chore's name, current points and teamwork bonus, the member who
