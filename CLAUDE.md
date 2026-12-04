@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Chorus is a family chore and calendar app. This repo holds the backend JSON API that the future iOS/Android apps will use, plus a throwaway web test client. It was bootstrapped from `../starter`.
+Chorus is a family chore and calendar app. This repo holds the backend JSON API that the future iOS/Android apps will use, plus a throwaway web test client.
 
 ## Commands
 
@@ -138,7 +138,7 @@ Allowed import directions are enforced by `make boundaries` and owned by `intern
 
 ### Rules that keep the API hardened
 
-- **Authorization lives in the service layer.** Every household-scoped service method starts with `getHousehold` or `requireAdmin` (`internal/app/household_service.go`), and every chore/event SQL query also filters by `household_id`. Non-members get `ErrNotFound`, never `ErrForbidden`, so IDs can't be probed. New household-scoped features must follow both rules. `TestIntegration_HouseholdIsolation` is the guard; extend it.
+- **Authorization lives in the service layer.** Every household-scoped service method starts with `getHousehold` or `requireAdmin` (`internal/app/household_service.go`), and every household-scoped SQL query is scoped to its tenant: by `household_id`, or by the household's own `id` on the `households` table (`UpdateHousehold`, `DeleteHousehold`, which run only after service authorization). Non-members get `ErrNotFound`, never `ErrForbidden`, so IDs can't be probed. New household-scoped features must follow both rules. `TestIntegration_HouseholdIsolation` is the guard; extend it.
 - **Handlers never expose sqlc models.** Map to the DTOs in `dto.go`.
 - **Validation** goes in services via the `validator` helper (`internal/app/validate.go`) and returns `*app.ValidationError` (→ 422 with per-field messages). DB `CHECK` constraints back up the limits. Refuse invalid input with a 4xx, not a panic or forced process exit; return internal failures to the handler.
 - **Unexpected errors** fall through `writeError` to a logged, generic 500. Never put `err.Error()` from internals in a response.
@@ -149,7 +149,7 @@ Allowed import directions are enforced by `make boundaries` and owned by `intern
 
 - Bearer-only. The API ignores cookies, so there's no CSRF surface.
 - Access token: HS256 JWT, 15 min, claims `sub` (user) + `sid` (session = refresh token row ID). `middleware.Authenticate` loads the user via `GetUserForSession`, which requires the session to be unrevoked and unexpired, so logout/revocation take effect immediately.
-- Refresh token: 32 random bytes, SHA-256 hashed in the DB, 30 days, **not rotated** (kept from starter).
+- Refresh token: 32 random bytes, SHA-256 hashed in the DB, 30 days, **not rotated**.
 - Register never reveals whether an email exists (duplicate → 202 + "account exists" email). Login uses a dummy bcrypt compare for unknown emails.
 - Email-verification and reset tokens are single-use, enforced with conditional `UPDATE … WHERE used_at IS NULL`.
 - Password change revokes other sessions; reset revokes all. Account deletion re-checks the password.

@@ -3,7 +3,6 @@ package auth
 import (
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
@@ -36,12 +35,6 @@ func GenerateResetToken() (raw, hashed string, err error) {
 func HashToken(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
-}
-
-// CompareTokenHash performs a constant-time comparison of a raw token against a stored hash.
-func CompareTokenHash(raw, storedHash string) bool {
-	computed := HashToken(raw)
-	return subtle.ConstantTimeCompare([]byte(computed), []byte(storedHash)) == 1
 }
 
 // GenerateVerificationToken creates a cryptographically random URL-safe token

@@ -688,38 +688,6 @@ func (q *Queries) GetHouseholdQuestView(ctx context.Context, arg GetHouseholdQue
 	return i, err
 }
 
-const getMemberQuestStreak = `-- name: GetMemberQuestStreak :one
-SELECT household_id, member_id, quest_id, count, last_done_at, expires_at, prev_count, prev_last_done_at, prev_expires_at, created_at, updated_at FROM member_quest_streaks
-WHERE household_id = $1
-  AND member_id = $2
-  AND quest_id = $3
-`
-
-type GetMemberQuestStreakParams struct {
-	HouseholdID uuid.UUID `json:"household_id"`
-	MemberID    uuid.UUID `json:"member_id"`
-	QuestID     uuid.UUID `json:"quest_id"`
-}
-
-func (q *Queries) GetMemberQuestStreak(ctx context.Context, arg GetMemberQuestStreakParams) (MemberQuestStreak, error) {
-	row := q.db.QueryRow(ctx, getMemberQuestStreak, arg.HouseholdID, arg.MemberID, arg.QuestID)
-	var i MemberQuestStreak
-	err := row.Scan(
-		&i.HouseholdID,
-		&i.MemberID,
-		&i.QuestID,
-		&i.Count,
-		&i.LastDoneAt,
-		&i.ExpiresAt,
-		&i.PrevCount,
-		&i.PrevLastDoneAt,
-		&i.PrevExpiresAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const getPendingCompletionMembers = `-- name: GetPendingCompletionMembers :one
 SELECT c.member_id, c.quest_id,
        ARRAY(

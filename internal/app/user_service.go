@@ -21,18 +21,6 @@ func NewUserService(q *db.Queries) *UserService {
 	return &UserService{q: q}
 }
 
-// GetByID fetches a user by ID.
-func (s *UserService) GetByID(ctx context.Context, id uuid.UUID) (db.User, error) {
-	user, err := s.q.GetUserByID(ctx, id)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return db.User{}, ErrUserNotFound
-		}
-		return db.User{}, fmt.Errorf("get user by id: %w", err)
-	}
-	return user, nil
-}
-
 // ListSessions returns all active refresh tokens for a user.
 func (s *UserService) ListSessions(ctx context.Context, userID uuid.UUID) ([]db.RefreshToken, error) {
 	sessions, err := s.q.ListActiveRefreshTokensByUserID(ctx, userID)

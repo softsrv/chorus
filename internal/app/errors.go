@@ -11,7 +11,6 @@ import (
 var (
 	ErrInvalidCredentials   = errors.New("invalid email or password")
 	ErrAccountLocked        = errors.New("account is temporarily locked")
-	ErrUserNotFound         = errors.New("user not found")
 	ErrTokenNotFound        = errors.New("token not found")
 	ErrTokenRevoked         = errors.New("token has been revoked")
 	ErrTokenExpired         = errors.New("token has expired")

@@ -31,9 +31,6 @@ DELETE FROM households WHERE id = $1;
 INSERT INTO household_members (household_id, user_id, role, joined_at)
 VALUES ($1, $2, $3, NOW());
 
--- name: GetHouseholdMember :one
-SELECT * FROM household_members WHERE household_id = $1 AND user_id = $2;
-
 -- name: DeleteSoleMemberHouseholds :exec
 -- Deletes every household where the user is the only member.
 DELETE FROM households h

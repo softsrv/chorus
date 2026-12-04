@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/softsrv/chorus/internal/app"
@@ -272,8 +271,13 @@ func TestIntegration_QuestExpiry_MarkDone(t *testing.T) {
 	if n := completionRows(t, pool, late); n != 0 {
 		t.Errorf("completions after refused mark done: %d, want 0", n)
 	}
-	if _, err := q.GetMemberQuestStreak(ctx, db.GetMemberQuestStreakParams{HouseholdID: h.ID, MemberID: ann.MemberID, QuestID: late}); !errors.Is(err, pgx.ErrNoRows) {
-		t.Errorf("streak after refused mark done: %v, want no row", err)
+	var streakRows int
+	if err := pool.QueryRow(ctx,
+		`SELECT count(*) FROM member_quest_streaks WHERE household_id = $1 AND member_id = $2 AND quest_id = $3`,
+		h.ID, ann.MemberID, late).Scan(&streakRows); err != nil {
+		t.Fatalf("count streak rows: %v", err)
+	} else if streakRows != 0 {
+		t.Errorf("streak rows after refused mark done: %d, want 0", streakRows)
 	}
 	if after := getQuest(late); !reflect.DeepEqual(after, lateBefore) {
 		t.Errorf("refused mark done changed the quest:\n got %+v\nwant %+v", after, lateBefore)

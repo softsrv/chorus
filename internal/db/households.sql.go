@@ -116,27 +116,6 @@ func (q *Queries) GetHouseholdForMember(ctx context.Context, arg GetHouseholdFor
 	return i, err
 }
 
-const getHouseholdMember = `-- name: GetHouseholdMember :one
-SELECT household_id, user_id, role, joined_at FROM household_members WHERE household_id = $1 AND user_id = $2
-`
-
-type GetHouseholdMemberParams struct {
-	HouseholdID uuid.UUID `json:"household_id"`
-	UserID      uuid.UUID `json:"user_id"`
-}
-
-func (q *Queries) GetHouseholdMember(ctx context.Context, arg GetHouseholdMemberParams) (HouseholdMember, error) {
-	row := q.db.QueryRow(ctx, getHouseholdMember, arg.HouseholdID, arg.UserID)
-	var i HouseholdMember
-	err := row.Scan(
-		&i.HouseholdID,
-		&i.UserID,
-		&i.Role,
-		&i.JoinedAt,
-	)
-	return i, err
-}
-
 const listHouseholdsForUser = `-- name: ListHouseholdsForUser :many
 SELECT h.id, h.name, h.timezone, h.created_at, h.updated_at, m.role
 FROM households h
