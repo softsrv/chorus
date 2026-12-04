@@ -131,6 +131,11 @@ func toFamilyMember(m db.FamilyMember) familyMemberJSON {
 // available_at when its cooldown from that moment ends. available says the
 // quest is in the pool; awaiting_approval says at least one of its
 // completions waits for the administrator to approve or reject it.
+// event_start_date and event_end_date are the household-local YYYY-MM-DD
+// window of a special event quest (equal for one day), null on a normal
+// quest; event_state is 'none', 'before', 'open' or 'ended'; event_done says
+// the event was completed. available is true only inside the window, and
+// never once the event is done.
 type questJSON struct {
 	ID               uuid.UUID   `json:"id"`
 	HouseholdID      uuid.UUID   `json:"household_id"`
@@ -155,6 +160,10 @@ type questJSON struct {
 	Participants     []uuid.UUID `json:"participants"`
 	MinAge           *int32      `json:"min_age"`
 	MaxAge           *int32      `json:"max_age"`
+	EventStartDate   *string     `json:"event_start_date"`
+	EventEndDate     *string     `json:"event_end_date"`
+	EventState       string      `json:"event_state"`
+	EventDone        bool        `json:"event_done"`
 	// IneligibleMemberIDs are the household's members outside the quest's
 	// age range today; never a birthday or an age.
 	IneligibleMemberIDs []uuid.UUID `json:"ineligible_member_ids"`
@@ -181,7 +190,7 @@ func toQuest(v app.QuestView) questJSON {
 		RepeatDays:       q.RepeatDays,
 		Notes:            q.Notes,
 		StreakBonus:      q.StreakBonus,
-		Available:        app.QuestAvailable(q, time.Now()),
+		Available:        v.Available(time.Now()),
 		ClaimedBy:        q.ClaimedBy,
 		ClaimedAt:        timePtr(q.ClaimedAt),
 		ClaimExpiresAt:   timePtr(q.ClaimExpiresAt),
@@ -196,6 +205,10 @@ func toQuest(v app.QuestView) questJSON {
 		Participants:     participants,
 		MinAge:           int4Ptr(q.MinAge),
 		MaxAge:           int4Ptr(q.MaxAge),
+		EventStartDate:   datePtr(q.EventStartDate),
+		EventEndDate:     datePtr(q.EventEndDate),
+		EventState:       v.EventState,
+		EventDone:        v.EventDone,
 
 		IneligibleMemberIDs: ineligible,
 	}
@@ -271,6 +284,16 @@ func toUpcomingQuest(u app.UpcomingQuest) upcomingQuestJSON {
 		NextDate:  u.NextDate,
 		Repeat:    u.Repeat,
 	}
+}
+
+// datePtr is the YYYY-MM-DD of a DATE column, nil for NULL so it marshals as
+// null.
+func datePtr(d pgtype.Date) *string {
+	if !d.Valid {
+		return nil
+	}
+	s := d.Time.Format(time.DateOnly)
+	return &s
 }
 
 // int4Ptr is nil for a NULL column, so it marshals as null.

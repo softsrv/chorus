@@ -573,3 +573,14 @@ test('CLM-11: reward history inserts text only — no innerHTML, inline style or
   assert.ok(HTML_SINKS.test(`${section}el('div', { innerHTML: 'danger' })`), 'check fails on a planted sink');
 });
 
+
+const MEMBER_SRC = readFileSync(new URL('../app/js/member.js', import.meta.url), 'utf8');
+
+test('CLM-7: the member page (quest cards, reward list) inserts text only — no innerHTML, inline style or script', () => {
+  // The reward list's structure is proven on the rendered card (quest-reward-cards.test.mjs); here the scan must bite on the real source.
+  assert.ok(MEMBER_SRC.includes('text: r })'), 'read the real member.js reward text');
+  assert.equal(HTML_SINKS.exec(MEMBER_SRC), null);
+  assert.ok(HTML_SINKS.test(MEMBER_SRC.replace("text: r })", 'innerHTML: r })')), 'check fails on a planted h() innerHTML prop');
+  assert.ok(HTML_SINKS.test(`${MEMBER_SRC}li.innerHTML = r;`), 'check fails on a planted assignment');
+  assert.ok(HTML_SINKS.test(`${MEMBER_SRC}h('li', { style: 'color:red' })`), 'check fails on a planted style');
+});

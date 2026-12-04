@@ -148,6 +148,8 @@ type HouseholdQuest struct {
 	MinAge         pgtype.Int4        `json:"min_age"`
 	MaxAge         pgtype.Int4        `json:"max_age"`
 	ClaimExpiresAt pgtype.Timestamptz `json:"claim_expires_at"`
+	EventStartDate pgtype.Date        `json:"event_start_date"`
+	EventEndDate   pgtype.Date        `json:"event_end_date"`
 }
 
 type HouseholdQuestParticipant struct {

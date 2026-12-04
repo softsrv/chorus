@@ -12,6 +12,7 @@ SELECT * FROM quest_library WHERE id = $1;
 -- name: ListHouseholdQuests :many
 -- awaiting_approval: the quest has a completion waiting for the administrator.
 -- participants: the members on the quest when it is shared, earliest first.
+-- event_state and event_done: see GetHouseholdQuestView.
 SELECT sqlc.embed(q), EXISTS (
     SELECT 1 FROM quest_completions c
     WHERE c.household_id = q.household_id AND c.quest_id = q.id AND c.status = 'pending'
@@ -20,8 +21,11 @@ ARRAY(
     SELECT p.member_id FROM household_quest_participants p
     WHERE p.household_id = q.household_id AND p.quest_id = q.id
     ORDER BY p.joined_at, p.member_id
-)::uuid[] AS participants
+)::uuid[] AS participants,
+quest_event_state(q.event_start_date, q.event_end_date, h.timezone, NOW())::text AS event_state,
+(q.event_start_date IS NOT NULL AND q.claimed_by IS NULL AND q.completed_at IS NOT NULL)::boolean AS event_done
 FROM household_quests q
+JOIN households h ON h.id = q.household_id
 WHERE q.household_id = sqlc.arg(household_id)
 ORDER BY q.created_at ASC, q.id ASC
 LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
@@ -30,8 +34,14 @@ LIMIT sqlc.arg(row_limit) OFFSET sqlc.arg(row_offset);
 SELECT * FROM household_quests WHERE household_id = $1 AND id = $2;
 
 -- name: GetHouseholdQuestView :one
--- One quest with awaiting_approval and participants, as ListHouseholdQuests
--- reads it.
+-- One quest with awaiting_approval, participants, event_state and event_done,
+-- as ListHouseholdQuests reads it, and the one read every quest the service
+-- returns goes through (QuestService.view). event_state is
+-- quest_event_state at NOW() in the household's timezone: 'none' (no dates),
+-- 'before', 'open' or 'ended'. event_done: an event quest with a completion
+-- on it (completed_at set) that nobody holds; a completion still pending
+-- counts, and the callers show awaiting_approval ahead of it. A re-date that
+-- reopens the quest clears completed_at, so it stops being done.
 SELECT sqlc.embed(q), EXISTS (
     SELECT 1 FROM quest_completions c
     WHERE c.household_id = q.household_id AND c.quest_id = q.id AND c.status = 'pending'
@@ -40,23 +50,19 @@ ARRAY(
     SELECT p.member_id FROM household_quest_participants p
     WHERE p.household_id = q.household_id AND p.quest_id = q.id
     ORDER BY p.joined_at, p.member_id
-)::uuid[] AS participants
+)::uuid[] AS participants,
+quest_event_state(q.event_start_date, q.event_end_date, h.timezone, NOW())::text AS event_state,
+(q.event_start_date IS NOT NULL AND q.claimed_by IS NULL AND q.completed_at IS NOT NULL)::boolean AS event_done
 FROM household_quests q
+JOIN households h ON h.id = q.household_id
 WHERE q.household_id = sqlc.arg(household_id) AND q.id = sqlc.arg(id);
-
--- name: QuestHasPendingCompletion :one
--- Whether the quest has a completion waiting for the administrator.
-SELECT EXISTS (
-    SELECT 1 FROM quest_completions c
-    WHERE c.household_id = sqlc.arg(household_id) AND c.quest_id = sqlc.arg(quest_id)
-      AND c.status = 'pending'
-) AS awaiting_approval;
 
 -- name: CreateHouseholdQuest :one
 -- min_age and max_age are the quest's inclusive age limits; NULL is no limit
--- on that side.
-INSERT INTO household_quests (id, household_id, library_id, name, points, repeat_days, notes, shareable, teamwork_bonus, streak_bonus, min_age, max_age, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, sqlc.narg(min_age), sqlc.narg(max_age), NOW(), NOW())
+-- on that side. event_start_date and event_end_date are the household-local
+-- dates of a special event quest, both or neither (the table's CHECKs).
+INSERT INTO household_quests (id, household_id, library_id, name, points, repeat_days, notes, shareable, teamwork_bonus, streak_bonus, min_age, max_age, event_start_date, event_end_date, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, sqlc.narg(min_age), sqlc.narg(max_age), sqlc.narg(event_start_date), sqlc.narg(event_end_date), NOW(), NOW())
 RETURNING *;
 
 -- name: UpdateHouseholdQuest :one
@@ -65,12 +71,62 @@ RETURNING *;
 -- paid from the quest as it stands when it is approved. A new age range
 -- applies from the next accept or share: a member who already holds or is on
 -- the quest keeps it.
+--
+-- When the event dates change (the stored pair IS DISTINCT FROM the new
+-- one), the quest's done state follows them:
+--   a. no completion is pending: completed_at and available_at are cleared,
+--      so the quest is open again inside its new window (a normal quest
+--      resting on a cooldown is reopened the same way);
+--   b. a completion is pending and the new dates are set: completed_at stays
+--      (or, when it was NULL, takes the newest pending completion's done_at)
+--      and available_at moves to the close of the NEW window
+--      (quest_event_end_at). The quest is closed by completed_at, the stored
+--      marker ClaimQuest reads, and stays closed while ANY completion of it is
+--      pending: RejectCompletion and CancelMemberPendingCompletions reopen an
+--      event quest when the completion they end was its last pending one,
+--      whichever completion completed_at names (the caller checks the new end
+--      is today or later);
+--   c. a completion is pending and the new dates are NULL (turned into a
+--      normal quest): completed_at stays and available_at is the normal
+--      cooldown for the new repeat_days (quest_next_available_at).
+-- With the dates unchanged, completed_at and available_at are untouched. The
+-- pending completion is read in the same statement; the caller holds the
+-- quest's row lock first (LockHouseholdQuest, a statement of its own), so a
+-- mark-done that committed while it waited is seen.
+WITH cur AS (
+    SELECT q.id, h.timezone,
+           (q.event_start_date, q.event_end_date)
+               IS DISTINCT FROM (sqlc.narg(event_start_date)::date, sqlc.narg(event_end_date)::date) AS dates_changed,
+           EXISTS (
+               SELECT 1 FROM quest_completions c
+               WHERE c.household_id = q.household_id AND c.quest_id = q.id AND c.status = 'pending'
+           ) AS pending,
+           (SELECT max(c.done_at) FROM quest_completions c
+            WHERE c.household_id = q.household_id AND c.quest_id = q.id AND c.status = 'pending') AS pending_done_at
+    FROM household_quests q
+    JOIN households h ON h.id = q.household_id
+    WHERE q.household_id = sqlc.arg(household_id) AND q.id = sqlc.arg(id)
+)
 UPDATE household_quests
-SET name = $3, points = $4, repeat_days = $5, notes = $6,
-    shareable = $7, teamwork_bonus = $8, streak_bonus = $9,
-    min_age = sqlc.narg(min_age), max_age = sqlc.narg(max_age), updated_at = NOW()
-WHERE household_id = $1 AND id = $2
-RETURNING *;
+SET name = sqlc.arg(name), points = sqlc.arg(points), repeat_days = sqlc.arg(repeat_days), notes = sqlc.arg(notes),
+    shareable = sqlc.arg(shareable), teamwork_bonus = sqlc.arg(teamwork_bonus), streak_bonus = sqlc.arg(streak_bonus),
+    min_age = sqlc.narg(min_age), max_age = sqlc.narg(max_age),
+    event_start_date = sqlc.narg(event_start_date)::date, event_end_date = sqlc.narg(event_end_date)::date,
+    completed_at = CASE
+        WHEN NOT cur.dates_changed THEN household_quests.completed_at
+        WHEN cur.pending THEN COALESCE(household_quests.completed_at, cur.pending_done_at)
+        ELSE NULL
+    END,
+    available_at = CASE
+        WHEN NOT cur.dates_changed THEN household_quests.available_at
+        WHEN NOT cur.pending THEN NULL
+        WHEN sqlc.narg(event_start_date)::date IS NOT NULL THEN quest_event_end_at(sqlc.narg(event_end_date)::date, cur.timezone)
+        ELSE quest_next_available_at(household_quests.completed_at, cur.timezone, sqlc.arg(repeat_days)::int)
+    END,
+    updated_at = NOW()
+FROM cur
+WHERE household_quests.household_id = sqlc.arg(household_id) AND household_quests.id = cur.id
+RETURNING household_quests.*;
 
 -- name: DeleteHouseholdQuest :execrows
 DELETE FROM household_quests WHERE household_id = $1 AND id = $2;
@@ -82,9 +138,14 @@ DELETE FROM household_quests WHERE household_id = $1 AND id = $2;
 -- the quest's age range (quest_age_eligible, in the household's timezone: no
 -- birthday or no limits always pass), read only from this household's
 -- members; a member out of range, or not in this household, gets no row.
--- Accepting stamps claim_expires_at: the household-local midnight that ends
--- today (quest_claim_expires_at), after which the expiry sweep returns the
--- quest to the pool.
+-- An event quest is claimable only inside its window (quest_event_state at
+-- NOW() is 'none' or 'open') and only while it is not done: completed_at,
+-- the stored marker of a completion that closed it, must be NULL. available_at
+-- is a cooldown stamped in the timezone at completion, so a later timezone
+-- edit can make it due while the window is open; the marker cannot be moved
+-- by that. Accepting stamps claim_expires_at: the
+-- household-local midnight that ends today (quest_claim_expires_at), after
+-- which the expiry sweep returns the quest to the pool.
 UPDATE household_quests
 SET claimed_by = sqlc.arg(member_id), claimed_at = NOW(), updated_at = NOW(),
     claim_expires_at = (
@@ -94,6 +155,12 @@ SET claimed_by = sqlc.arg(member_id), claimed_at = NOW(), updated_at = NOW(),
 WHERE household_quests.household_id = sqlc.arg(household_id) AND household_quests.id = sqlc.arg(id)
   AND household_quests.claimed_by IS NULL
   AND (household_quests.available_at IS NULL OR household_quests.available_at <= NOW())
+  AND (household_quests.event_start_date IS NULL OR household_quests.completed_at IS NULL)
+  AND EXISTS (
+      SELECT 1 FROM households h
+      WHERE h.id = household_quests.household_id
+        AND quest_event_state(household_quests.event_start_date, household_quests.event_end_date, h.timezone, NOW()) IN ('none', 'open')
+  )
   AND EXISTS (
       SELECT 1 FROM family_members m
       JOIN households h ON h.id = m.household_id
@@ -185,7 +252,7 @@ WHERE q.household_id = m.household_id AND q.id = m.id
 RETURNING q.id, q.household_id, q.library_id, q.name, q.points, q.repeat_days, q.notes,
           q.claimed_by, q.claimed_at, q.done_at, q.completed_at, q.available_at,
           q.created_at, q.updated_at, q.shareable, q.teamwork_bonus, q.streak_bonus,
-          q.min_age, q.max_age, q.claim_expires_at;
+          q.min_age, q.max_age, q.claim_expires_at, q.event_start_date, q.event_end_date;
 
 -- name: ShareQuest :many
 -- The holder of a shareable quest adds another member of the household to
@@ -265,7 +332,9 @@ ORDER BY joined_at ASC, member_id ASC;
 
 -- name: LockMemberQuests :many
 -- Locks, in id order, every quest of the household that the member holds or
--- is on, before ReleaseMemberQuests reads them. ReleaseMemberQuests counts
+-- is on, or that has a pending completion the member marked done or is
+-- recorded on (CancelMemberPendingCompletions decides whether to reopen it),
+-- before ReleaseMemberQuests reads them. ReleaseMemberQuests counts
 -- the members left on each quest; it runs as a statement of its own after
 -- this lock, so its snapshot already holds every share, abandon or mark-done
 -- that committed while the lock waited (each takes the quest row lock), and
@@ -277,6 +346,14 @@ WHERE q.household_id = sqlc.arg(household_id)
       SELECT 1 FROM household_quest_participants p
       WHERE p.household_id = q.household_id AND p.quest_id = q.id
         AND p.member_id = sqlc.arg(member_id)::uuid
+  ) OR EXISTS (
+      SELECT 1 FROM quest_completions c
+      WHERE c.household_id = q.household_id AND c.quest_id = q.id AND c.status = 'pending'
+        AND (c.member_id = sqlc.arg(member_id)::uuid OR EXISTS (
+            SELECT 1 FROM quest_completion_members cm
+            WHERE cm.household_id = c.household_id AND cm.completion_id = c.id
+              AND cm.member_id = sqlc.arg(member_id)::uuid
+        ))
   ))
 ORDER BY q.id
 FOR UPDATE OF q;
@@ -374,7 +451,9 @@ RETURNING q.id;
 -- name: AssignScheduledQuest :one
 -- Assigns a quest to the member a schedule names, at now (the rollover's
 -- instant, or the moment a schedule for today is stored), under ClaimQuest's
--- rules: the quest is not held, not resting (available_at at or before now)
+-- rules: the quest is not held, not resting (available_at at or before now),
+-- an event quest is inside its window at now (quest_event_state) and not
+-- done (completed_at, the stored completion marker, is NULL: see ClaimQuest)
 -- and the member, read only from this household, is within its age range. The
 -- quest is left as Accept leaves it: claimed_by and claimed_at set,
 -- claim_expires_at the household-local midnight ending the day of now. No row
@@ -388,6 +467,12 @@ SET claimed_by = sqlc.arg(member_id), claimed_at = sqlc.arg(now)::timestamptz, u
 WHERE household_quests.household_id = sqlc.arg(household_id) AND household_quests.id = sqlc.arg(id)
   AND household_quests.claimed_by IS NULL
   AND (household_quests.available_at IS NULL OR household_quests.available_at <= sqlc.arg(now)::timestamptz)
+  AND (household_quests.event_start_date IS NULL OR household_quests.completed_at IS NULL)
+  AND EXISTS (
+      SELECT 1 FROM households h
+      WHERE h.id = household_quests.household_id
+        AND quest_event_state(household_quests.event_start_date, household_quests.event_end_date, h.timezone, sqlc.arg(now)::timestamptz) IN ('none', 'open')
+  )
   AND EXISTS (
       SELECT 1 FROM family_members m
       JOIN households h ON h.id = m.household_id
@@ -454,7 +539,13 @@ FOR UPDATE OF c;
 -- points move. As on reject, a quest whose running cooldown a cancelled
 -- completion started (the quest's completed_at is its done_at, available_at
 -- still ahead) is available again right away: the chore was never approved,
--- so it does not sit resting. Cooldowns started by anyone else stay. The
+-- so it does not sit resting. An event quest whose completion was cancelled
+-- (completed_at is its done_at) is reopened the same way even when its window
+-- has since ended: completed_at is cleared, so it is not done, and ClaimQuest
+-- still refuses it outside the window, unless a sibling completion was
+-- approved in the quest's current done state (approved_at at or after
+-- completed_at): then it stays done. The caller has locked the quest rows
+-- (LockMemberQuests) first. Cooldowns started by anyone else stay. The
 -- completions are locked after the caller's lock on the member row (member
 -- first, the order Approve uses).
 WITH mine AS (
@@ -490,20 +581,34 @@ WITH mine AS (
     SET status = 'cancelled', status_by = sqlc.arg(status_by)::uuid
     FROM mine m
     WHERE cc.id = m.id AND m.marker AND m.next_member IS NULL
-    RETURNING cc.household_id, cc.quest_id, cc.done_at
+    RETURNING cc.id, cc.household_id, cc.quest_id, cc.done_at
 )
 UPDATE household_quests q
-SET available_at = NOW(), updated_at = NOW()
+SET completed_at = CASE WHEN q.event_start_date IS NULL THEN q.completed_at ELSE NULL END,
+    available_at = NOW(), updated_at = NOW()
 FROM cancelled c
 WHERE q.household_id = c.household_id AND q.id = c.quest_id
-  AND q.completed_at = c.done_at AND q.available_at > NOW();
+  AND ((q.event_start_date IS NULL AND q.completed_at = c.done_at AND q.available_at > NOW())
+    OR (q.event_start_date IS NOT NULL AND q.completed_at IS NOT NULL
+        AND NOT EXISTS (
+            SELECT 1 FROM quest_completions o
+            WHERE o.household_id = c.household_id AND o.quest_id = c.quest_id AND o.status = 'pending'
+              AND o.id NOT IN (SELECT x.id FROM cancelled x)
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM quest_completions o
+            WHERE o.household_id = c.household_id AND o.quest_id = c.quest_id AND o.status = 'approved'
+              AND o.approved_at >= q.completed_at
+        )));
 
 -- name: GetPendingCompletionMembers :one
 -- The marker of a pending completion and every member it covers (earliest
 -- recorded first), read without a lock so Approve can lock those members'
--- rows before it locks the completion (the order FamilyService.Remove uses).
--- A completion recorded before quest sharing has no member rows.
-SELECT c.member_id,
+-- rows before it locks the quest and the completion (the order
+-- FamilyService.Remove uses). quest_id is the quest the caller locks
+-- (LockHouseholdQuest) before it ends the completion. A completion recorded
+-- before quest sharing has no member rows.
+SELECT c.member_id, c.quest_id,
        ARRAY(
            SELECT cm.member_id FROM quest_completion_members cm
            WHERE cm.household_id = c.household_id AND cm.completion_id = c.id
@@ -527,7 +632,15 @@ WHERE c.household_id = sqlc.arg(household_id) AND c.id = sqlc.arg(id)
 -- matches no row and writes nothing, and neither does a quest whose claim has
 -- run out (claim_expires_at at or before now, the end of the day it was
 -- accepted), even before the sweep has released it: no completion, no streak
--- step. No points move here. The caller holds
+-- step. An event quest must be inside its window (quest_event_state at now
+-- is 'none' or 'open'): a hold left from before a re-date that now lies
+-- outside the window matches no row either, and neither does a quest the
+-- window has closed on, nor an event quest that is already done (completed_at
+-- set: a hold that outlived a conversion with a completion pending). For an event quest available_at is not a cooldown:
+-- it is the close of the window (quest_event_end_at), so the quest is done
+-- and closed with nothing to refresh it, and no streak is stepped (an event
+-- has no member_quest_streaks row; its completion's streak counts are NULL,
+-- as for a completion recorded before streaks). No points move here. The caller holds
 -- the row locks of every member on the quest and then the quest's row lock
 -- (LockHouseholdQuest, a statement of its own), so the participants recorded
 -- and cleared here are the committed ones.
@@ -554,13 +667,18 @@ WITH done AS (
     UPDATE household_quests q
     SET claimed_by = NULL, claimed_at = NULL, claim_expires_at = NULL,
         completed_at = NOW(),
-        available_at = quest_next_available_at(NOW(), h.timezone, q.repeat_days),
+        available_at = CASE
+            WHEN q.event_start_date IS NULL THEN quest_next_available_at(NOW(), h.timezone, q.repeat_days)
+            ELSE quest_event_end_at(q.event_end_date, h.timezone)
+        END,
         updated_at = NOW()
     FROM households h
     WHERE h.id = q.household_id
       AND q.household_id = sqlc.arg(household_id) AND q.id = sqlc.arg(id)
       AND q.claimed_by IS NOT NULL
       AND q.claim_expires_at > NOW()
+      AND quest_event_state(q.event_start_date, q.event_end_date, h.timezone, NOW()) IN ('none', 'open')
+      AND (q.event_start_date IS NULL OR q.completed_at IS NULL)
       AND (q.claimed_by = sqlc.arg(member_id)::uuid OR EXISTS (
           SELECT 1 FROM household_quest_participants p
           WHERE p.household_id = q.household_id AND p.quest_id = q.id
@@ -583,6 +701,7 @@ WITH done AS (
         NOW(),
         NOW()
     FROM done d
+    WHERE d.event_start_date IS NULL
     ON CONFLICT (member_id, quest_id) DO UPDATE
     SET count = CASE
             WHEN NOW() <= quest_streak_effective_expiry(
@@ -603,7 +722,7 @@ WITH done AS (
     INSERT INTO quest_completions (id, household_id, quest_id, member_id, done_at, status, streak_count, streak_run_count)
     SELECT sqlc.arg(completion_id)::uuid, d.household_id, d.id, sqlc.arg(member_id)::uuid, NOW(), 'pending', s.count, s.count
     FROM done d
-    JOIN streaked s ON s.quest_id = d.id
+    LEFT JOIN streaked s ON s.quest_id = d.id
     RETURNING id, household_id
 ), on_quest AS (
     SELECT p.member_id, p.joined_at
@@ -632,7 +751,7 @@ WITH done AS (
 SELECT d.id, d.household_id, d.library_id, d.name, d.points, d.repeat_days, d.notes,
        d.claimed_by, d.claimed_at, d.done_at, d.completed_at, d.available_at,
        d.created_at, d.updated_at, d.shareable, d.teamwork_bonus, d.streak_bonus,
-       d.min_age, d.max_age, d.claim_expires_at
+       d.min_age, d.max_age, d.claim_expires_at, d.event_start_date, d.event_end_date
 FROM done d;
 
 -- name: GetMemberQuestStreak :one
@@ -690,7 +809,7 @@ WITH pending AS (
     FOR UPDATE OF pc
 ), approved AS (
     UPDATE quest_completions c
-    SET status = 'approved', approved_at = NOW(), status_by = sqlc.arg(status_by)::uuid
+    SET status = 'approved', approved_at = clock_timestamp(), status_by = sqlc.arg(status_by)::uuid
     FROM pending p
     WHERE c.id = p.id AND c.status = 'pending'
     RETURNING c.id, c.household_id, c.quest_id, c.member_id, c.done_at, c.approved_at, p.points, p.teamwork_bonus,
@@ -718,7 +837,19 @@ WHERE household_id = sqlc.arg(household_id) AND completion_id = sqlc.arg(complet
 -- Rejects one pending completion: no points. If it started the quest's
 -- running cooldown (the quest's completed_at is its done_at) and that
 -- cooldown has not ended, the cooldown is cancelled so the chore is available
--- again right away. Other completions and the quest's holder are untouched.
+-- again right away. An event quest (event_start_date set) that is done
+-- (completed_at set) is reopened when this was its last pending completion,
+-- whichever completion completed_at names (a quest converted to an event with
+-- several completions pending stays closed until the last is decided), unless
+-- a sibling completion was approved in the quest's current done state
+-- (approved_at at or after completed_at): an approved quest stays done, so it
+-- is never reopened to be paid twice. The window does not matter: completed_at
+-- is cleared (it is not done) and available_at is now, so it is claimable
+-- inside the window and, by ClaimQuest's window rule, not after it. The
+-- caller holds the quest's row lock first (LockHouseholdQuest, a statement of
+-- its own), so the pending and approved siblings are read in a snapshot that
+-- holds every sibling ending that committed while the lock waited. Other
+-- completions and the quest's holder are untouched.
 WITH rejected AS (
     UPDATE quest_completions rc
     SET status = 'rejected', status_by = sqlc.arg(status_by)::uuid
@@ -727,10 +858,22 @@ WITH rejected AS (
     RETURNING rc.id, rc.household_id, rc.quest_id, rc.member_id, rc.done_at, rc.status
 ), reopened AS (
     UPDATE household_quests q
-    SET available_at = NOW(), updated_at = NOW()
+    SET completed_at = CASE WHEN q.event_start_date IS NULL THEN q.completed_at ELSE NULL END,
+        available_at = NOW(), updated_at = NOW()
     FROM rejected r
     WHERE q.household_id = r.household_id AND q.id = r.quest_id
-      AND q.completed_at = r.done_at AND q.available_at > NOW()
+      AND ((q.event_start_date IS NULL AND q.completed_at = r.done_at AND q.available_at > NOW())
+        OR (q.event_start_date IS NOT NULL AND q.completed_at IS NOT NULL
+            AND NOT EXISTS (
+                SELECT 1 FROM quest_completions o
+                WHERE o.household_id = r.household_id AND o.quest_id = r.quest_id AND o.status = 'pending'
+                  AND o.id <> r.id
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM quest_completions o
+                WHERE o.household_id = r.household_id AND o.quest_id = r.quest_id AND o.status = 'approved'
+                  AND o.approved_at >= q.completed_at
+            )))
     RETURNING q.id
 )
 SELECT r.id, r.quest_id, r.member_id, r.done_at, r.status

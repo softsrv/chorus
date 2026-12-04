@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/softsrv/chorus/internal/db"
 )
@@ -38,7 +37,12 @@ type NumberField struct {
 // StreakBonus is 0 (no streak bonus) on Create; on Update an absent
 // StreakBonus keeps the stored one. MinAge and MaxAge are the quest's
 // inclusive age limits; an absent one is no limit on that side, on Create
-// and on Update alike (Update replaces the whole range).
+// and on Update alike (Update replaces the whole range). EventStartDate and
+// EventEndDate make a special event quest: a start alone is that one day, an
+// end without a start is refused, and neither is a normal quest. On Create
+// an absent date is the same as null; on Update, when neither key was sent
+// the stored dates are kept, and when either was sent the pair is replaced
+// (an absent one then counts as null).
 type QuestInput struct {
 	Name          string
 	Points        NumberField
@@ -49,6 +53,20 @@ type QuestInput struct {
 	StreakBonus   NumberField
 	MinAge        NumberField
 	MaxAge        NumberField
+
+	EventStartDate DateField
+	EventEndDate   DateField
+}
+
+// DateField is a date request field as it arrived: absent (Present false),
+// null (Present and Null), not a string (Present and Invalid), or a Value to
+// parse as YYYY-MM-DD. Carrying the bad case to the service lets one
+// validation error list every bad field.
+type DateField struct {
+	Value   string
+	Present bool
+	Null    bool
+	Invalid bool
 }
 
 // QuestPage narrows List to one page.
@@ -78,15 +96,33 @@ func NewQuestService(q *db.Queries, pool pgxBeginner) *QuestService {
 // household's members whose birthday puts them outside the quest's age range
 // today (quest_age_eligible, the rule Accept and Share apply); it is empty
 // for a quest with no limits and never holds a member without a birthday.
+// EventState is 'none' for a normal quest, else 'before', 'open' or 'ended'
+// for a special event quest's household-local window, and EventDone says an
+// event quest has been completed (a completion still pending counts; the
+// caller shows AwaitingApproval ahead of it). Both come from
+// GetHouseholdQuestView / ListHouseholdQuests, the one SQL owner of the
+// window rule (quest_event_state); no Go code restates it.
 type QuestView struct {
 	db.HouseholdQuest
 	AwaitingApproval    bool
 	Participants        []uuid.UUID
 	IneligibleMemberIDs []uuid.UUID
+	EventState          string
+	EventDone           bool
 }
 
 // Shared reports whether more than one member is on the quest.
 func (v QuestView) Shared() bool { return len(v.Participants) > 1 }
+
+// Available reports whether the quest is in the pool at now: QuestAvailable,
+// and an event quest also inside its window (EventState is not 'before' or
+// 'ended') and not done. A held quest is never available.
+func (v QuestView) Available(now time.Time) bool {
+	if v.EventState == "before" || v.EventState == "ended" || v.EventDone {
+		return false
+	}
+	return QuestAvailable(v.HouseholdQuest, now)
+}
 
 // Completion is one time a member marked a chore done. Status is pending,
 // approved, rejected or cancelled; ApprovedAt is set only when approved.
@@ -182,22 +218,33 @@ func releaseMemberQuests(ctx context.Context, qtx *db.Queries, actorID, househol
 	return nil
 }
 
-// view adds awaiting_approval and the participants to a quest just read or
-// written.
+// view returns a quest just read or written as every route shows it: the
+// quest is re-read through GetHouseholdQuestView, the same SQL as List, so
+// awaiting_approval, participants, event_state and event_done are never built
+// from a bare row. A quest that is gone is ErrNotFound.
 func (s *QuestService) view(ctx context.Context, quest db.HouseholdQuest) (QuestView, error) {
-	pending, err := s.q.QuestHasPendingCompletion(ctx, db.QuestHasPendingCompletionParams{HouseholdID: quest.HouseholdID, QuestID: quest.ID})
+	row, err := s.q.GetHouseholdQuestView(ctx, db.GetHouseholdQuestViewParams{HouseholdID: quest.HouseholdID, ID: quest.ID})
 	if err != nil {
-		return QuestView{}, fmt.Errorf("read pending completion: %w", err)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return QuestView{}, ErrNotFound
+		}
+		return QuestView{}, fmt.Errorf("read quest: %w", err)
 	}
-	participants, err := s.q.ListQuestParticipants(ctx, db.ListQuestParticipantsParams{HouseholdID: quest.HouseholdID, QuestID: quest.ID})
-	if err != nil {
-		return QuestView{}, fmt.Errorf("read participants: %w", err)
-	}
-	v := []QuestView{{HouseholdQuest: quest, AwaitingApproval: pending, Participants: participants}}
+	v := []QuestView{viewOfGetRow(row)}
 	if err := addIneligible(ctx, s.q, quest.HouseholdID, v); err != nil {
 		return QuestView{}, err
 	}
 	return v[0], nil
+}
+
+// viewOfGetRow and viewOfListRow are the only places a GetHouseholdQuestView
+// or ListHouseholdQuests row becomes a QuestView.
+func viewOfGetRow(r db.GetHouseholdQuestViewRow) QuestView {
+	return QuestView{HouseholdQuest: r.HouseholdQuest, AwaitingApproval: r.AwaitingApproval, Participants: r.Participants, EventState: r.EventState, EventDone: r.EventDone}
+}
+
+func viewOfListRow(r db.ListHouseholdQuestsRow) QuestView {
+	return QuestView{HouseholdQuest: r.HouseholdQuest, AwaitingApproval: r.AwaitingApproval, Participants: r.Participants, EventState: r.EventState, EventDone: r.EventDone}
 }
 
 // addIneligible fills each view's IneligibleMemberIDs from one household-
@@ -225,16 +272,6 @@ func addIneligible(ctx context.Context, q *db.Queries, householdID uuid.UUID, vi
 		views[i].IneligibleMemberIDs = byQuest[views[i].ID]
 	}
 	return nil
-}
-
-// viewOf takes a single-quest query's result and adds awaiting_approval to
-// its row; no row is ErrNotFound.
-func (s *QuestService) viewOf(ctx context.Context, quest db.HouseholdQuest, err error) (QuestView, error) {
-	quest, err = notFoundIfNoRows(quest, err)
-	if err != nil {
-		return QuestView{}, err
-	}
-	return s.view(ctx, quest)
 }
 
 // List returns up to p.Limit quests of the household, and whether more remain
@@ -267,7 +304,7 @@ func (s *QuestService) List(ctx context.Context, userID, householdID uuid.UUID, 
 	}
 	quests := make([]QuestView, len(rows))
 	for i, r := range rows {
-		quests[i] = QuestView{HouseholdQuest: r.HouseholdQuest, AwaitingApproval: r.AwaitingApproval, Participants: r.Participants}
+		quests[i] = viewOfListRow(r)
 	}
 	if len(quests) > p.Limit {
 		quests = quests[:p.Limit]
@@ -292,7 +329,7 @@ func (s *QuestService) Get(ctx context.Context, userID, householdID, questID uui
 	if err != nil {
 		return QuestView{}, err
 	}
-	v := []QuestView{{HouseholdQuest: row.HouseholdQuest, AwaitingApproval: row.AwaitingApproval, Participants: row.Participants}}
+	v := []QuestView{viewOfGetRow(row)}
 	if err := addIneligible(ctx, s.q, householdID, v); err != nil {
 		return QuestView{}, err
 	}
@@ -301,10 +338,15 @@ func (s *QuestService) Get(ctx context.Context, userID, householdID, questID uui
 
 // Create adds a quest to the household.
 func (s *QuestService) Create(ctx context.Context, userID, householdID uuid.UUID, in QuestInput, adminPin string) (QuestView, error) {
-	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
+	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
+	if err != nil {
 		return QuestView{}, err
 	}
-	v, err := validateQuest(in)
+	today, err := householdToday(h, time.Now())
+	if err != nil {
+		return QuestView{}, err
+	}
+	v, err := validateQuest(in, today, nil)
 	if err != nil {
 		return QuestView{}, err
 	}
@@ -314,36 +356,93 @@ func (s *QuestService) Create(ctx context.Context, userID, householdID uuid.UUID
 // Update replaces a quest's editable fields. An omitted StreakBonus keeps
 // the quest's stored streak bonus instead of resetting it to 0, so an older
 // client or a form that leaves the field blank never wipes it; every other
-// omitted field is cleared to its default as on Create.
+// omitted field is cleared to its default as on Create. A body with neither
+// event date key keeps the stored dates; the event rules (repeat_days 1,
+// streak_bonus 0) are then checked against them. When the dates change, only
+// the new end must be today or later (household timezone), and a quest that
+// has schedules cannot become an event quest (422 on event_start_date).
 func (s *QuestService) Update(ctx context.Context, userID, householdID, questID uuid.UUID, in QuestInput, adminPin string) (QuestView, error) {
-	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
-		return QuestView{}, err
-	}
-	v, err := validateQuest(in)
+	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
 	if err != nil {
 		return QuestView{}, err
 	}
-	if !in.StreakBonus.Set {
-		existing, err := notFoundIfNoRows(s.q.GetHouseholdQuest(ctx, db.GetHouseholdQuestParams{HouseholdID: householdID, ID: questID}))
-		if err != nil {
-			return QuestView{}, err
-		}
-		v.streakBonus = existing.StreakBonus
+	today, err := householdToday(h, time.Now())
+	if err != nil {
+		return QuestView{}, err
 	}
-	quest, err := s.q.UpdateHouseholdQuest(ctx, db.UpdateHouseholdQuestParams{
-		HouseholdID:   householdID,
-		ID:            questID,
-		Name:          v.name,
-		Points:        v.points,
-		RepeatDays:    v.repeatDays,
-		Notes:         v.notes,
-		Shareable:     v.shareable,
-		TeamworkBonus: v.teamworkBonus,
-		StreakBonus:   v.streakBonus,
-		MinAge:        v.minAge,
-		MaxAge:        v.maxAge,
-	})
-	return s.viewOf(ctx, quest, err)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return QuestView{}, fmt.Errorf("begin tx: %w", err)
+	}
+	defer rollbackTransaction(ctx, tx)
+	qtx := s.q.WithTx(tx)
+	// The household row first, the lock QuestScheduleService.Schedule and the
+	// rollover take before anything else (the existing order: household,
+	// members, quest), so turning a quest into an event quest and scheduling
+	// it serialize before either reads the other's state: the loser sees the
+	// winner's committed row and gets the 422 field error.
+	if _, err := notFoundIfNoRows(qtx.LockHouseholdForRollover(ctx, householdID)); err != nil {
+		return QuestView{}, err
+	}
+	// The quest's row lock next, in a statement of its own, so the
+	// pending-completion test inside UpdateHouseholdQuest sees a mark-done
+	// that committed while the lock waited: an edit of the dates can never
+	// reopen a quest whose completion is pending.
+	if _, err := notFoundIfNoRows(qtx.LockHouseholdQuest(ctx, db.LockHouseholdQuestParams{HouseholdID: householdID, ID: questID})); err != nil {
+		return QuestView{}, err
+	}
+	existing, err := notFoundIfNoRows(qtx.GetHouseholdQuest(ctx, db.GetHouseholdQuestParams{HouseholdID: householdID, ID: questID}))
+	if err != nil {
+		return QuestView{}, err
+	}
+	v, err := validateQuest(in, today, &existing)
+	if err != nil {
+		return QuestView{}, err
+	}
+	if v.eventStart.Valid && !existing.EventStartDate.Valid {
+		n, err := qtx.CountQuestSchedules(ctx, db.CountQuestSchedulesParams{HouseholdID: householdID, QuestID: questID})
+		if err != nil {
+			return QuestView{}, fmt.Errorf("count quest schedules: %w", err)
+		}
+		if n > 0 {
+			var sv validator
+			sv.fail("event_start_date", "can't be set on a quest that has schedules; remove its schedules first")
+			return QuestView{}, sv.err()
+		}
+	}
+	quest, err := notFoundIfNoRows(qtx.UpdateHouseholdQuest(ctx, db.UpdateHouseholdQuestParams{
+		HouseholdID:    householdID,
+		ID:             questID,
+		Name:           v.name,
+		Points:         v.points,
+		RepeatDays:     v.repeatDays,
+		Notes:          v.notes,
+		Shareable:      v.shareable,
+		TeamworkBonus:  v.teamworkBonus,
+		StreakBonus:    v.streakBonus,
+		MinAge:         v.minAge,
+		MaxAge:         v.maxAge,
+		EventStartDate: v.eventStart,
+		EventEndDate:   v.eventEnd,
+	}))
+	if err != nil {
+		return QuestView{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return QuestView{}, fmt.Errorf("commit: %w", err)
+	}
+	return s.view(ctx, quest)
+}
+
+// householdToday is the household-local calendar date at now as a UTC-midnight
+// time, the form scheduleDate and the event dates are compared in.
+func householdToday(h Household, now time.Time) (time.Time, error) {
+	loc, err := time.LoadLocation(h.Timezone)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("load household timezone %q: %w", h.Timezone, err)
+	}
+	local := now.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC), nil
 }
 
 // Delete removes a quest from the household.
@@ -435,11 +534,15 @@ func (s *QuestService) Accept(ctx context.Context, userID, householdID, questID 
 	}
 	// No row: the quest is not in this household, it is not available, or
 	// the member is outside its age range.
-	existing, err := notFoundIfNoRows(qtx.GetHouseholdQuest(ctx, db.GetHouseholdQuestParams{HouseholdID: householdID, ID: questID}))
+	// Read through GetHouseholdQuestView for the window's state: an event
+	// quest outside its window, or one already done, is taken, never age
+	// restricted.
+	existing, err := notFoundIfNoRows(qtx.GetHouseholdQuestView(ctx, db.GetHouseholdQuestViewParams{HouseholdID: householdID, ID: questID}))
 	if err != nil {
 		return QuestView{}, err
 	}
-	if QuestAvailable(existing, time.Now()) && (existing.MinAge.Valid || existing.MaxAge.Valid) {
+	inWindow := (existing.EventState == "none" || existing.EventState == "open") && !existing.EventDone
+	if inWindow && QuestAvailable(existing.HouseholdQuest, time.Now()) && (existing.HouseholdQuest.MinAge.Valid || existing.HouseholdQuest.MaxAge.Valid) {
 		// The same household-scoped rule ClaimQuest applied, asked of this
 		// one quest: a member it lists is out of range.
 		rows, err := qtx.ListIneligibleMemberIDs(ctx, db.ListIneligibleMemberIDsParams{HouseholdID: householdID, QuestIds: []uuid.UUID{questID}})
@@ -757,11 +860,7 @@ func (s *QuestService) MarkDone(ctx context.Context, userID, householdID, questI
 	if err := tx.Commit(ctx); err != nil {
 		return QuestView{}, fmt.Errorf("commit: %w", err)
 	}
-	v := []QuestView{{HouseholdQuest: db.HouseholdQuest(row), AwaitingApproval: true}}
-	if err := addIneligible(ctx, s.q, householdID, v); err != nil {
-		return QuestView{}, err
-	}
-	return v[0], nil
+	return s.view(ctx, db.HouseholdQuest(row))
 }
 
 // verifyActingMember checks the user belongs to the household and that the
@@ -784,98 +883,33 @@ func (s *QuestService) ListLibrary(ctx context.Context) ([]db.QuestLibrary, erro
 	return items, nil
 }
 
-// insert creates a quest; a new quest has no completions, so it is never
-// awaiting approval.
+// insert creates a quest and returns it through view, as every route shows
+// it; a new quest has no completions, so it is never awaiting approval.
 func (s *QuestService) insert(ctx context.Context, householdID uuid.UUID, libraryID *uuid.UUID, v validQuest) (QuestView, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return QuestView{}, fmt.Errorf("generate quest id: %w", err)
 	}
 	quest, err := s.q.CreateHouseholdQuest(ctx, db.CreateHouseholdQuestParams{
-		ID:            id,
-		HouseholdID:   householdID,
-		LibraryID:     libraryID,
-		Name:          v.name,
-		Points:        v.points,
-		RepeatDays:    v.repeatDays,
-		Notes:         v.notes,
-		Shareable:     v.shareable,
-		TeamworkBonus: v.teamworkBonus,
-		StreakBonus:   v.streakBonus,
-		MinAge:        v.minAge,
-		MaxAge:        v.maxAge,
+		ID:             id,
+		HouseholdID:    householdID,
+		LibraryID:      libraryID,
+		Name:           v.name,
+		Points:         v.points,
+		RepeatDays:     v.repeatDays,
+		Notes:          v.notes,
+		Shareable:      v.shareable,
+		TeamworkBonus:  v.teamworkBonus,
+		StreakBonus:    v.streakBonus,
+		MinAge:         v.minAge,
+		MaxAge:         v.maxAge,
+		EventStartDate: v.eventStart,
+		EventEndDate:   v.eventEnd,
 	})
 	if err != nil {
 		return QuestView{}, fmt.Errorf("create quest: %w", err)
 	}
-	views := []QuestView{{HouseholdQuest: quest}}
-	if err := addIneligible(ctx, s.q, householdID, views); err != nil {
-		return QuestView{}, err
-	}
-	return views[0], nil
-}
-
-// validQuest is a QuestInput that passed validateQuest. A library copy
-// leaves shareable false and teamworkBonus 0; its streakBonus is the
-// library's default; its minAge and maxAge are unset (all ages).
-type validQuest struct {
-	name          string
-	points        int32
-	repeatDays    int32
-	notes         string
-	shareable     bool
-	teamworkBonus int32
-	streakBonus   int32
-	minAge        pgtype.Int4
-	maxAge        pgtype.Int4
-}
-
-// validateQuest checks every field and reports each bad one: name 1-200
-// characters, points a whole number >= 0, repeat_days a whole number >= 1,
-// notes at most 2000 characters, teamwork_bonus a whole number >= 0 and
-// above 0 only on a shareable quest, streak_bonus a whole number >= 0
-// (absent is 0, no streak bonus), min_age and max_age each absent (no limit)
-// or a whole number >= 0, and min_age not above max_age when both are set.
-func validateQuest(in QuestInput) (validQuest, error) {
-	var v validator
-	out := validQuest{
-		name:          v.text("name", in.Name, 1, 200, false),
-		points:        v.intField("points", in.Points, 0, 0),
-		repeatDays:    v.intField("repeat_days", in.RepeatDays, 1, 1),
-		notes:         v.text("notes", in.Notes, 0, 2000, true),
-		shareable:     in.Shareable,
-		teamworkBonus: v.intField("teamwork_bonus", in.TeamworkBonus, 0, 0),
-		streakBonus:   v.intField("streak_bonus", in.StreakBonus, 0, 0),
-		minAge:        optionalAge(&v, "min_age", in.MinAge),
-		maxAge:        optionalAge(&v, "max_age", in.MaxAge),
-	}
-	if out.minAge.Valid && out.maxAge.Valid && out.minAge.Int32 > out.maxAge.Int32 {
-		v.fail("max_age", "Minimum age can't be above the maximum age.")
-	}
-	if out.teamworkBonus > 0 && !out.shareable {
-		v.fail("teamwork_bonus", "needs shareable")
-	}
-	// Each member of a shared completion is paid their split (never more
-	// than points) plus the bonus, credited as one int32 amount, so the two
-	// together must fit in it.
-	if int64(out.points)+int64(out.teamworkBonus) > math.MaxInt32 {
-		v.fail("teamwork_bonus", fmt.Sprintf("together with points must not exceed %d", math.MaxInt32))
-	}
-	return out, v.err()
-}
-
-// optionalAge checks an age limit: absent is no limit (not Valid); present it
-// must be a whole number >= 0, with the same messages as every other number
-// field.
-func optionalAge(v *validator, field string, f NumberField) pgtype.Int4 {
-	if !f.Set {
-		return pgtype.Int4{}
-	}
-	n := v.intField(field, f, 0, 0)
-	if _, bad := v.fields[field]; bad {
-		return pgtype.Int4{}
-	}
-	return pgtype.Int4{Int32: n, Valid: true}
+	return s.view(ctx, quest)
 }
 
 // notFoundIfNoRows maps pgx.ErrNoRows to ErrNotFound for single-row queries.
