@@ -2,7 +2,7 @@
 
 Family chores and calendar. This repo is the backend: a JSON API for the upcoming iOS/Android apps, plus a small web client for exercising it.
 
-Built on the softsrv starter: Go, Postgres (pgx + sqlc), golang-migrate, Tailwind/DaisyUI.
+Built with Go, Postgres (pgx + sqlc), golang-migrate, Tailwind/DaisyUI.
 
 ## Quick start
 
@@ -22,8 +22,8 @@ Then open http://localhost:8080 for the family app. Register, then open the veri
 
 - **Accounts:** register, email verification, login, refresh, logout, password reset/change, per-device sessions, account deletion
 - **Households:** create, family members with optional PINs, admin PIN protection
-- **Chores:** CRUD, assign to a member, due dates, complete/reopen, filters, pagination
-- **Events:** CRUD, date-range queries for calendar views
+- **Quests:** the household's chores. Accept, abandon, share and complete, with approval, streaks, points and rewards; special event quests run for a date window
+- **Calendar:** events are read from a member's connected Google calendar (`GET /households/{id}/events`); there is no event editing
 
 The API contract is in [docs/API.md](docs/API.md). Architecture documentation is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and architecture decisions are in [docs/adr/](docs/adr/). Development notes are in [CLAUDE.md](CLAUDE.md).
 
