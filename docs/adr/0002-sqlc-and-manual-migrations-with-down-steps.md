@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted
+accepted; the manual-migration rule (decision 2, first bullet) is superseded by [0006](0006-migrations-run-as-a-pre-deploy-job.md)
 
 ## Context
 

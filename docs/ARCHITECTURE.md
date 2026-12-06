@@ -1,6 +1,6 @@
 # Architecture
 
-Chorus is structured into three main parts, plus an out-of-process system testing suite (`systest`) and architectural decision records (ADRs).
+QuestParty is structured into three main parts, plus an out-of-process system testing suite (`systest`) and architectural decision records (ADRs).
 
 ## The Three Parts
 
@@ -49,7 +49,7 @@ The family app (`web/app/`) is the designed, kid-friendly web UI and the site it
 
 ## Dependency Direction
 
-Chorus enforces strict architectural boundaries across its packages.
+QuestParty enforces strict architectural boundaries across its packages.
 
 In prose, the dependency direction flows downward:
 - `cmd/app` sits at the top, orchestrating dependencies, and is imported by nothing.
@@ -71,5 +71,6 @@ Key architectural decisions and their rationales are recorded in:
 - [0002: sqlc queries and manual golang-migrate migrations, each with a down step](adr/0002-sqlc-and-manual-migrations-with-down-steps.md)
 - [0003: Strict-CSP, framework-free web test client](adr/0003-strict-csp-vanilla-web-client.md)
 - [0004: CI gates every change; images are pushed only after tests pass](adr/0004-ci-and-image-pipeline.md)
+- [0006: Production migrations run as a pre-deploy Cloud Run job](adr/0006-migrations-run-as-a-pre-deploy-job.md)
 
 See the [ADR Index](adr/README.md) for ADR conventions and the full list of records.

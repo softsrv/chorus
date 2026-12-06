@@ -262,7 +262,7 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 	api.Handle("DELETE /api/v1/households/{householdID}/combos/{comboID}", authMW(middleware.RequireEmailVerified(limit(pinRL, comboH.Delete))))
 
 	// ── Family calendar ────────────────────────────────────────────────────
-	// Entries come from the household's chosen Google calendar. Chorus has no
+	// Entries come from the household's chosen Google calendar. QuestParty has no
 	// route that creates, moves or deletes an entry; its one change is an
 	// entry's tags, written into the entry's Google title.
 	api.Handle("GET /api/v1/households/{householdID}/calendar", verified(familyH.Status))

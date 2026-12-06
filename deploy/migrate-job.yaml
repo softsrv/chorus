@@ -1,0 +1,55 @@
+# Cloud Run job definition for chorus-migrate: it runs `app migrate` (the same
+# image as the service, cmd/app/migrate.go) to apply any pending up
+# migrations to the production database. The deploy job in
+# .github/workflows/ci.yml applies this file with `gcloud run jobs replace`
+# (which creates the job on the first deploy), executes it and waits, and
+# rolls out the new service revision only if it succeeded. Like
+# deploy/service.yaml, this file is the whole job config: a console edit that
+# isn't copied here is lost on the next deploy.
+#
+# The deploy job substitutes __IMAGE__ with the image it is about to deploy,
+# so the migrations applied are exactly the ones that image's code expects.
+#
+# Reference: https://cloud.google.com/run/docs/reference/yaml/v1#job
+apiVersion: run.googleapis.com/v1
+kind: Job
+metadata:
+  name: chorus-migrate
+spec:
+  template:
+    spec:
+      taskCount: 1
+      parallelism: 1
+      template:
+        spec:
+          # Never retry: a migration that failed part way leaves its version
+          # marked dirty, and that needs a person (see README "Migrations").
+          maxRetries: 0
+          timeoutSeconds: 600
+          serviceAccountName: cloud-run-deployer@softsrv-206519.iam.gserviceaccount.com
+          containers:
+            - image: __IMAGE__
+              args: ["migrate"]
+              # The same config as the service: the chorus-env secret mounted
+              # as a dotenv file. `app migrate` reads only DATABASE_URL (and
+              # APP_ENV for the log format) from it.
+              env:
+                - name: ENV_FILE
+                  value: /etc/chorus/chorus.env
+                - name: APP_ENV
+                  value: production
+              volumeMounts:
+                - name: chorus-env
+                  mountPath: /etc/chorus
+                  readOnly: true
+              resources:
+                limits:
+                  cpu: "1"
+                  memory: 512Mi
+          volumes:
+            - name: chorus-env
+              secret:
+                secretName: chorus-env
+                items:
+                  - key: latest
+                    path: chorus.env

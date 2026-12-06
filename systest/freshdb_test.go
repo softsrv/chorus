@@ -27,6 +27,23 @@ const (
 // shared TEST_DATABASE_URL database (the integration suite leaves data there).
 func freshDatabase(t *testing.T) string {
 	t.Helper()
+	fresh := emptyDatabase(t)
+	ctx, cancel := context.WithTimeout(context.Background(), migrateTimeout)
+	defer cancel()
+	migrate := exec.CommandContext(ctx, "go", "run", "-tags", "postgres",
+		"github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1",
+		"-path", "../db/migrations", "-database", fresh, "up")
+	if out, err := migrate.CombinedOutput(); err != nil {
+		t.Fatalf("migrate fresh database up: %v\n%s", err, out)
+	}
+	return fresh
+}
+
+// emptyDatabase creates a uniquely named, unmigrated database on the server
+// TEST_DATABASE_URL points at, drops it when the test ends, and returns its
+// URL.
+func emptyDatabase(t *testing.T) string {
+	t.Helper()
 	base := os.Getenv("TEST_DATABASE_URL")
 	u, err := url.Parse(base)
 	if err != nil {
@@ -53,17 +70,7 @@ func freshDatabase(t *testing.T) string {
 	t.Cleanup(func() { admin("drop database "+name, "DROP DATABASE IF EXISTS "+ident+" WITH (FORCE)") })
 
 	u.Path = "/" + name
-	fresh := u.String()
-
-	ctx, cancel := context.WithTimeout(context.Background(), migrateTimeout)
-	defer cancel()
-	migrate := exec.CommandContext(ctx, "go", "run", "-tags", "postgres",
-		"github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1",
-		"-path", "../db/migrations", "-database", fresh, "up")
-	if out, err := migrate.CombinedOutput(); err != nil {
-		t.Fatalf("migrate %s up: %v\n%s", name, err, out)
-	}
-	return fresh
+	return u.String()
 }
 
 // countUsers returns the number of rows in the users table of the database

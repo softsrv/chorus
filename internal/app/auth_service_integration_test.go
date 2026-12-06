@@ -101,7 +101,7 @@ func testAuthService(t *testing.T, pool *pgxpool.Pool, mailer *captureMailer) *a
 		BCryptCost:     4, // bcrypt's minimum cost: tests need a valid hash, not a slow one
 		PasswordMinLen: 8,
 		AppBaseURL:     "http://localhost:8080",
-		AppName:        "Chorus",
+		AppName:        "QuestParty",
 	})
 	t.Cleanup(svc.Shutdown)
 	return svc
@@ -198,7 +198,7 @@ func TestIntegration_RegisterDuplicateEmail(t *testing.T) {
 		t.Fatalf("duplicate Register should return nil, got %v", err)
 	}
 	svc.Shutdown() // flush background sends
-	if n := mailer.count(email, "Your Chorus account"); n != 1 {
+	if n := mailer.count(email, "Your QuestParty account"); n != 1 {
 		t.Errorf("expected 1 account-exists email, got %d", n)
 	}
 	// The original password still works; the second one doesn't.

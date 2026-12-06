@@ -37,6 +37,7 @@ var prodAllow = map[string][]string{
 	"internal/email":           nil,
 	"internal/http/respond":    nil,
 	"internal/db":              nil,
+	"db/migrations":            nil,
 	"web":                      nil,
 	"internal/archtest":        nil,
 	"internal/testnet":         nil,
@@ -68,11 +69,12 @@ type edge struct {
 func allowed(list []string, to string) bool { return slices.Contains(list, to) }
 
 // prodAllowed reports whether a non-test file of from may import to: cmd/app
-// may import any internal/* package (the bootstrap wires them all); everyone
-// else is held to prodAllow.
+// may import any internal/* package (the bootstrap wires them all) and
+// db/migrations (the embedded SQL `app migrate` applies); everyone else is
+// held to prodAllow.
 func prodAllowed(from, to string) bool {
 	if from == "cmd/app" {
-		return strings.HasPrefix(to, "internal/") && to != "internal/archtest" && to != "internal/testnet"
+		return to == "db/migrations" || strings.HasPrefix(to, "internal/") && to != "internal/archtest" && to != "internal/testnet"
 	}
 	return allowed(prodAllow[from], to)
 }

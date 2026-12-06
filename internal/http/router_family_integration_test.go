@@ -404,7 +404,7 @@ func TestAPI_PINRateLimit(t *testing.T) {
 	mail := &mailbox{text: map[string]string{}}
 	authSvc := app.NewAuthService(q, pool, mail, app.AuthServiceConfig{
 		JWTSecret: secret, AccessExpiry: 15 * time.Minute, RefreshExpiry: 24 * time.Hour,
-		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "Chorus",
+		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "QuestParty",
 	})
 	t.Cleanup(authSvc.Shutdown)
 
@@ -464,7 +464,7 @@ func TestAPI_QuestPINRateLimit(t *testing.T) {
 	mail := &mailbox{text: map[string]string{}}
 	authSvc := app.NewAuthService(q, pool, mail, app.AuthServiceConfig{
 		JWTSecret: secret, AccessExpiry: 15 * time.Minute, RefreshExpiry: 24 * time.Hour,
-		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "Chorus",
+		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "QuestParty",
 	})
 	t.Cleanup(authSvc.Shutdown)
 
@@ -540,7 +540,7 @@ func TestAPI_PointsHistoryHasItsOwnPINBudget(t *testing.T) {
 	mail := &mailbox{text: map[string]string{}}
 	authSvc := app.NewAuthService(q, pool, mail, app.AuthServiceConfig{
 		JWTSecret: secret, AccessExpiry: 15 * time.Minute, RefreshExpiry: 24 * time.Hour,
-		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "Chorus",
+		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "QuestParty",
 	})
 	t.Cleanup(authSvc.Shutdown)
 

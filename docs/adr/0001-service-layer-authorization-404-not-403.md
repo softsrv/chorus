@@ -6,7 +6,7 @@ accepted
 
 ## Context
 
-Chorus organizes chores, events, and member data within households. When a request asks for a resource in a household the caller does not belong to, or attempts to access a household resource without authorization, the system must prevent cross-household data leaks and enumeration attacks.
+QuestParty organizes chores, events, and member data within households. When a request asks for a resource in a household the caller does not belong to, or attempts to access a household resource without authorization, the system must prevent cross-household data leaks and enumeration attacks.
 
 Two key concerns arise:
 1. Where authorization checks should be placed: HTTP handlers, service layer, or database layer.

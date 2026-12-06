@@ -1,4 +1,4 @@
-# Chorus API v1
+# QuestParty API v1
 
 The contract the iOS/Android apps and the web test client build against. Base path: `/api/v1`.
 
@@ -217,7 +217,7 @@ How bonuses are earned:
 
 ### Family calendar 🔒 — `/households/{id}/calendar`, `/households/{id}/events`
 
-One member who has connected Google Calendar picks one of their own calendars as the household's family calendar. Every member then sees its entries, which the server fetches with that member's Google token. Chorus has no route that creates, moves or deletes an entry. Its one write to Google is an entry's title, when a member tags it: the tagged members' display names go in one trailing group, e.g. `Dentist [Mom, Sam]`. Chorus stores no title of its own. The family calendar is cleared when its member disconnects Google or deletes their account.
+One member who has connected Google Calendar picks one of their own calendars as the household's family calendar. Every member then sees its entries, which the server fetches with that member's Google token. QuestParty has no route that creates, moves or deletes an entry. Its one write to Google is an entry's title, when a member tags it: the tagged members' display names go in one trailing group, e.g. `Dentist [Mom, Sam]`. QuestParty stores no title of its own. The family calendar is cleared when its member disconnects Google or deletes their account.
 
 `status` is `ok`, `not_configured` (none chosen), `broken` (the connecting member must reconnect) or `unavailable` (Google Calendar not configured on this server).
 

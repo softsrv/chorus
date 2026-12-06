@@ -57,8 +57,8 @@ func TestSystem_CoreFlow(t *testing.T) {
 			path, mark string
 			want       []string
 		}{
-			{"/", "<title>Chorus · Family quests</title>", []string{appScriptPath}},
-			{"/verify-email?token=x", "<title>Chorus · Family quests</title>", []string{appScriptPath}},
+			{"/", "<title>QuestParty · Family quests</title>", []string{appScriptPath}},
+			{"/verify-email?token=x", "<title>QuestParty · Family quests</title>", []string{appScriptPath}},
 			{"/dev/", "API test client", []string{scriptPath, stylesheetPath}},
 		} {
 			index := app.do("GET", pg.path, "", nil).expect(t, "GET "+pg.path, http.StatusOK)

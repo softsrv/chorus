@@ -1,6 +1,6 @@
 # Architecture Decision Records
 
-This directory records architectural decisions made for Chorus.
+This directory records architectural decisions made for QuestParty.
 
 ## Format
 
@@ -26,3 +26,4 @@ Each record follows this structure:
 - [0003](0003-strict-csp-vanilla-web-client.md): Strict-CSP, framework-free web test client
 - [0004](0004-ci-and-image-pipeline.md): CI gates every change; images are pushed only after tests pass
 - [0005](0005-structured-go-logs.md): Structured Go logs with request correlation
+- [0006](0006-migrations-run-as-a-pre-deploy-job.md): Production migrations run as a pre-deploy Cloud Run job
