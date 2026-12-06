@@ -1,4 +1,4 @@
-// Minimal client for the Chorus JSON API.
+// Minimal client for the QuestParty JSON API.
 //
 // The access token lives only in memory. The refresh token is kept in
 // sessionStorage so a page reload stays signed in for the life of the tab.
@@ -106,7 +106,7 @@ export async function authConfig() {
 }
 
 // googleSignIn exchanges a Google ID token (the credential Google's sign-in
-// button hands back) for a Chorus session. Tokens are stored only on success.
+// button hands back) for a QuestParty session. Tokens are stored only on success.
 export async function googleSignIn(idToken, deviceName = DEVICE_NAME) {
   const t = await publicApi('POST', '/auth/google', { id_token: idToken, device_name: deviceName });
   setTokens(t);

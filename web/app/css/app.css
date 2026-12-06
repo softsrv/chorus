@@ -1,4 +1,4 @@
-/* Chorus family app. Hand-written, no build step. Mobile first: base rules
+/* QuestParty family app. Hand-written, no build step. Mobile first: base rules
    are for phones; min-width queries grow the layout for tablets and desktops. */
 
 @font-face {

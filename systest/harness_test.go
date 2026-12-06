@@ -42,8 +42,11 @@ type appOpts struct {
 	// a test can start the app with a required setting missing.
 	Env map[string]string
 	// NoWait returns as soon as the process starts, without polling /health
-	// (for starts that are expected to fail).
+	// (for starts that are expected to fail, or that run a command and exit).
 	NoWait bool
+	// Args are passed to the app (in image mode, after the image name), for
+	// example {"migrate"}.
+	Args []string
 }
 
 // appProc is one running app: the binary TestMain built, or a `docker run`
@@ -123,13 +126,14 @@ func startApp(t *testing.T, opts appOpts) *appProc {
 			cliEnv[k] = env[k]
 		}
 		args = append(args, image)
+		args = append(args, opts.Args...)
 		p.cmd = exec.Command("docker", args...)
 		p.cmd.Env = dockerClientEnv(cliEnv)
 	} else {
 		if appBinary == "" {
 			t.Fatal("startApp: TestMain built no app binary")
 		}
-		p.cmd = exec.Command(appBinary)
+		p.cmd = exec.Command(appBinary, opts.Args...)
 		// An empty working directory: web assets must come from the embed,
 		// never from a web/static tree on disk.
 		p.cmd.Dir = t.TempDir()

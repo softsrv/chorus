@@ -10,7 +10,7 @@ import (
 
 // Tagging a family calendar entry writes the chosen members' display names
 // into the entry's Google title as one trailing group: "Dentist [Mom, Sam]".
-// Google's title is the only place tags live; Chorus stores none.
+// Google's title is the only place tags live; QuestParty stores none.
 
 // Reasons a member can't be tagged.
 const (

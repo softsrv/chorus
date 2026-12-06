@@ -224,7 +224,7 @@ export async function accountView() {
         content = [
           el('p', { class: 'text-sm font-medium', text: 'Connected' }),
           cal.access === 'read_only'
-            ? el('p', { class: 'text-xs opacity-70', text: 'Read-only access (Chorus cannot modify your calendar).' })
+            ? el('p', { class: 'text-xs opacity-70', text: 'Read-only access (QuestParty cannot modify your calendar).' })
             : el('p', { class: 'text-xs opacity-70', text: 'Read and write access.' }),
           el('button', { class: 'btn btn-outline btn-error btn-sm', text: 'Disconnect', onclick: onDisconnect }),
           $familySection,

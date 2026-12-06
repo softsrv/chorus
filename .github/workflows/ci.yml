@@ -190,11 +190,12 @@ jobs:
       push: false
 
   # Deploys the image docker-build-push just tested and pushed (the immutable
-  # sha-<commit> tag, never :latest) to Cloud Run. Migrations are NOT run here:
-  # run `make migrate-up` against production before merging a change that
-  # needs them (see README "Migrations"). The `production` environment is
-  # where the GCP secret lives and where required reviewers can be added to
-  # hold a deploy, e.g. for a no-overlap migration like 000027.
+  # sha-<commit> tag, never :latest) to Cloud Run. It first runs that image's
+  # `app migrate` as the Cloud Run job chorus-migrate (deploy/migrate-job.yaml)
+  # and rolls out the service only if every pending migration applied (see
+  # README "Migrations"). The `production` environment is where the GCP secret
+  # lives and where required reviewers can be added to hold a deploy, e.g. for
+  # a no-overlap migration like 000027.
   deploy:
     name: Deploy to Cloud Run
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -219,10 +220,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Check deploy/service.yaml has no unfilled values
+      - name: Check the deploy files have no unfilled values
         run: |
-          if grep -n '__SET_ME__' deploy/service.yaml; then
-            echo "::error file=deploy/service.yaml::fill in the __SET_ME__ values above before deploying"
+          if grep -n '__SET_ME__' deploy/service.yaml deploy/migrate-job.yaml; then
+            echo "::error::fill in the __SET_ME__ values above (deploy/service.yaml, deploy/migrate-job.yaml) before deploying"
             exit 1
           fi
 
@@ -234,10 +235,23 @@ jobs:
       - name: Set up gcloud SDK
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
-      # deploy/service.yaml holds all service config; only the image changes
-      # per deploy, so it's substituted here rather than edited by hand.
-      - name: Render Cloud Run service YAML
-        run: sed "s|__IMAGE__|${IMAGE}|" deploy/service.yaml > "$RUNNER_TEMP/service.yaml"
+      # deploy/service.yaml and deploy/migrate-job.yaml hold all service and
+      # job config; only the image changes per deploy, so it's substituted
+      # here rather than edited by hand.
+      - name: Render Cloud Run service and migrate job YAML
+        run: |
+          sed "s|__IMAGE__|${IMAGE}|" deploy/service.yaml > "$RUNNER_TEMP/service.yaml"
+          sed "s|__IMAGE__|${IMAGE}|" deploy/migrate-job.yaml > "$RUNNER_TEMP/migrate-job.yaml"
+
+      # Apply pending migrations with the new image before any of its code
+      # serves traffic. `jobs replace` creates or updates the job; `execute
+      # --wait` exits non-zero if the migration failed, which stops the deploy
+      # with the old revision still serving. Each migration must work with
+      # the code already running (see README "Migrations").
+      - name: Migrate the database
+        run: |
+          gcloud run jobs replace "$RUNNER_TEMP/migrate-job.yaml" --region us-central1
+          gcloud run jobs execute chorus-migrate --region us-central1 --wait
 
       # `services replace` sets the live service to exactly this spec and waits
       # for the new revision to become ready.

@@ -375,7 +375,7 @@ func newFamilyTestServer(t *testing.T, fake *fakeFamilyGoogle) *calendarServer {
 	mail := &mailbox{text: map[string]string{}}
 	authSvc := app.NewAuthService(q, pool, mail, app.AuthServiceConfig{
 		JWTSecret: secret, AccessExpiry: 15 * time.Minute, RefreshExpiry: 24 * time.Hour,
-		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "Chorus",
+		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "QuestParty",
 	})
 	t.Cleanup(authSvc.Shutdown)
 	cipher, err := app.NewTokenCipher(calendarKey)
@@ -714,7 +714,7 @@ func TestFamilyCalendar_OnlyChosenCalendar(t *testing.T) {
 	}
 }
 
-// CLM-4: Chorus has no route to create, change or delete an entry, and the
+// CLM-4: QuestParty has no route to create, change or delete an entry, and the
 // stand-in sees only GET requests on events across list, status and set.
 func TestFamilyCalendar_NoWriteRoutes(t *testing.T) {
 	fake := newFakeFamilyGoogle(t)

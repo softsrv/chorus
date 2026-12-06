@@ -6,7 +6,7 @@ accepted
 
 ## Context
 
-Chorus includes a web test client (`web/static/`) to exercise API endpoints, demonstrate client interactions, and facilitate manual and automated testing.
+QuestParty includes a web test client (`web/static/`) to exercise API endpoints, demonstrate client interactions, and facilitate manual and automated testing.
 
 Single Page Application (SPA) frameworks (React, Vue, Angular) and heavy client build toolchains introduce significant dependency trees, complex build steps, and potential supply-chain vulnerabilities. Furthermore, web clients are prone to Cross-Site Scripting (XSS) if dynamic data is injected into HTML without strict boundaries.
 

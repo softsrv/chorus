@@ -20,7 +20,7 @@ export function errorText(err, fallback = 'Something went wrong. Please try agai
   if (!err) return fallback;
   if (err.status === 0) return err.message;
   if (err.status === 429) return 'Whoa, too fast! Take a breath and try again in a bit.';
-  if (err.status >= 500) return 'Chorus had a hiccup. Please try again.';
+  if (err.status >= 500) return 'QuestParty had a hiccup. Please try again.';
   return err.message || fallback;
 }
 
@@ -227,7 +227,7 @@ export function empty(icon, title, text, action) {
 }
 
 export function brand() {
-  return h('a', { class: 'brand', href: '#/', attrs: { 'aria-label': 'Chorus home' } }, h('span', { class: 'brand-mark' }, emoji('⭐')), 'Chorus');
+  return h('a', { class: 'brand', href: '#/', attrs: { 'aria-label': 'QuestParty home' } }, h('span', { class: 'brand-mark' }, emoji('⭐')), 'QuestParty');
 }
 
 export function sectionHead(title, count, extra) {

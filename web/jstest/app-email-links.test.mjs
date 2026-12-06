@@ -1,4 +1,4 @@
-// The family app handles the links Chorus emails: /verify-email?token=… and
+// The family app handles the links QuestParty emails: /verify-email?token=… and
 // /reset-password?token=… open the app (served at the site root), which takes
 // the token out of the address bar and spends it at the API.
 import { test, beforeEach } from 'node:test';

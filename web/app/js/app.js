@@ -1,4 +1,4 @@
-// Chorus family app: boot, session restore and the hash router.
+// QuestParty family app: boot, session restore and the hash router.
 //
 //   #/            landing (signed out) or the member picker (signed in)
 //   #/signin, #/signup, #/forgot

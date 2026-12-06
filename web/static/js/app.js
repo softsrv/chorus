@@ -1,4 +1,4 @@
-// Chorus web test client. Plain DOM, no framework. All user-supplied text is
+// QuestParty web test client. Plain DOM, no framework. All user-supplied text is
 // inserted with textContent (never innerHTML), so API data can't inject markup.
 
 import { api, clearTokens, logFallback, refresh, session } from './api.js';

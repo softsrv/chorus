@@ -157,7 +157,7 @@ export async function authView(tab, alertMsg = null) {
       },
     }));
   }
-  appRoot().replaceChildren(el('div', { class: 'max-w-md mx-auto' }, card('Welcome to Chorus', tabBar, $body)));
+  appRoot().replaceChildren(el('div', { class: 'max-w-md mx-auto' }, card('Welcome to QuestParty', tabBar, $body)));
 }
 
 export async function verifyEmailView(token) {

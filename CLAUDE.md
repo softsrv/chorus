@@ -2,7 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-Chorus is a family chore and calendar app. This repo holds the backend JSON API that the future iOS/Android apps will use, plus a throwaway web test client.
+QuestParty is a family chore and calendar app. This repo holds the backend JSON API that the future iOS/Android apps will use, plus a throwaway web test client.
+
+The product was renamed from Chorus. User-facing text says QuestParty; infrastructure identifiers keep `chorus` (Go module path, Docker image, Cloud Run service and job, `chorus-env` secret, database names, JWT issuer, browser storage keys), so renaming them is a separate migration, not a find-and-replace.
 
 ## Commands
 
@@ -102,14 +104,14 @@ The default logger emits JSON at Info and above in production, and text at Debug
 Architecture documentation is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); architecture decisions are in [docs/adr/](docs/adr/).
 
 ```
-cmd/app/main.go                 bootstrap only: config, pool, wiring, graceful shutdown
+cmd/app/main.go                 bootstrap only: config, pool, wiring, graceful shutdown; `app migrate` (cmd/app/migrate.go) applies migrations instead
 internal/http/router.go         all routes + middleware chain + rate limits
 internal/http/handlers/         JSON in/out; DTOs in dto.go; error→status mapping in json.go
 internal/http/middleware/       auth (bearer), recover, rate limit, security headers, body limit, logging, request ID
 internal/http/respond/          JSON response + error envelope (shared by handlers and middleware)
 internal/app/                   services: business rules + authorization
 internal/db/                    sqlc-generated, never edit by hand
-db/migrations, db/queries       golang-migrate SQL + sqlc queries
+db/migrations, db/queries       golang-migrate SQL (embedded for `app migrate`) + sqlc queries
 web/static/                     web test client (index.html + vanilla JS modules), served at /dev/ outside production
 web/app/                        family app: the designed web UI, served at / (the site)
 docs/API.md                     API contract for client developers
@@ -120,12 +122,12 @@ docs/API.md                     API contract for client developers
 Allowed import directions are enforced by `make boundaries` and owned by `internal/archtest`:
 
 - **Production rules (non-test files):**
-  - `cmd/app` → `internal/*`
+  - `cmd/app` → `internal/*`, `db/migrations` (the embedded SQL)
   - `internal/http` → `handlers`, `middleware`, `respond`, `app`, `db`, `web`
   - `internal/http/handlers` → `app`, `db`, `middleware`, `respond`
   - `internal/http/middleware` → `auth`, `db`, `respond`
   - `internal/app` → `auth`, `db`, `email`, `users`
-  - `internal/auth`, `internal/users`, `internal/email`, `internal/http/respond`, `internal/db`, `internal/testnet`, `web` → no chorus package imports
+  - `internal/auth`, `internal/users`, `internal/email`, `internal/http/respond`, `internal/db`, `internal/testnet`, `db/migrations`, `web` → no chorus package imports
   - Nothing imports `cmd/app`
 - **Test rules (`_test.go` files):**
   - Tests may import the package under test plus anything that package is allowed to import.
@@ -165,7 +167,7 @@ A household has exactly one login account, its administrator. Family members bel
 
 ## Database
 
-Migrations run manually (`make migrate-up`), never on startup. `000027_household_vacations` and `000028_google_calendar_failure_metadata` need a short no-overlap deploy (stop the old app, migrate, start the new app; see README "Migrations"). After editing `db/queries/*.sql`, run `make sqlc-generate` (CI fails if `internal/db` is stale). Daily 03:00 job (`app.RunTokenCleanup`) purges stale tokens. Quest reads (`QuestService.List`/`Get`, `QuestScheduleService.Upcoming`) and `Accept` first catch their own household up (`internal/app/quest_catchup.go`): a due midnight pass runs, assigning scheduled quests, or holds past their household-local midnight return to the pool; with nothing due it is one indexed read. `app.RunQuestExpiry` and `app.RunQuestRollover` run at startup and then hourly on a bounded tick as the backstop for households nobody opens, so an idle server leaves the database idle (scale-to-zero friendly).
+Migrations never run on app startup. Locally, run `make migrate-up`. In production the deploy runs them: the CI `deploy` job executes the Cloud Run job `chorus-migrate` (`deploy/migrate-job.yaml`), which runs the new image's `app migrate` (`cmd/app/migrate.go`, golang-migrate over the SQL embedded by `db/migrations/migrations.go`, up only), before it rolls out the service. The previous revision is still serving while it migrates, so every migration must work with the code already running (expand before contract). `000027_household_vacations` and `000028_google_calendar_failure_metadata` need a short no-overlap deploy (stop the old app, migrate, start the new app; see README "Migrations"). After editing `db/queries/*.sql`, run `make sqlc-generate` (CI fails if `internal/db` is stale). Daily 03:00 job (`app.RunTokenCleanup`) purges stale tokens. Quest reads (`QuestService.List`/`Get`, `QuestScheduleService.Upcoming`) and `Accept` first catch their own household up (`internal/app/quest_catchup.go`): a due midnight pass runs, assigning scheduled quests, or holds past their household-local midnight return to the pool; with nothing due it is one indexed read. `app.RunQuestExpiry` and `app.RunQuestRollover` run at startup and then hourly on a bounded tick as the backstop for households nobody opens, so an idle server leaves the database idle (scale-to-zero friendly).
 
 ## Environment
 

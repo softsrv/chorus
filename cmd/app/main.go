@@ -25,6 +25,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == migrateCommand {
+		os.Exit(runMigrate(context.Background(), os.LookupEnv, os.Stdout)) //nolint:forbidigo // The migrate command's exit code is the deploy step's result.
+	}
+
 	cfg := mustLoadConfig()
 	setupLogger(cfg.AppEnv, os.Stdout)
 	ctx := context.Background()
@@ -303,7 +307,7 @@ func loadConfig(getenv func(string) string, logger *slog.Logger) (config, error)
 		SMTPUsername:  getenv("SMTP_USERNAME"),
 		SMTPPassword:  getenv("SMTP_PASSWORD"),
 		SMTPFromEmail: smtpFromEmail,
-		SMTPFromName:  getEnvOrDefault("SMTP_FROM_NAME", "Chorus"),
+		SMTPFromName:  getEnvOrDefault("SMTP_FROM_NAME", "QuestParty"),
 		Google: GoogleConfig{
 			ClientID:        getEnvOrDefault("GOOGLE_CLIENT_ID", ""),
 			IOSClientID:     getEnvOrDefault("GOOGLE_IOS_CLIENT_ID", ""),

@@ -183,7 +183,7 @@ func tagFixture(t *testing.T) (*calendarServer, *fakeFamilyGoogle, familyMember,
 }
 
 // CLM-1, CLM-2, CLM-3, CLM-4: the household's login tags E with family
-// members through the tag route; Chorus PATCHes only the summary
+// members through the tag route; QuestParty PATCHes only the summary
 // 'Dentist [Mom, Sam]' with the connector's token and answers with Google's
 // title; the listing reads tags from Google's title; untagging ends at
 // 'Dentist'; a title changed at Google shows as is. An outsider login gets
@@ -258,7 +258,7 @@ func TestFamilyCalendar_TagEntry(t *testing.T) {
 		t.Errorf("summary after untag = %v, want Dentist", got)
 	}
 
-	// CLM-3: Chorus keeps no title of its own; a change at Google shows.
+	// CLM-3: QuestParty keeps no title of its own; a change at Google shows.
 	fake.set(func(f *fakeFamilyGoogle) { f.item(calY.ID, "E")["summary"] = "Dentist moved [sam]" })
 	e = s.taggedEntries(hp, mom.AccessToken).find("E")
 	if e.Title != "Dentist moved [sam]" || !slices.Equal(e.Tags, []uuid.UUID{samID}) {

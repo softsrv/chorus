@@ -135,7 +135,7 @@ func connectCalendar(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, access,
 	return app.NewFamilyCalendar(q, gc)
 }
 
-// CLM-10: retiring Chorus's own event editing deletes no data. Rows in the
+// CLM-10: retiring QuestParty's own event editing deletes no data. Rows in the
 // events table, inserted with raw SQL (no Go query writes to it any more), are
 // unchanged after the full set of migrations (including 000007) and after the
 // family calendar flows run for the same household.

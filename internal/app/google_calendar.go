@@ -27,7 +27,7 @@ const (
 	googleRevokeURL = "https://oauth2.googleapis.com/revoke"
 	// googleTokenInfoURL reports which account (sub) an access token belongs to.
 	googleTokenInfoURL = "https://oauth2.googleapis.com/tokeninfo"
-	// googleCalendarAPIURL is the Calendar API v3 base. Chorus reads calendar
+	// googleCalendarAPIURL is the Calendar API v3 base. QuestParty reads calendar
 	// lists and entries from it; its only write is a PATCH of an entry's
 	// title (summary) when a member tags the entry.
 	googleCalendarAPIURL = "https://www.googleapis.com/calendar/v3"
@@ -113,7 +113,7 @@ type CalendarStatus struct {
 	Access string
 }
 
-// GoogleCalendar connects a Chorus user's Google Calendar: storing the tokens
+// GoogleCalendar connects a QuestParty user's Google Calendar: storing the tokens
 // encrypted, one connection per user.
 type GoogleCalendar struct {
 	q            *db.Queries
@@ -609,7 +609,7 @@ func expiryTimestamp(t time.Time) pgtype.Timestamptz {
 
 // ── Calendar API access ───────────────────────────────────────────────────────
 //
-// Chorus reads the calendar list (to pick a family calendar), events.list and
+// QuestParty reads the calendar list (to pick a family calendar), events.list and
 // events.get (to show and tag entries). Its one write is patchEventSummary: a
 // PATCH whose body carries only the entry's summary, so start, end, location,
 // description and attendees are never sent. There is deliberately no insert,

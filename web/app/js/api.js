@@ -1,4 +1,4 @@
-// The Chorus JSON API client for the family app.
+// The QuestParty JSON API client for the family app.
 //
 // The access token lives only in memory. The refresh token is kept in
 // localStorage so a family tablet stays signed in between visits; a native
@@ -6,7 +6,7 @@
 // 401 the client refreshes once and retries; any other 401 signs out.
 
 const REFRESH_KEY = 'chorus.app.refresh_token';
-export const DEVICE_NAME = 'Chorus web app';
+export const DEVICE_NAME = 'QuestParty web app';
 
 let accessToken = null;
 let refreshInFlight = null;
@@ -90,7 +90,7 @@ async function request(method, path, body, { auth = false, headers: extra = {} }
   try {
     res = await fetch(`/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
-    throw new ApiError(0, { message: "We couldn't reach Chorus. Check your connection and try again." });
+    throw new ApiError(0, { message: "We couldn't reach QuestParty. Check your connection and try again." });
   }
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) throw new ApiError(res.status, data?.error);

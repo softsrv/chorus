@@ -15,16 +15,16 @@ export function landingView(root) {
         h('div', { class: 'landing-copy' },
           h('span', { class: 'eyebrow' }, emoji('✨'), 'Chores, but make it a game'),
           h('h1', {}, 'Turn chores into ', h('span', { class: 'hl', text: 'quests' }), ' your kids actually want to do.'),
-          h('p', { class: 'lede', text: 'Chorus gives every kid their own colorful page of quests to pick, stars to earn and rewards to save up for, while you keep the grown-up controls.' }),
+          h('p', { class: 'lede', text: 'QuestParty gives every kid their own colorful page of quests to pick, stars to earn and rewards to save up for, while you keep the grown-up controls.' }),
           h('div', { class: 'cta-row' },
             h('a', { class: 'btn btn-big btn-coral', href: '#/signup' }, 'Start your family', emoji('🚀')),
             h('a', { class: 'btn btn-big btn-soft', href: '#/signin', text: 'I have an account' }))),
         h('div', { class: 'hero' }, hero)),
-      h('section', { class: 'features', attrs: { 'aria-label': 'What Chorus does' } },
+      h('section', { class: 'features', attrs: { 'aria-label': 'What QuestParty does' } },
         feature('f-1', '🗺️', 'Quests, not nagging', 'Kids pick the quests they want to do today and tap “I did it!” when they’re done.'),
         feature('f-2', '⭐', 'Stars & treasure', 'Every quest earns stars. Save them up for screen time, a trip to the park or pizza night.'),
         feature('f-3', '👨‍👩‍👧', 'Made for little hands', 'Big buttons, friendly words and a secret PIN for each kid on any phone or tablet.'))),
-    h('footer', { class: 'footer', text: 'Made with 💜 for busy families · Chorus' })));
+    h('footer', { class: 'footer', text: 'Made with 💜 for busy families · QuestParty' })));
 }
 
 // ── Sign in / create account ──────────────────────────────────────────────
@@ -187,7 +187,7 @@ export async function verifyLinkView(root, token) {
     linkTroubleView(root, 'verify', err);
     return false;
   }
-  toast('Email verified! Welcome to Chorus. 🎉', 'good');
+  toast('Email verified! Welcome to QuestParty. 🎉', 'good');
   return true;
 }
 

@@ -87,7 +87,7 @@ func (u googleUserInfo) verified() bool {
 	return false
 }
 
-// resolveUser finds or creates the Chorus user for a Google identity: by
+// resolveUser finds or creates the QuestParty user for a Google identity: by
 // Google subject first, then by Google-verified email (linking the subject to
 // that account and keeping its password), else a new passwordless account.
 // An identity without a subject, without an email, or whose email Google has
@@ -161,7 +161,7 @@ func googleDisplayName(name, email string) string {
 	}
 	local, _, _ := strings.Cut(email, "@")
 	if local == "" {
-		local = "Chorus user"
+		local = "QuestParty user"
 	}
 	if utf8.RuneCountInString(local) > 50 {
 		local = string([]rune(local)[:50])
