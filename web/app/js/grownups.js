@@ -5,12 +5,14 @@ import { addDays, ageRangeText, agoText, comboQuests, dateRangeText, eventWindow
 import { adminHeaders, memberById, store } from './store.js';
 import { signOut } from './auth.js';
 import { go } from './nav.js';
+import { toolsTab } from './tools.js';
 
 const TABS = [
   ['approvals', '✅', 'Approvals'],
   ['family', '👨‍👩‍👧', 'Family'],
   ['quests', '🗺️', 'Quests'],
   ['rewards', '🎁', 'Rewards'],
+  ['tools', '📚', 'Educational tools'],
   ['settings', '⚙️', 'Settings'],
 ];
 
@@ -91,7 +93,7 @@ export async function grownupsView(root, tab = 'approvals') {
   };
   const draw = async () => {
     try {
-      const view = await ({ approvals: approvalsTab, family: familyTab, quests: questsTab, rewards: rewardsTab, settings: settingsTab })[tab](ctx);
+      const view = await ({ approvals: approvalsTab, family: familyTab, quests: questsTab, rewards: rewardsTab, tools: toolsTab, settings: settingsTab })[tab](ctx);
       mount(body, view);
     } catch (err) {
       mount(body, empty('🙈', 'Couldn’t load this', errorText(err), h('button', { class: 'btn btn-grape', text: 'Try again', onclick: draw })));
