@@ -20,6 +20,7 @@ type familyServicer interface {
 	Remove(ctx context.Context, userID, householdID, memberID uuid.UUID, adminPin string) error
 	SetPin(ctx context.Context, userID, householdID, memberID uuid.UUID, pin string, adminPin string) (app.Member, error)
 	ClearPin(ctx context.Context, userID, householdID, memberID uuid.UUID, adminPin string) (app.Member, error)
+	SetAvatar(ctx context.Context, userID, householdID, memberID uuid.UUID, avatar *app.Avatar, memberPin, adminPin string) (app.Member, error)
 	SetBirthday(ctx context.Context, userID, householdID, memberID uuid.UUID, birthday *string, adminPin string) (app.MemberBirthday, error)
 	ListBirthdays(ctx context.Context, userID, householdID uuid.UUID, adminPin string) ([]app.MemberBirthday, error)
 	Verify(ctx context.Context, userID, householdID, memberID uuid.UUID, pin string) (app.Member, error)
@@ -47,12 +48,25 @@ type memberResponse struct {
 	Name        string    `json:"name"`
 	HasPin      bool      `json:"has_pin"`
 	Points      int32     `json:"points"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	// Avatar is the member's chosen buddy and color, null until one is picked
+	// (clients then draw a default derived from the member id).
+	Avatar    *avatarJSON `json:"avatar"`
+	CreatedAt time.Time   `json:"created_at"`
+	UpdatedAt time.Time   `json:"updated_at"`
+}
+
+type avatarJSON struct {
+	Buddy string `json:"buddy"`
+	Color string `json:"color"`
 }
 
 func toMemberResponse(m app.Member) memberResponse {
+	var avatar *avatarJSON
+	if m.Avatar != nil {
+		avatar = &avatarJSON{Buddy: m.Avatar.Buddy, Color: m.Avatar.Color}
+	}
 	return memberResponse{
+		Avatar:      avatar,
 		ID:          m.ID,
 		HouseholdID: m.HouseholdID,
 		Name:        m.Name,
@@ -74,6 +88,13 @@ type renameMemberRequest struct {
 
 type setMemberPinRequest struct {
 	PIN string `json:"pin"`
+}
+
+// setAvatarRequest is the body of PUT .../avatar: a buddy and a color, or
+// both null to clear the avatar.
+type setAvatarRequest struct {
+	Buddy *string `json:"buddy"`
+	Color *string `json:"color"`
 }
 
 // setBirthdayRequest is the body of PUT .../birthday: a YYYY-MM-DD date, or
@@ -250,6 +271,38 @@ func (h *FamilyMemberHandler) ClearPin(w http.ResponseWriter, r *http.Request) {
 	}
 	adminPin := r.Header.Get("X-Admin-PIN")
 	m, err := h.svc.ClearPin(r.Context(), currentUser(r), hid, mid, adminPin)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	respond.JSON(r.Context(), w, http.StatusOK, toMemberResponse(m))
+}
+
+// SetAvatar sets or clears (both null) a family member's avatar. The member's
+// PIN (X-Member-PIN) or the admin PIN (X-Admin-PIN) authorizes it.
+// PUT /api/v1/households/{householdID}/family-members/{memberID}/avatar
+func (h *FamilyMemberHandler) SetAvatar(w http.ResponseWriter, r *http.Request) {
+	hid, mid, ok := parseMemberIDs(w, r)
+	if !ok {
+		return
+	}
+	var req setAvatarRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	var avatar *app.Avatar
+	if req.Buddy != nil || req.Color != nil {
+		avatar = &app.Avatar{}
+		if req.Buddy != nil {
+			avatar.Buddy = *req.Buddy
+		}
+		if req.Color != nil {
+			avatar.Color = *req.Color
+		}
+	}
+	memberPin := r.Header.Get("X-Member-PIN")
+	adminPin := r.Header.Get("X-Admin-PIN")
+	m, err := h.svc.SetAvatar(r.Context(), currentUser(r), hid, mid, avatar, memberPin, adminPin)
 	if err != nil {
 		writeError(w, r, err)
 		return

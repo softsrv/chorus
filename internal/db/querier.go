@@ -605,6 +605,8 @@ type Querier interface {
 	// member row, and this writes nothing for it.
 	SetCompletionMemberAward(ctx context.Context, arg SetCompletionMemberAwardParams) error
 	SetEmailVerified(ctx context.Context, id uuid.UUID) error
+	// Sets a member's avatar, or clears it when both values are NULL.
+	SetFamilyMemberAvatar(ctx context.Context, arg SetFamilyMemberAvatarParams) (FamilyMember, error)
 	// Sets a member's birthday, or clears it with NULL. Returns it with the
 	// member's age today in the household's timezone, from quest_member_age (the
 	// one age rule). age is only meaningful when birthday is set: it is 0 for a

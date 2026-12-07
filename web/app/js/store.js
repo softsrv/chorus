@@ -1,8 +1,9 @@
 // The app's mutable state and its few per-device preferences.
 //
 // PINs live only in memory: never in storage, the URL or a cookie. A reload
-// asks for them again. The only things kept in localStorage are each member's
-// chosen buddy and color (a per-device nicety) and the refresh token (api.js).
+// asks for them again. The only things kept in localStorage are the refresh
+// token (api.js) and, until it is saved to the member's profile, a buddy and
+// color picked on this device before avatars were stored by the API.
 
 const fresh = () => ({
   user: null,
@@ -38,11 +39,14 @@ function readLooks() {
   try { return JSON.parse(localStorage.getItem(LOOK_KEY) || '{}') || {}; } catch { return {}; }
 }
 
+// lookPrefs reads the legacy per-device picks. Nothing writes new ones; a
+// pick is dropped once the member saves a look to their profile.
 export const lookPrefs = {
   get(memberId) { return readLooks()[memberId] || null; },
-  set(memberId, look) {
+  clear(memberId) {
     const all = readLooks();
-    all[memberId] = { buddy: look.buddy, color: look.color };
+    if (!(memberId in all)) return;
+    delete all[memberId];
     try { localStorage.setItem(LOOK_KEY, JSON.stringify(all)); } catch { /* storage disabled */ }
   },
 };

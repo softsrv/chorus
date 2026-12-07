@@ -22,8 +22,10 @@ type Member struct {
 	Name        string    `json:"name"`
 	HasPin      bool      `json:"has_pin"`
 	Points      int32     `json:"points"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	// Avatar is the member's chosen buddy and color, nil until one is picked.
+	Avatar    *Avatar   `json:"avatar"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // PointsAward represents a points award entry for a family member.
@@ -71,7 +73,12 @@ func NewFamilyService(q *db.Queries, pool pgxBeginner, bcryptCost int) *FamilySe
 }
 
 func toMember(m db.FamilyMember) Member {
+	var avatar *Avatar
+	if m.AvatarBuddy.Valid && m.AvatarColor.Valid {
+		avatar = &Avatar{Buddy: m.AvatarBuddy.String, Color: m.AvatarColor.String}
+	}
 	return Member{
+		Avatar:      avatar,
 		ID:          m.ID,
 		HouseholdID: m.HouseholdID,
 		Name:        m.Name,

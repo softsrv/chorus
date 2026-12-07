@@ -76,6 +76,8 @@ type FamilyMember struct {
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 	Birthday    pgtype.Date        `json:"birthday"`
+	AvatarBuddy pgtype.Text        `json:"avatar_buddy"`
+	AvatarColor pgtype.Text        `json:"avatar_color"`
 }
 
 type GoogleCalendarConnection struct {
