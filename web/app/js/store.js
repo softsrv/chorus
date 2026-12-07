@@ -15,6 +15,9 @@ const fresh = () => ({
   // The admin PIN while the Grown-ups area is unlocked.
   adminPin: null,
   adminPinSet: false,
+  // The math worksheet tool's last form and problems, so leaving the tab and
+  // coming back keeps them (worksheet.js, tools.js).
+  worksheet: null,
 });
 
 export const store = fresh();

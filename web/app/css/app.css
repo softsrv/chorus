@@ -708,3 +708,58 @@ dialog.sheet::backdrop { background: rgba(47, 38, 82, 0.45); backdrop-filter: bl
 }
 
 dialog.sheet:focus, dialog.sheet:focus-visible { outline: none; }
+
+/* ── Educational tools: math worksheet ───────────────────────────────────── */
+.ws-op { display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--radius-s); background: var(--bg); transition: opacity 0.2s; }
+.ws-op.off .ws-range { opacity: 0.45; }
+.ws-range { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-left: 34px; font-weight: 700; }
+.ws-range .input { width: 6.5em; min-height: 44px; }
+.ws-key-toggle { display: flex; align-items: end; padding-bottom: 10px; }
+.ws-preview-title { font-size: 1.35rem; }
+.ws-sheets { display: grid; gap: 22px; }
+.print-root { display: none; }
+
+.ws-page { background: #fff; color: #1d1a2b; border-radius: var(--radius-s); box-shadow: var(--shadow); padding: 28px 24px; display: flex; flex-direction: column; gap: 18px; max-width: 8.5in; width: 100%; margin: 0 auto; font-family: var(--font-body); }
+.ws-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 10px 24px; border-bottom: 2px solid #1d1a2b; padding-bottom: 10px; }
+.ws-head h2 { font-size: 1.5rem; overflow-wrap: anywhere; }
+.ws-meta { display: flex; flex-wrap: wrap; gap: 8px 20px; font-weight: 800; }
+.ws-blank { display: inline-flex; align-items: end; gap: 6px; }
+.ws-blank::after { content: ""; width: 11em; border-bottom: 1.5px solid #1d1a2b; height: 1.1em; }
+.ws-blank.short::after { width: 6em; }
+/* Problems sit at the top centre of equal cells; the rest of each cell is
+   room to work. Five across, like the printed page, once there is space. */
+.ws-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 12px; }
+@media (min-width: 700px) { .ws-grid { grid-template-columns: repeat(5, 1fr); } }
+.ws-prob { display: flex; justify-content: center; align-items: flex-start; min-height: 120px; font-size: 1.45rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ws-vert { display: inline-grid; justify-items: end; line-height: 1.25; }
+.ws-bottom { border-bottom: 2.5px solid #1d1a2b; padding-left: 0.2em; }
+.ws-sym { margin-right: 0.35em; }
+.ws-ldiv { display: inline-flex; align-items: flex-start; margin-top: 1.35em; line-height: 1.25; }
+.ws-divisor { padding: 0.1em 0.12em 0 0; }
+.ws-dividend { border-top: 2.5px solid #1d1a2b; border-left: 2.5px solid #1d1a2b; border-top-left-radius: 10px 70%; padding: 0.1em 0.3em 0 0.4em; }
+.ws-foot { display: flex; justify-content: space-between; gap: 12px; color: #6c6488; font-weight: 700; font-size: 0.9rem; }
+.ws-key-page { display: grid; gap: 8px; }
+.ws-key-page h3 { font-size: 1.1rem; }
+.ws-key-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 6px 12px; font-variant-numeric: tabular-nums; }
+@media (min-width: 700px) { .ws-key-grid { grid-template-columns: repeat(5, 1fr); } }
+.ws-key-cell { display: flex; flex-wrap: wrap; gap: 0 6px; padding: 4px 8px; border-radius: 8px; background: #f7f3fc; }
+.ws-key-q { color: #6c6488; font-weight: 700; }
+
+@media print {
+  @page { margin: 0.5in; }
+  body.printing { background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body.printing > :not(.print-root) { display: none !important; }
+  body.printing .print-root { display: block; }
+  /* 9.8in fits the printable height of both Letter (10in) and A4 (10.69in)
+     inside the 0.5in margins; the problem grid takes all the room the header
+     and footer leave. */
+  .print-root .ws-page { box-shadow: none; border-radius: 0; padding: 0; max-width: none; margin: 0; height: 9.8in; gap: 0.2in; break-after: page; }
+  .print-root .ws-page:last-child { break-after: auto; }
+  .print-root .ws-head h2 { font-size: 20pt; }
+  .print-root .ws-meta { font-size: 12pt; }
+  .print-root .ws-grid { flex: 1; grid-template-columns: repeat(5, 1fr); grid-template-rows: repeat(5, 1fr); gap: 0 0.1in; }
+  .print-root .ws-prob { min-height: 0; font-size: 22pt; padding-top: 0.1in; }
+  .print-root .ws-foot { font-size: 10pt; }
+  .print-root .ws-key { height: auto; }
+  .print-root .ws-key-grid { grid-template-columns: repeat(5, 1fr); font-size: 11pt; }
+}
