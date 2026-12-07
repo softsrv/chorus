@@ -161,6 +161,24 @@ export function repeatText(days) {
   return `Every ${days} days`;
 }
 
+// ageRangeText names a quest's inclusive age range; null means no limit on
+// that side, as the server sends it.
+export function ageRangeText(min, max) {
+  const lo = min ?? null;
+  const hi = max ?? null;
+  if (lo === null && hi === null) return 'All ages';
+  if (lo !== null && hi !== null) return lo === hi ? `Age ${lo}` : `Ages ${lo}–${hi}`;
+  return lo !== null ? `Ages ${lo}+` : `Up to age ${hi}`;
+}
+
+// parseAgeLimit reads an age box: blank is no limit (null), a whole number is
+// the limit, and anything else is undefined (not a valid age).
+export function parseAgeLimit(text) {
+  const s = String(text ?? '').trim();
+  if (s === '') return null;
+  return /^\d{1,3}$/.test(s) ? Number(s) : undefined;
+}
+
 const CHEERS = [
   ['🎉', 'Woohoo!'], ['🌟', 'Superstar!'], ['🚀', 'Out of this world!'], ['🦸', 'Hero move!'],
   ['🏆', 'Champion!'], ['🌈', 'Amazing!'], ['💪', 'So strong!'], ['🥳', 'You did it!'],

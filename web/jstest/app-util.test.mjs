@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BUDDIES, COLORS, agoText, defaultLook, emailLinkRoute, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, nextGoal, partitionQuests,
-  plural, questIcon, repeatText, rewardIcon, whenText,
+  BUDDIES, COLORS, ageRangeText, agoText, defaultLook, emailLinkRoute, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, nextGoal, partitionQuests,
+  parseAgeLimit, plural, questIcon, repeatText, rewardIcon, whenText,
 } from '../app/js/util.js';
 
 test('defaultLook is stable and drawn from the sets', () => {
@@ -129,4 +129,26 @@ test('event helpers name the window and the resting label from the server fields
   assert.match(eventRestingText({ ...range, event_state: 'ended' }, '2031-12-01'), /^Ended Dec 27$/);
   assert.equal(eventRestingText({ ...range, event_state: 'open' }, '2031-12-01'), '');
   assert.equal(eventRestingText(null), '');
+});
+
+test('ageRangeText names inclusive ranges and open sides', () => {
+  assert.equal(ageRangeText(null, null), 'All ages');
+  assert.equal(ageRangeText(undefined, undefined), 'All ages');
+  assert.equal(ageRangeText(8, 12), 'Ages 8–12');
+  assert.equal(ageRangeText(6, 6), 'Age 6');
+  assert.equal(ageRangeText(10, null), 'Ages 10+');
+  assert.equal(ageRangeText(null, 7), 'Up to age 7');
+  assert.equal(ageRangeText(0, null), 'Ages 0+');
+});
+
+test('parseAgeLimit treats blank as no limit and rejects non-whole numbers', () => {
+  assert.equal(parseAgeLimit(''), null);
+  assert.equal(parseAgeLimit('  '), null);
+  assert.equal(parseAgeLimit(undefined), null);
+  assert.equal(parseAgeLimit('8'), 8);
+  assert.equal(parseAgeLimit(' 12 '), 12);
+  assert.equal(parseAgeLimit('0'), 0);
+  assert.equal(parseAgeLimit('-1'), undefined);
+  assert.equal(parseAgeLimit('7.5'), undefined);
+  assert.equal(parseAgeLimit('eight'), undefined);
 });
