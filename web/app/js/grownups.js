@@ -1,7 +1,7 @@
 import { ApiError, api, session } from './api.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { avatar, brand, confirmSheet, empty, errorText, loading, pinPad, sectionHead, sheet, toast } from './ui.js';
-import { addDays, agoText, dateRangeText, eventWindowText, formatQuestNotes, isEvent, localToday, parseQuestNotes, plural, questIcon, questNotesLength, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
+import { addDays, agoText, comboQuests, dateRangeText, eventWindowText, formatQuestNotes, isEvent, localToday, parseQuestNotes, plural, questIcon, questNotesLength, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
 import { adminHeaders, memberById, store } from './store.js';
 import { signOut } from './auth.js';
 import { go } from './nav.js';
@@ -438,8 +438,13 @@ function starsSheet(m, ctx) {
 
 // ── Quests ────────────────────────────────────────────────────────────────
 async function questsTab(ctx) {
-  const [page, library] = await Promise.all([api('GET', hpath('/quests?limit=100')), api('GET', '/quest-library')]);
-  const quests = page.items || [];
+  // Combos are their own section: if they cannot load, the quests still show,
+  // with the error in the combos section.
+  const [quests, library, combos] = await Promise.all([
+    allQuests(),
+    api('GET', '/quest-library'),
+    api('GET', hpath('/combos')).then((res) => ({ items: res.items || [] }), (err) => ({ error: err })),
+  ]);
   const have = new Set(quests.map((q) => q.library_id).filter(Boolean));
   const items = quests.map((q) => {
     const edit = h('button', { class: 'btn btn-soft btn-small', type: 'button', text: 'Edit', onclick: () => questSheet(q, ctx) });
@@ -478,9 +483,127 @@ async function questsTab(ctx) {
     h('section', { class: 'stack' },
       sectionHead('Household quests', quests.length || null, h('button', { class: 'btn btn-grape btn-small', type: 'button', onclick: () => questSheet(null, ctx) }, emoji('➕'), 'New quest')),
       items.length ? h('div', { class: 'gu-list' }, items) : empty('🗺️', 'No quests yet', 'Make your own, or tap an idea to add it.')),
-    libItems.length > 0 && h('section', { class: 'stack' },
-      sectionHead('Quick ideas', null),
-      h('div', { class: 'library' }, libItems)));
+    h('div', { class: 'stack-l' },
+      combosSection(combos, quests, ctx),
+      libItems.length > 0 && h('section', { class: 'stack' },
+        sectionHead('Quick ideas', null),
+        h('div', { class: 'library' }, libItems))));
+}
+
+// allQuests reads every page of the household's quests, so the list and the
+// combos name every quest, however many there are.
+async function allQuests() {
+  const page = await api('GET', hpath('/quests?limit=100'));
+  const all = [...(page.items || [])];
+  let next = page.next_offset;
+  for (let pages = 1; next !== null && next !== undefined; pages += 1) {
+    if (pages >= 100) throw new Error('There are too many quests to show.');
+    const more = await api('GET', hpath(`/quests?limit=100&offset=${next}`));
+    all.push(...(more.items || []));
+    next = more.next_offset;
+  }
+  return all;
+}
+
+// ── Combos (on the Quests tab) ────────────────────────────────────────────
+// A combo links two or more quests: a kid who marks them all done on the same
+// day gets bonus stars when the last one is approved. The server owns the
+// rules; its refusals show on the matching field of the sheet.
+function combosSection(combos, quests, ctx) {
+  const canMake = quests.length >= 2;
+  const add = canMake && h('button', { class: 'btn btn-sky btn-small', type: 'button', onclick: () => comboSheet(null, quests, ctx) }, emoji('🔗'), 'New combo');
+  const head = sectionHead('Combos', combos.items?.length || null, add);
+  if (combos.error) {
+    return h('section', { class: 'stack' }, head,
+      empty('🙈', 'Couldn’t load combos', errorText(combos.error), h('button', { class: 'btn btn-grape', type: 'button', text: 'Try again', onclick: () => ctx.rerender() })));
+  }
+  if (!combos.items.length) {
+    return h('section', { class: 'stack' }, head,
+      empty('🔗', 'No combos yet', canMake
+        ? 'Link two or more quests. Do them all on the same day for bonus stars!'
+        : 'Add at least two quests, then link them into a combo for bonus stars.',
+      add && h('button', { class: 'btn btn-sky', type: 'button', onclick: () => comboSheet(null, quests, ctx) }, emoji('🔗'), 'Make a combo')));
+  }
+  const rows = combos.items.map((c) => {
+    const linked = comboQuests(c, quests);
+    const edit = h('button', { class: 'btn btn-soft btn-small', type: 'button', text: 'Edit', onclick: () => comboSheet(c, quests, ctx) });
+    const del = h('button', { class: 'btn btn-ghost btn-small', type: 'button', text: 'Delete' });
+    del.addEventListener('click', async () => {
+      const ok = await confirmSheet({ title: `Delete ${c.name}?`, message: 'The quests stay. Bonus stars already earned stay too.', yes: 'Delete', danger: true });
+      if (!ok) return;
+      await busy(del, async () => {
+        try {
+          await admin('DELETE', hpath(`/combos/${c.id}`));
+        } catch (err) {
+          // Already gone (removed on another device): the refresh shows that.
+          if (!(err instanceof ApiError) || err.status !== 404) toast(errorText(err), 'error');
+        }
+      });
+      ctx.rerender();
+    });
+    const names = linked.quests.map((q) => q.name).join(' + ') || 'No quests left';
+    return h('div', { class: `gu-item${linked.pays ? '' : ' faded'}` },
+      h('div', { class: 'gi-icon' }, emoji('🔗')),
+      h('div', { class: 'gi-body' },
+        h('div', { class: 'gi-title' }, h('span', { text: c.name }),
+          !linked.pays && h('span', { class: 'chip', text: 'Needs 2+ quests' })),
+        h('div', { class: 'gi-sub', text: `⭐ +${c.bonus_points} · ${names}` })),
+      h('div', { class: 'gi-actions' }, del, edit));
+  });
+  return h('section', { class: 'stack' }, head, h('div', { class: 'gu-list' }, rows));
+}
+
+function comboSheet(c, quests, ctx) {
+  const name = field('Combo name', input({ value: c?.name || '', maxLength: 200, placeholder: 'e.g. Morning routine' }));
+  const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(c?.bonus_points ?? 10) }), 'Extra stars for doing every quest in the combo on the same day.');
+  // Which quests: one toggle per household quest, the combo's own picked.
+  const picked = new Set(comboQuests(c, quests).quests.map((q) => q.id));
+  const toggles = quests.map((q) => {
+    const b = h('button', { class: 'pick', type: 'button' }, emoji(questIcon(q.name)), h('span', { text: q.name }), h('span', { class: 'pick-tick', text: '✓', attrs: { 'aria-hidden': 'true' } }));
+    b.addEventListener('click', () => { if (picked.has(q.id)) picked.delete(q.id); else picked.add(q.id); sync(); });
+    return { q, b };
+  });
+  const whichErr = h('div', { class: 'field-error', attrs: { 'aria-live': 'polite' } });
+  const which = h('div', { class: 'field', attrs: { role: 'group', 'aria-label': 'Which quests?' } },
+    h('span', { class: 'field-label', text: 'Which quests? (pick 2 or more)' }),
+    h('div', { class: 'pick-list' }, toggles.map((t) => t.b)),
+    whichErr);
+  which.setError = (msg) => { whichErr.textContent = msg || ''; };
+  const sync = () => {
+    for (const { q, b } of toggles) b.setAttribute('aria-pressed', String(picked.has(q.id)));
+    if (picked.size >= 2) whichErr.textContent = '';
+  };
+  sync();
+  const fields = { name, bonus_points: bonus, quest_ids: which };
+  const save = h('button', { class: 'btn btn-sky', type: 'submit' }, emoji('🔗'), c ? 'Save combo' : 'Add combo');
+  const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } },
+    name, bonus, which, save);
+  const s = sheet({ title: c ? 'Edit combo' : '🔗 New combo', body: form });
+  name.querySelector('input').focus();
+
+  async function send() {
+    Object.values(fields).forEach((f) => f.setError(''));
+    if (picked.size < 2) { which.setError('Pick at least two quests.'); return; }
+    const body = {
+      name: name.querySelector('input').value.trim(),
+      bonus_points: Number(bonus.querySelector('input').value),
+      // Household order, not tap order, so the list reads the same everywhere.
+      quest_ids: quests.filter((q) => picked.has(q.id)).map((q) => q.id),
+    };
+    try {
+      if (c) await admin('PUT', hpath(`/combos/${c.id}`), body);
+      else await admin('POST', hpath('/combos'), body);
+      toast(c ? 'Combo saved!' : `🔗 ${body.name} added!`, 'good');
+      s.close();
+      ctx.rerender();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 422) {
+        let shown = false;
+        for (const [k, msg] of Object.entries(err.fields)) if (fields[k]) { fields[k].setError(msg); shown = true; }
+        if (!shown) toast(errorText(err), 'error');
+      } else toast(errorText(err), 'error');
+    }
+  }
 }
 
 // questStatus is the admin row's status word. A completion being checked comes

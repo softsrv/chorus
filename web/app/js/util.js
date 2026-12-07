@@ -170,6 +170,15 @@ export function cheer(seed = Math.random()) {
   return CHEERS[Math.floor(seed * CHEERS.length) % CHEERS.length];
 }
 
+// comboQuests is a combo's quests that still exist, in the household's quest
+// order (a deleted quest drops out of every combo). A combo pays only while it
+// links at least two, so `pays` says whether it can still earn a bonus.
+export function comboQuests(combo, quests) {
+  const ids = new Set(combo?.quest_ids || []);
+  const linked = (quests || []).filter((q) => ids.has(q.id));
+  return { quests: linked, pays: linked.length >= 2 };
+}
+
 export const historyIcon = (kind) => ({ quest: '✅', combo: '🔗', streak: '🔥', admin: '🎈', reward: '🎁' }[kind] || '⭐');
 
 // historyText turns a points award into a kid-sized line.
