@@ -154,7 +154,13 @@ export async function memberView(root, memberId) {
         await reload({ pending: true }).catch(() => {});
       });
     },
-    editLook: () => lookSheet(v.member, draw),
+    editLook: () => lookSheet(v.member, (saved) => {
+      const i = store.members.findIndex((x) => x.id === saved.id);
+      if (i >= 0) store.members[i] = saved;
+      v.member = saved;
+      lookPrefs.clear(saved.id);
+      draw();
+    }),
     switchMember: () => go('#/home'),
   };
 
@@ -384,12 +390,15 @@ function storyPane(v) {
 }
 
 // ── Sheets ────────────────────────────────────────────────────────────────
-function lookSheet(member, redraw) {
+// lookSheet lets a member pick a buddy and a color. The pick is only a
+// preview until "Looks great!" saves it to the member's profile, so it is the
+// same on every device; closing the sheet another way keeps the old look.
+function lookSheet(member, onSaved) {
   let current = look(member);
   const preview = h('div', { class: 'look-preview' });
+  const msg = h('div', { class: 'form-error hidden', attrs: { role: 'alert' } });
   const drawPreview = () => {
-    lookPrefs.set(member.id, current);
-    preview.replaceChildren(avatar(member, 'l', 'wiggle'));
+    preview.replaceChildren(avatar({ ...member, avatar: current }, 'l', 'wiggle'));
   };
   const buddies = h('div', { class: 'buddy-grid', attrs: { role: 'group', 'aria-label': 'Buddies' } });
   const colors = h('div', { class: 'color-row', attrs: { role: 'group', 'aria-label': 'Colors' } });
@@ -399,11 +408,23 @@ function lookSheet(member, redraw) {
   };
   drawPreview();
   drawPickers();
+  const save = h('button', { class: 'btn btn-grape', type: 'button', text: 'Looks great!' });
+  save.addEventListener('click', () => busy(save, async () => {
+    msg.classList.add('hidden');
+    try {
+      const saved = await api('PUT', `/households/${store.household.id}/family-members/${member.id}/avatar`,
+        { buddy: current.buddy, color: current.color }, { headers: memberHeaders(member.id) });
+      s.close();
+      onSaved(saved);
+    } catch (err) {
+      msg.textContent = errorText(err, 'Couldn’t save your buddy. Try again!');
+      msg.classList.remove('hidden');
+    }
+  }));
   const s = sheet({
     title: 'Pick your buddy',
-    body: h('div', { class: 'stack' }, preview, buddies, h('h3', { text: 'Pick your color' }), colors),
-    actions: [h('button', { class: 'btn btn-grape', type: 'button', text: 'Looks great!', onclick: () => s.close() })],
-    onClose: redraw,
+    body: h('div', { class: 'stack' }, preview, buddies, h('h3', { text: 'Pick your color' }), colors, msg),
+    actions: [save],
   });
 }
 

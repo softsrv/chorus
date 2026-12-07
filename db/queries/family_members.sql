@@ -29,6 +29,13 @@ SET pin_hash = $3, updated_at = NOW()
 WHERE household_id = $1 AND id = $2
 RETURNING *;
 
+-- name: SetFamilyMemberAvatar :one
+-- Sets a member's avatar, or clears it when both values are NULL.
+UPDATE family_members
+SET avatar_buddy = sqlc.narg(avatar_buddy), avatar_color = sqlc.narg(avatar_color), updated_at = NOW()
+WHERE household_id = sqlc.arg(household_id) AND id = sqlc.arg(id)
+RETURNING *;
+
 -- name: SetFamilyMemberBirthday :one
 -- Sets a member's birthday, or clears it with NULL. Returns it with the
 -- member's age today in the household's timezone, from quest_member_age (the

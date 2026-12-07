@@ -26,7 +26,9 @@ export function errorText(err, fallback = 'Something went wrong. Please try agai
 
 // ── Avatars ───────────────────────────────────────────────────────────────
 export function look(member) {
-  return lookFor(member.id, lookPrefs.get(member.id));
+  // The member's saved avatar wins; a pick kept on this device from before
+  // avatars were saved to the profile is the fallback until it is re-saved.
+  return lookFor(member.id, member.avatar || lookPrefs.get(member.id));
 }
 
 export function avatar(member, size = '', extra = '') {
