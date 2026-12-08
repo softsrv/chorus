@@ -217,6 +217,10 @@ jobs:
       # `dockerhub` (us-central1), which proxies Docker Hub and fetches on a
       # miss. The image is still the one docker-build-push tested and pushed.
       IMAGE: us-central1-docker.pkg.dev/softsrv-206519/dockerhub/trriplejay/chorus:sha-${{ github.sha }}
+      # The one owner of the Cloud Run region: every gcloud command below
+      # passes --region "$DEPLOY_REGION". README "Logs" states this region,
+      # and TestLogPlaceDeclared fails on any other --region or region key.
+      DEPLOY_REGION: us-central1
     steps:
       - uses: actions/checkout@v7
 
@@ -250,10 +254,10 @@ jobs:
       # the code already running (see README "Migrations").
       - name: Migrate the database
         run: |
-          gcloud run jobs replace "$RUNNER_TEMP/migrate-job.yaml" --region us-central1
-          gcloud run jobs execute chorus-migrate --region us-central1 --wait
+          gcloud run jobs replace "$RUNNER_TEMP/migrate-job.yaml" --region "$DEPLOY_REGION"
+          gcloud run jobs execute chorus-migrate --region "$DEPLOY_REGION" --wait
 
       # `services replace` sets the live service to exactly this spec and waits
       # for the new revision to become ready.
       - name: Deploy to Cloud Run
-        run: gcloud run services replace "$RUNNER_TEMP/service.yaml" --region us-central1
+        run: gcloud run services replace "$RUNNER_TEMP/service.yaml" --region "$DEPLOY_REGION"
