@@ -454,8 +454,9 @@ func toMemberBirthday(id uuid.UUID, birthday pgtype.Date, age int32) MemberBirth
 // SetBirthday sets a family member's birthday (YYYY-MM-DD), or clears it when
 // birthday is nil. Requires admin role and admin PIN if set. A birthday that
 // is not a real date, or is after today in the household's timezone, is a
-// ValidationError on "birthday"; a member of another household is
-// ErrNotFound.
+// ValidationError on "birthday", and so is clearing the birthday of a kid
+// who has Word of the Day (their age picks their words); a member of another
+// household is ErrNotFound.
 func (s *FamilyService) SetBirthday(ctx context.Context, userID, householdID, memberID uuid.UUID, birthday *string, adminPin string) (MemberBirthday, error) {
 	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
 	if err != nil {
@@ -478,7 +479,30 @@ func (s *FamilyService) SetBirthday(ctx context.Context, userID, householdID, me
 		date = pgtype.Date{Time: d, Valid: true}
 	}
 
-	row, err := s.q.SetFamilyMemberBirthday(ctx, db.SetFamilyMemberBirthdayParams{
+	// The member's row lock first, the lock SetWordOfTheDay takes before it
+	// checks birthdays, so a birthday cleared here and Word of the Day turned
+	// on for the same kid never both commit.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return MemberBirthday{}, fmt.Errorf("begin tx: %w", err)
+	}
+	defer rollbackTransaction(ctx, tx)
+	qtx := s.q.WithTx(tx)
+	if _, err := notFoundIfNoRows(qtx.LockFamilyMember(ctx, db.LockFamilyMemberParams{HouseholdID: householdID, ID: memberID})); err != nil {
+		return MemberBirthday{}, err
+	}
+	if !date.Valid {
+		has, err := qtx.MemberHasWordOfTheDay(ctx, db.MemberHasWordOfTheDayParams{HouseholdID: householdID, MemberID: memberID})
+		if err != nil {
+			return MemberBirthday{}, fmt.Errorf("check word of the day: %w", err)
+		}
+		if has {
+			var v validator
+			v.fail("birthday", "is needed for Word of the Day. Turn Word of the Day off for this kid first.")
+			return MemberBirthday{}, v.err()
+		}
+	}
+	row, err := qtx.SetFamilyMemberBirthday(ctx, db.SetFamilyMemberBirthdayParams{
 		Birthday:    date,
 		HouseholdID: householdID,
 		ID:          memberID,
@@ -488,6 +512,9 @@ func (s *FamilyService) SetBirthday(ctx context.Context, userID, householdID, me
 			return MemberBirthday{}, ErrNotFound
 		}
 		return MemberBirthday{}, fmt.Errorf("set member birthday: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return MemberBirthday{}, fmt.Errorf("commit: %w", err)
 	}
 	return toMemberBirthday(row.ID, row.Birthday, row.Age), nil
 }

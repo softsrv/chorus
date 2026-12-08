@@ -56,7 +56,7 @@ RETURNING q.id, q.household_id, q.library_id, q.name, q.points, q.repeat_days, q
           q.claimed_by, q.claimed_at, q.done_at, q.completed_at, q.available_at,
           q.created_at, q.updated_at, q.shareable, q.teamwork_bonus, q.streak_bonus,
           q.min_age, q.max_age, q.claim_expires_at, q.event_start_date, q.event_end_date,
-          q.for_member_id
+          q.for_member_id, q.word_of_the_day
 `
 
 type AbandonQuestParams struct {
@@ -105,6 +105,7 @@ func (q *Queries) AbandonQuest(ctx context.Context, arg AbandonQuestParams) (Hou
 		&i.EventStartDate,
 		&i.EventEndDate,
 		&i.ForMemberID,
+		&i.WordOfTheDay,
 	)
 	return i, err
 }
@@ -360,7 +361,7 @@ WHERE household_quests.household_id = $2 AND household_quests.id = $3
       WHERE m.household_id = $2 AND m.id = $1
         AND quest_age_eligible(m.birthday, h.timezone, household_quests.min_age, household_quests.max_age)
   )
-RETURNING id, household_id, library_id, name, points, repeat_days, notes, claimed_by, claimed_at, done_at, completed_at, available_at, created_at, updated_at, shareable, teamwork_bonus, streak_bonus, min_age, max_age, claim_expires_at, event_start_date, event_end_date, for_member_id
+RETURNING id, household_id, library_id, name, points, repeat_days, notes, claimed_by, claimed_at, done_at, completed_at, available_at, created_at, updated_at, shareable, teamwork_bonus, streak_bonus, min_age, max_age, claim_expires_at, event_start_date, event_end_date, for_member_id, word_of_the_day
 `
 
 type ClaimQuestParams struct {
@@ -412,6 +413,7 @@ func (q *Queries) ClaimQuest(ctx context.Context, arg ClaimQuestParams) (Househo
 		&i.EventStartDate,
 		&i.EventEndDate,
 		&i.ForMemberID,
+		&i.WordOfTheDay,
 	)
 	return i, err
 }
@@ -419,7 +421,7 @@ func (q *Queries) ClaimQuest(ctx context.Context, arg ClaimQuestParams) (Househo
 const createHouseholdQuest = `-- name: CreateHouseholdQuest :one
 INSERT INTO household_quests (id, household_id, library_id, name, points, repeat_days, notes, shareable, teamwork_bonus, streak_bonus, min_age, max_age, event_start_date, event_end_date, for_member_id, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NOW(), NOW())
-RETURNING id, household_id, library_id, name, points, repeat_days, notes, claimed_by, claimed_at, done_at, completed_at, available_at, created_at, updated_at, shareable, teamwork_bonus, streak_bonus, min_age, max_age, claim_expires_at, event_start_date, event_end_date, for_member_id
+RETURNING id, household_id, library_id, name, points, repeat_days, notes, claimed_by, claimed_at, done_at, completed_at, available_at, created_at, updated_at, shareable, teamwork_bonus, streak_bonus, min_age, max_age, claim_expires_at, event_start_date, event_end_date, for_member_id, word_of_the_day
 `
 
 type CreateHouseholdQuestParams struct {
@@ -488,6 +490,7 @@ func (q *Queries) CreateHouseholdQuest(ctx context.Context, arg CreateHouseholdQ
 		&i.EventStartDate,
 		&i.EventEndDate,
 		&i.ForMemberID,
+		&i.WordOfTheDay,
 	)
 	return i, err
 }
@@ -591,7 +594,7 @@ func (q *Queries) ExpireQuestClaim(ctx context.Context, arg ExpireQuestClaimPara
 }
 
 const getHouseholdQuest = `-- name: GetHouseholdQuest :one
-SELECT id, household_id, library_id, name, points, repeat_days, notes, claimed_by, claimed_at, done_at, completed_at, available_at, created_at, updated_at, shareable, teamwork_bonus, streak_bonus, min_age, max_age, claim_expires_at, event_start_date, event_end_date, for_member_id FROM household_quests WHERE household_id = $1 AND id = $2
+SELECT id, household_id, library_id, name, points, repeat_days, notes, claimed_by, claimed_at, done_at, completed_at, available_at, created_at, updated_at, shareable, teamwork_bonus, streak_bonus, min_age, max_age, claim_expires_at, event_start_date, event_end_date, for_member_id, word_of_the_day FROM household_quests WHERE household_id = $1 AND id = $2
 `
 
 type GetHouseholdQuestParams struct {
@@ -626,12 +629,13 @@ func (q *Queries) GetHouseholdQuest(ctx context.Context, arg GetHouseholdQuestPa
 		&i.EventStartDate,
 		&i.EventEndDate,
 		&i.ForMemberID,
+		&i.WordOfTheDay,
 	)
 	return i, err
 }
 
 const getHouseholdQuestView = `-- name: GetHouseholdQuestView :one
-SELECT q.id, q.household_id, q.library_id, q.name, q.points, q.repeat_days, q.notes, q.claimed_by, q.claimed_at, q.done_at, q.completed_at, q.available_at, q.created_at, q.updated_at, q.shareable, q.teamwork_bonus, q.streak_bonus, q.min_age, q.max_age, q.claim_expires_at, q.event_start_date, q.event_end_date, q.for_member_id, EXISTS (
+SELECT q.id, q.household_id, q.library_id, q.name, q.points, q.repeat_days, q.notes, q.claimed_by, q.claimed_at, q.done_at, q.completed_at, q.available_at, q.created_at, q.updated_at, q.shareable, q.teamwork_bonus, q.streak_bonus, q.min_age, q.max_age, q.claim_expires_at, q.event_start_date, q.event_end_date, q.for_member_id, q.word_of_the_day, EXISTS (
     SELECT 1 FROM quest_completions c
     WHERE c.household_id = q.household_id AND c.quest_id = q.id AND c.status = 'pending'
 ) AS awaiting_approval,
@@ -695,6 +699,7 @@ func (q *Queries) GetHouseholdQuestView(ctx context.Context, arg GetHouseholdQue
 		&i.HouseholdQuest.EventStartDate,
 		&i.HouseholdQuest.EventEndDate,
 		&i.HouseholdQuest.ForMemberID,
+		&i.HouseholdQuest.WordOfTheDay,
 		&i.AwaitingApproval,
 		&i.Participants,
 		&i.EventState,
@@ -798,7 +803,7 @@ func (q *Queries) ListExpiredQuestClaims(ctx context.Context, maxRows int32) ([]
 }
 
 const listHouseholdQuests = `-- name: ListHouseholdQuests :many
-SELECT q.id, q.household_id, q.library_id, q.name, q.points, q.repeat_days, q.notes, q.claimed_by, q.claimed_at, q.done_at, q.completed_at, q.available_at, q.created_at, q.updated_at, q.shareable, q.teamwork_bonus, q.streak_bonus, q.min_age, q.max_age, q.claim_expires_at, q.event_start_date, q.event_end_date, q.for_member_id, EXISTS (
+SELECT q.id, q.household_id, q.library_id, q.name, q.points, q.repeat_days, q.notes, q.claimed_by, q.claimed_at, q.done_at, q.completed_at, q.available_at, q.created_at, q.updated_at, q.shareable, q.teamwork_bonus, q.streak_bonus, q.min_age, q.max_age, q.claim_expires_at, q.event_start_date, q.event_end_date, q.for_member_id, q.word_of_the_day, EXISTS (
     SELECT 1 FROM quest_completions c
     WHERE c.household_id = q.household_id AND c.quest_id = q.id AND c.status = 'pending'
 ) AS awaiting_approval,
@@ -866,6 +871,7 @@ func (q *Queries) ListHouseholdQuests(ctx context.Context, arg ListHouseholdQues
 			&i.HouseholdQuest.EventStartDate,
 			&i.HouseholdQuest.EventEndDate,
 			&i.HouseholdQuest.ForMemberID,
+			&i.HouseholdQuest.WordOfTheDay,
 			&i.AwaitingApproval,
 			&i.Participants,
 			&i.EventState,
@@ -930,7 +936,7 @@ func (q *Queries) ListIneligibleMemberIDs(ctx context.Context, arg ListIneligibl
 
 const listPendingCompletions = `-- name: ListPendingCompletions :many
 SELECT c.id, c.quest_id, q.name AS quest_name, q.points, q.teamwork_bonus, c.member_id,
-       m.name AS member_name, c.done_at,
+       m.name AS member_name, c.done_at, c.word,
        ARRAY(
            SELECT cm.member_id FROM quest_completion_members cm
            JOIN family_members fm ON fm.household_id = cm.household_id AND fm.id = cm.member_id
@@ -959,6 +965,7 @@ type ListPendingCompletionsRow struct {
 	MemberID      *uuid.UUID         `json:"member_id"`
 	MemberName    string             `json:"member_name"`
 	DoneAt        pgtype.Timestamptz `json:"done_at"`
+	Word          pgtype.Text        `json:"word"`
 	MemberIds     []uuid.UUID        `json:"member_ids"`
 	MemberNames   []string           `json:"member_names"`
 }
@@ -967,7 +974,8 @@ type ListPendingCompletionsRow struct {
 // with the chore's name, current points and teamwork bonus, the member who
 // marked it done, and every member it covers (member_ids and member_names,
 // in the same order: earliest recorded first). A completion recorded before
-// quest sharing has no member rows; the caller reads its marker alone.
+// quest sharing has no member rows; the caller reads its marker alone. word
+// is the word a Word of the Day completion was marked done with, else NULL.
 func (q *Queries) ListPendingCompletions(ctx context.Context, householdID uuid.UUID) ([]ListPendingCompletionsRow, error) {
 	rows, err := q.db.Query(ctx, listPendingCompletions, householdID)
 	if err != nil {
@@ -986,6 +994,7 @@ func (q *Queries) ListPendingCompletions(ctx context.Context, householdID uuid.U
 			&i.MemberID,
 			&i.MemberName,
 			&i.DoneAt,
+			&i.Word,
 			&i.MemberIds,
 			&i.MemberNames,
 		); err != nil {
@@ -1210,7 +1219,7 @@ WITH done AS (
           WHERE p.household_id = q.household_id AND p.quest_id = q.id
             AND p.member_id = $3::uuid
       ))
-    RETURNING q.id, q.household_id, q.library_id, q.name, q.points, q.repeat_days, q.notes, q.claimed_by, q.claimed_at, q.done_at, q.completed_at, q.available_at, q.created_at, q.updated_at, q.shareable, q.teamwork_bonus, q.streak_bonus, q.min_age, q.max_age, q.claim_expires_at, q.event_start_date, q.event_end_date, q.for_member_id, h.timezone
+    RETURNING q.id, q.household_id, q.library_id, q.name, q.points, q.repeat_days, q.notes, q.claimed_by, q.claimed_at, q.done_at, q.completed_at, q.available_at, q.created_at, q.updated_at, q.shareable, q.teamwork_bonus, q.streak_bonus, q.min_age, q.max_age, q.claim_expires_at, q.event_start_date, q.event_end_date, q.for_member_id, q.word_of_the_day, h.timezone
 ), streaked AS (
     INSERT INTO member_quest_streaks (
         household_id, member_id, quest_id,
@@ -1245,8 +1254,12 @@ WITH done AS (
         updated_at = NOW()
     RETURNING quest_id, count
 ), recorded AS (
-    INSERT INTO quest_completions (id, household_id, quest_id, member_id, done_at, status, streak_count, streak_run_count)
-    SELECT $4::uuid, d.household_id, d.id, $3::uuid, NOW(), 'pending', s.count, s.count
+    INSERT INTO quest_completions (id, household_id, quest_id, member_id, done_at, status, streak_count, streak_run_count, word)
+    SELECT $4::uuid, d.household_id, d.id, $3::uuid, NOW(), 'pending', s.count, s.count,
+           (SELECT w.word
+            FROM family_members m
+            JOIN vocabulary_words w ON w.id = word_of_the_day_id(m.id, m.birthday, d.timezone, NOW())
+            WHERE d.word_of_the_day AND m.household_id = d.household_id AND m.id = d.for_member_id)
     FROM done d
     LEFT JOIN streaked s ON s.quest_id = d.id
     RETURNING id, household_id
@@ -1278,7 +1291,7 @@ SELECT d.id, d.household_id, d.library_id, d.name, d.points, d.repeat_days, d.no
        d.claimed_by, d.claimed_at, d.done_at, d.completed_at, d.available_at,
        d.created_at, d.updated_at, d.shareable, d.teamwork_bonus, d.streak_bonus,
        d.min_age, d.max_age, d.claim_expires_at, d.event_start_date, d.event_end_date,
-       d.for_member_id
+       d.for_member_id, d.word_of_the_day
 FROM done d
 `
 
@@ -1313,6 +1326,7 @@ type MarkQuestDoneRow struct {
 	EventStartDate pgtype.Date        `json:"event_start_date"`
 	EventEndDate   pgtype.Date        `json:"event_end_date"`
 	ForMemberID    *uuid.UUID         `json:"for_member_id"`
+	WordOfTheDay   bool               `json:"word_of_the_day"`
 }
 
 // A member on the quest marks it done: its holder, or any participant when
@@ -1359,6 +1373,10 @@ type MarkQuestDoneRow struct {
 // the running streak, which a reject steps from (RecomputeMemberQuestStreak;
 // NULL on a completion recorded before migration 000027). The streak write
 // touches only member_quest_streaks: never available_at or the cooldown.
+//
+// A Word of the Day quest's completion copies the word its kid has today
+// (word_of_the_day_id at the same NOW()), so the grown-up approves the word
+// the kid used; every other completion's word is NULL.
 func (q *Queries) MarkQuestDone(ctx context.Context, arg MarkQuestDoneParams) (MarkQuestDoneRow, error) {
 	row := q.db.QueryRow(ctx, markQuestDone,
 		arg.HouseholdID,
@@ -1391,6 +1409,7 @@ func (q *Queries) MarkQuestDone(ctx context.Context, arg MarkQuestDoneParams) (M
 		&i.EventStartDate,
 		&i.EventEndDate,
 		&i.ForMemberID,
+		&i.WordOfTheDay,
 	)
 	return i, err
 }
@@ -1927,7 +1946,7 @@ SET name = $1, points = $2, repeat_days = $3, notes = $4,
     updated_at = NOW()
 FROM cur
 WHERE household_quests.household_id = $13 AND household_quests.id = cur.id
-RETURNING household_quests.id, household_quests.household_id, household_quests.library_id, household_quests.name, household_quests.points, household_quests.repeat_days, household_quests.notes, household_quests.claimed_by, household_quests.claimed_at, household_quests.done_at, household_quests.completed_at, household_quests.available_at, household_quests.created_at, household_quests.updated_at, household_quests.shareable, household_quests.teamwork_bonus, household_quests.streak_bonus, household_quests.min_age, household_quests.max_age, household_quests.claim_expires_at, household_quests.event_start_date, household_quests.event_end_date, household_quests.for_member_id
+RETURNING household_quests.id, household_quests.household_id, household_quests.library_id, household_quests.name, household_quests.points, household_quests.repeat_days, household_quests.notes, household_quests.claimed_by, household_quests.claimed_at, household_quests.done_at, household_quests.completed_at, household_quests.available_at, household_quests.created_at, household_quests.updated_at, household_quests.shareable, household_quests.teamwork_bonus, household_quests.streak_bonus, household_quests.min_age, household_quests.max_age, household_quests.claim_expires_at, household_quests.event_start_date, household_quests.event_end_date, household_quests.for_member_id, household_quests.word_of_the_day
 `
 
 type UpdateHouseholdQuestParams struct {
@@ -2019,6 +2038,7 @@ func (q *Queries) UpdateHouseholdQuest(ctx context.Context, arg UpdateHouseholdQ
 		&i.EventStartDate,
 		&i.EventEndDate,
 		&i.ForMemberID,
+		&i.WordOfTheDay,
 	)
 	return i, err
 }

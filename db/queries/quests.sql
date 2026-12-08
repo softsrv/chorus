@@ -289,7 +289,7 @@ RETURNING q.id, q.household_id, q.library_id, q.name, q.points, q.repeat_days, q
           q.claimed_by, q.claimed_at, q.done_at, q.completed_at, q.available_at,
           q.created_at, q.updated_at, q.shareable, q.teamwork_bonus, q.streak_bonus,
           q.min_age, q.max_age, q.claim_expires_at, q.event_start_date, q.event_end_date,
-          q.for_member_id;
+          q.for_member_id, q.word_of_the_day;
 
 -- name: ShareQuest :many
 -- The holder of a shareable quest adds another member of the household to
@@ -702,6 +702,10 @@ WHERE c.household_id = sqlc.arg(household_id) AND c.id = sqlc.arg(id)
 -- the running streak, which a reject steps from (RecomputeMemberQuestStreak;
 -- NULL on a completion recorded before migration 000027). The streak write
 -- touches only member_quest_streaks: never available_at or the cooldown.
+--
+-- A Word of the Day quest's completion copies the word its kid has today
+-- (word_of_the_day_id at the same NOW()), so the grown-up approves the word
+-- the kid used; every other completion's word is NULL.
 WITH done AS (
     UPDATE household_quests q
     SET claimed_by = NULL, claimed_at = NULL, claim_expires_at = NULL,
@@ -758,8 +762,12 @@ WITH done AS (
         updated_at = NOW()
     RETURNING quest_id, count
 ), recorded AS (
-    INSERT INTO quest_completions (id, household_id, quest_id, member_id, done_at, status, streak_count, streak_run_count)
-    SELECT sqlc.arg(completion_id)::uuid, d.household_id, d.id, sqlc.arg(member_id)::uuid, NOW(), 'pending', s.count, s.count
+    INSERT INTO quest_completions (id, household_id, quest_id, member_id, done_at, status, streak_count, streak_run_count, word)
+    SELECT sqlc.arg(completion_id)::uuid, d.household_id, d.id, sqlc.arg(member_id)::uuid, NOW(), 'pending', s.count, s.count,
+           (SELECT w.word
+            FROM family_members m
+            JOIN vocabulary_words w ON w.id = word_of_the_day_id(m.id, m.birthday, d.timezone, NOW())
+            WHERE d.word_of_the_day AND m.household_id = d.household_id AND m.id = d.for_member_id)
     FROM done d
     LEFT JOIN streaked s ON s.quest_id = d.id
     RETURNING id, household_id
@@ -791,7 +799,7 @@ SELECT d.id, d.household_id, d.library_id, d.name, d.points, d.repeat_days, d.no
        d.claimed_by, d.claimed_at, d.done_at, d.completed_at, d.available_at,
        d.created_at, d.updated_at, d.shareable, d.teamwork_bonus, d.streak_bonus,
        d.min_age, d.max_age, d.claim_expires_at, d.event_start_date, d.event_end_date,
-       d.for_member_id
+       d.for_member_id, d.word_of_the_day
 FROM done d;
 
 -- name: ListPendingCompletions :many
@@ -799,9 +807,10 @@ FROM done d;
 -- with the chore's name, current points and teamwork bonus, the member who
 -- marked it done, and every member it covers (member_ids and member_names,
 -- in the same order: earliest recorded first). A completion recorded before
--- quest sharing has no member rows; the caller reads its marker alone.
+-- quest sharing has no member rows; the caller reads its marker alone. word
+-- is the word a Word of the Day completion was marked done with, else NULL.
 SELECT c.id, c.quest_id, q.name AS quest_name, q.points, q.teamwork_bonus, c.member_id,
-       m.name AS member_name, c.done_at,
+       m.name AS member_name, c.done_at, c.word,
        ARRAY(
            SELECT cm.member_id FROM quest_completion_members cm
            JOIN family_members fm ON fm.household_id = cm.household_id AND fm.id = cm.member_id

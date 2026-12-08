@@ -764,3 +764,13 @@ dialog.sheet:focus, dialog.sheet:focus-visible { outline: none; }
   .print-root .ws-key { height: auto; }
   .print-root .ws-key-grid { grid-template-columns: repeat(5, 1fr); font-size: 11pt; }
 }
+
+/* Word of the Day: the Examine card (member.js) and the approvals line. */
+.wotd { display: grid; gap: 14px; padding: 4px 2px 8px; }
+.wotd-entry { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 14px; }
+.wotd-word { font-family: var(--font-display); font-weight: 600; font-size: clamp(2rem, 8vw, 2.8rem); line-height: 1.1; overflow-wrap: anywhere; }
+.wotd-pos { font-style: italic; font-weight: 700; color: var(--ink-soft); }
+.wotd-def { font-size: 1.15rem; line-height: 1.5; margin: 0; border-left: 5px solid var(--accent); padding: 4px 0 4px 14px; overflow-wrap: anywhere; }
+.wotd-task { display: flex; gap: 10px; align-items: center; background: var(--accent-soft); border-radius: var(--radius); padding: 12px 14px; font-weight: 800; }
+.wotd-task .emoji { font-size: 1.5rem; }
+.gu-item .gi-word { font-size: 0.95rem; overflow-wrap: anywhere; }

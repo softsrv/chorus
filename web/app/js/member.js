@@ -162,6 +162,7 @@ export async function memberView(root, memberId) {
       draw();
     }),
     switchMember: () => go('#/home'),
+    examine: (q) => wordSheet(q, `theme-${look(v.member).color}`),
   };
 
   draw();
@@ -259,17 +260,19 @@ function questsPane(v, parts, a) {
     skipBtn.addEventListener('click', () => a.abandon(q, skipBtn));
     const teamBtn = q.shareable && store.members.length > 1 && h('button', { class: 'btn btn-soft btn-small', type: 'button' }, emoji('🤝'), 'Team up');
     if (teamBtn) teamBtn.addEventListener('click', () => a.teamUp(q, teamBtn));
+    const examineBtn = q.word_of_the_day && h('button', { class: 'btn btn-sky', type: 'button', onclick: () => a.examine(q) }, emoji('🔍'), 'Examine');
     const team = (q.participants || []).filter((id) => id !== v.member.id).map(nameOf);
     return questCard(q, 'mine', i, [
       h('span', { class: 'chip chip-accent' }, emoji('🌙'), 'Finish by bedtime'),
       team.length > 0 && h('span', { class: 'chip chip-grape' }, emoji('🤝'), `with ${team.join(' & ')}`),
-    ], [doneBtn, teamBtn, skipBtn]);
+    ], [examineBtn, doneBtn, teamBtn, skipBtn]);
   });
   const avail = parts.available.map((q, i) => {
     const btn = h('button', { class: 'btn btn-grape', type: 'button', text: 'Let’s do it!' });
     btn.addEventListener('click', () => a.accept(q, btn));
     return questCard(q, '', i, [
-      isEvent(q) ? eventChips(q) : h('span', { class: 'chip' }, emoji('🔁'), repeatText(q.repeat_days)),
+      q.word_of_the_day ? h('span', { class: 'chip chip-sky' }, emoji('📖'), 'A new word every day')
+        : isEvent(q) ? eventChips(q) : h('span', { class: 'chip' }, emoji('🔁'), repeatText(q.repeat_days)),
       q.shareable && h('span', { class: 'chip chip-sky' }, emoji('🤝'), 'Team quest'),
       q.streak_bonus > 0 && h('span', { class: 'chip chip-coral' }, emoji('🔥'), `+${q.streak_bonus} streak bonus`),
     ], [btn]);
@@ -327,9 +330,27 @@ function questNotes(q) {
   ];
 }
 
+// wordSheet is the Examine card of a Word of the Day quest: today's word, its
+// part of speech and meaning, set out like a dictionary entry. The word
+// comes from the quest the page last read, so it is the word the server
+// will copy when the kid marks the quest done.
+function wordSheet(q, theme) {
+  const w = q.word;
+  const body = w
+    ? h('div', { class: 'wotd' },
+      h('div', { class: 'wotd-entry' },
+        h('span', { class: 'wotd-word', text: w.word }),
+        h('span', { class: 'wotd-pos', text: w.part_of_speech })),
+      h('p', { class: 'wotd-def', text: w.definition }),
+      h('div', { class: 'wotd-task' }, emoji('🗣️'), h('span', { text: q.notes || 'Use this word in a sentence with an adult.' })))
+    : h('div', { class: 'wotd' },
+      h('p', { class: 'wotd-def', text: 'There’s no word for you today. Ask a grown-up to check your birthday in the Family tab.' }));
+  sheet({ title: 'Word of the Day', body, theme, label: 'Word of the Day' });
+}
+
 function questCard(q, kind, i, chips, buttons) {
   const card = h('article', { class: `quest ${kind}`.trim() },
-    h('div', { class: 'q-icon' }, emoji(questIcon(q.name))),
+    h('div', { class: 'q-icon' }, emoji(q.word_of_the_day ? '📖' : questIcon(q.name))),
     h('div', { class: 'q-body' },
       h('div', { class: 'q-name', text: q.name }),
       h('div', { class: 'q-meta' },

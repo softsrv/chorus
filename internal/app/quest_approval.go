@@ -47,9 +47,13 @@ func (s *QuestService) ListPending(ctx context.Context, userID, householdID uuid
 		if len(members) < 2 {
 			bonus = 0
 		}
+		var word *string
+		if r.Word.Valid {
+			word = &r.Word.String
+		}
 		out = append(out, PendingCompletion{
 			ID: r.ID, QuestID: r.QuestID, QuestName: r.QuestName, Points: r.Points, TeamworkBonus: bonus,
-			MemberID: *r.MemberID, MemberName: r.MemberName, DoneAt: r.DoneAt.Time.UTC(), Members: members,
+			MemberID: *r.MemberID, MemberName: r.MemberName, DoneAt: r.DoneAt.Time.UTC(), Word: word, Members: members,
 		})
 	}
 	return out, nil
