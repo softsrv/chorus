@@ -14,18 +14,17 @@ import (
 )
 
 var (
-	// inlineLinkRE matches [text](target) and ![alt](target); group 1 is the
-	// raw text between the parentheses (target plus an optional title).
-	inlineLinkRE = regexp.MustCompile(`\[[^\]]*\]\(([^)]*)\)`)
 	// schemeRE matches an external target such as https://, mailto: or tel:.
 	schemeRE = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 )
 
 // blankCodeSpans replaces every inline code span (including its backticks)
-// with spaces, so links written inside one are not seen. A backtick run with
-// no closing run of the same length is left as plain text, as in CommonMark.
-func blankCodeSpans(line string) string {
-	b := []byte(line)
+// in a block with spaces, keeping its line breaks, so links written inside
+// one are not seen and line numbers still hold. A span may cross lines. A
+// backtick run with no closing run of the same length is left as plain text,
+// as in CommonMark.
+func blankCodeSpans(block string) string {
+	b := []byte(block)
 	i := 0
 	for i < len(b) {
 		if b[i] != '`' {
@@ -57,7 +56,9 @@ func blankCodeSpans(line string) string {
 			continue
 		}
 		for k := i; k < closeAt+n; k++ {
-			b[k] = ' '
+			if b[k] != '\n' {
+				b[k] = ' '
+			}
 		}
 		i = closeAt + n
 	}
@@ -92,27 +93,15 @@ func linkTarget(raw string) (string, bool) {
 // deadLinks returns one "rel:line -> target" entry for each relative inline
 // link in content (the markdown file at repoRoot/rel) whose target is neither
 // a file nor a directory, and the number of links it checked. Fenced code
-// blocks and inline code spans are not read.
+// blocks and inline code spans are not read. Links and code spans may wrap
+// across lines, so content is read a block at a time; a miss reports the line
+// its '[' opens on.
 func deadLinks(repoRoot, rel, content string) ([]string, int) {
 	var misses []string
 	checked := 0
-	fence := ""
-	for n, line := range strings.Split(content, "\n") {
-		trimmed := stripContainers(line)
-		if marker := fenceMarker(trimmed); marker != "" {
-			switch {
-			case fence == "":
-				fence = marker
-			case marker[0] == fence[0] && len(marker) >= len(fence) && strings.TrimSpace(trimmed) == marker:
-				fence = ""
-			}
-			continue
-		}
-		if fence != "" {
-			continue
-		}
-		for _, m := range inlineLinkRE.FindAllStringSubmatch(blankCodeSpans(line), -1) {
-			target, ok := linkTarget(m[1])
+	for _, blk := range markdownBlocks(content) {
+		for _, l := range inlineLinks(blankCodeSpans(blk.text)) {
+			target, ok := linkTarget(l.raw)
 			if !ok {
 				continue
 			}
@@ -124,11 +113,119 @@ func deadLinks(repoRoot, rel, content string) ([]string, int) {
 				path = filepath.Join(repoRoot, filepath.Dir(filepath.FromSlash(rel)), filepath.FromSlash(target))
 			}
 			if _, err := os.Stat(path); err != nil {
-				misses = append(misses, fmt.Sprintf("%s:%d -> %s", rel, n+1, target))
+				misses = append(misses, fmt.Sprintf("%s:%d -> %s", rel, blk.line+l.line, target))
 			}
 		}
 	}
 	return misses, checked
+}
+
+// mdBlock is a run of consecutive lines outside fenced code, between blank
+// lines or fence boundaries; line is the 1-based line its text starts on.
+type mdBlock struct {
+	text string
+	line int
+}
+
+// markdownBlocks splits content into the blocks inline markup can span: it
+// breaks at blank lines (container markers aside) and at fence lines, and
+// drops fenced code, whose fences may sit inside blockquotes or list items.
+func markdownBlocks(content string) []mdBlock {
+	var blocks []mdBlock
+	var cur []string
+	curStart := 0
+	flush := func() {
+		if len(cur) > 0 {
+			blocks = append(blocks, mdBlock{text: strings.Join(cur, "\n"), line: curStart})
+			cur = nil
+		}
+	}
+	fence := ""
+	for n, line := range strings.Split(content, "\n") {
+		trimmed := stripContainers(line)
+		if marker := fenceMarker(trimmed); marker != "" {
+			switch {
+			case fence == "":
+				fence = marker
+			case marker[0] == fence[0] && len(marker) >= len(fence) && strings.TrimSpace(trimmed) == marker:
+				fence = ""
+			}
+			flush()
+			continue
+		}
+		if fence != "" {
+			continue
+		}
+		if strings.TrimSpace(trimmed) == "" {
+			flush()
+			continue
+		}
+		if len(cur) == 0 {
+			curStart = n + 1
+		}
+		cur = append(cur, line)
+	}
+	flush()
+	return blocks
+}
+
+// inlineLink is one [label](dest) found in a block: raw is the text between
+// the parentheses and line is the 0-based line within the block its '['
+// opens on.
+type inlineLink struct {
+	raw  string
+	line int
+}
+
+// inlineLinks finds every inline link and image link in block (code spans
+// already blanked). The label may hold nested balanced brackets and line
+// breaks; the destination may hold balanced parentheses. A backslash escapes
+// the next byte. Links nested in a label (an image inside a link) are found too.
+func inlineLinks(block string) []inlineLink {
+	var links []inlineLink
+	b := []byte(block)
+	for i := 0; i < len(b); i++ {
+		if b[i] == '\\' {
+			i++
+			continue
+		}
+		if b[i] != '[' {
+			continue
+		}
+		closeLabel := matchClose(b, i, '[', ']')
+		if closeLabel < 0 || closeLabel+1 >= len(b) || b[closeLabel+1] != '(' {
+			continue
+		}
+		closeDest := matchClose(b, closeLabel+1, '(', ')')
+		if closeDest < 0 {
+			continue
+		}
+		links = append(links, inlineLink{
+			raw:  string(b[closeLabel+2 : closeDest]),
+			line: strings.Count(block[:i], "\n"),
+		})
+	}
+	return links
+}
+
+// matchClose returns the index of the close byte that balances the open byte
+// at b[at], skipping backslash-escaped bytes, or -1 when there is none.
+func matchClose(b []byte, at int, open, close byte) int {
+	depth := 0
+	for j := at; j < len(b); j++ {
+		switch b[j] {
+		case '\\':
+			j++
+		case open:
+			depth++
+		case close:
+			depth--
+			if depth == 0 {
+				return j
+			}
+		}
+	}
+	return -1
 }
 
 // stripContainers removes the leading indentation, blockquote markers (>)
@@ -320,6 +417,17 @@ func TestMarkdownLinksResolve(t *testing.T) {
 			{"fence in list item", "- ```\n  [x](missing.md)\n  ```\n1. ```\n   [y](gone.md)\n   ```\n", nil, 0},
 			{"fence in list in blockquote", "> - ```\n>   [x](missing.md)\n>   ```\n", nil, 0},
 			{"thematic break is not a list marker", "***\n[x](missing.md)\n", []string{"docs/page.md:2 -> missing.md"}, 1},
+			{"label wraps across lines", "intro\nsee [API\nreference](missing.md) here\n", []string{"docs/page.md:2 -> missing.md"}, 1},
+			{"wrapped label in blockquote", "> see [API\n> reference](missing.md)\n", []string{"docs/page.md:1 -> missing.md"}, 1},
+			{"line after wrapped link", "[a\nb](real.md)\n[c](gone.md)\n", []string{"docs/page.md:3 -> gone.md"}, 2},
+			{"title on next line", "[x](missing.md\n\"title\")\n", []string{"docs/page.md:1 -> missing.md"}, 1},
+			{"nested brackets in label", "[see [the] docs](missing.md)\n", []string{"docs/page.md:1 -> missing.md"}, 1},
+			{"balanced parens in target", "[x](file_(v2).md)\n", []string{"docs/page.md:1 -> file_(v2).md"}, 1},
+			{"image inside link", "[![alt](pic.png)](real.md)\n", []string{"docs/page.md:1 -> pic.png"}, 2},
+			{"escaped bracket is not a link", "\\[x](missing.md)\n", nil, 0},
+			{"blank line ends a label", "[x\n\ny](missing.md)\n", nil, 0},
+			{"code span across lines", "show `the syntax\n[x](missing.md)` here\n[y](gone.md)\n", []string{"docs/page.md:3 -> gone.md"}, 1},
+			{"code span does not cross a blank line", "a `b\n\n[x](missing.md)` c\n", []string{"docs/page.md:3 -> missing.md"}, 1},
 			{"longer fence not closed by shorter", "````\n```\n[x](missing.md)\n````\n", nil, 0},
 		}
 		for _, tc := range tests {
