@@ -154,6 +154,15 @@ migrate-test: require-test-db
 
 migrate-roundtrip-test: require-test-db
 	@url='$(TEST_DATABASE_URL)'; u="$${url%%\?*}"; db="$${u##*/}"; case "$$db" in *_test) ;; *) echo "migrate-roundtrip-test: refusing to run: TEST_DATABASE_URL database name must end in _test (got '$$db')" >&2; exit 1;; esac
+	# Start from an empty schema when psql is available: rows left by earlier
+	# integration runs (for example admin points awards) make some down
+	# migrations refuse to run. CI starts from a fresh database, so it needs
+	# no reset. migrate drop is not enough: it leaves SQL functions behind.
+	@if command -v psql >/dev/null 2>&1; then \
+		PGOPTIONS=--client-min-messages=warning psql -q -v ON_ERROR_STOP=1 "$(TEST_DATABASE_URL)" -c 'DROP SCHEMA public CASCADE' -c 'CREATE SCHEMA public' \
+		&& echo "migrate-roundtrip-test: reset the test database schema"; \
+	else echo "migrate-roundtrip-test: psql not found; not resetting the test database"; fi
+	go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1 -path db/migrations -database "$(TEST_DATABASE_URL)" up
 	go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1 -path db/migrations -database "$(TEST_DATABASE_URL)" down -all
 	go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1 -path db/migrations -database "$(TEST_DATABASE_URL)" up
 

@@ -43,6 +43,9 @@ var (
 	// ErrNotForMember is returned when a member accepts a quest that is just
 	// for another family member.
 	ErrNotForMember = errors.New("quest is just for another member")
+	// ErrWordOfTheDayQuest is returned when a Word of the Day quest is edited
+	// as an ordinary quest: it is managed through the Word of the Day settings.
+	ErrWordOfTheDayQuest = errors.New("quest is a Word of the Day quest")
 )
 
 // RateLimitedError is returned when an operation is attempted too frequently.

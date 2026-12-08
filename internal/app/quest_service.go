@@ -114,7 +114,9 @@ func NewQuestService(q *db.Queries, pool pgxBeginner) *QuestService {
 // event quest has been completed (a completion still pending counts; the
 // caller shows AwaitingApproval ahead of it). Both come from
 // GetHouseholdQuestView / ListHouseholdQuests, the one SQL owner of the
-// window rule (quest_event_state); no Go code restates it.
+// window rule (quest_event_state); no Go code restates it. Word is today's
+// word on a Word of the Day quest (addWords), nil on any other quest and on
+// one whose kid has no word today.
 type QuestView struct {
 	db.HouseholdQuest
 	AwaitingApproval    bool
@@ -122,6 +124,7 @@ type QuestView struct {
 	IneligibleMemberIDs []uuid.UUID
 	EventState          string
 	EventDone           bool
+	Word                *Word
 }
 
 // Shared reports whether more than one member is on the quest.
@@ -160,7 +163,8 @@ type Completion struct {
 // (MemberID, MemberName) and every member it covers. Members is never empty:
 // a completion that is not shared lists its one member. Each member's Award
 // is the chore's current points split among them, rounded up; TeamworkBonus
-// is paid on top only when more than one member is listed.
+// is paid on top only when more than one member is listed. Word is the word
+// a Word of the Day completion was marked done with, else nil.
 type PendingCompletion struct {
 	ID            uuid.UUID
 	QuestID       uuid.UUID
@@ -170,6 +174,7 @@ type PendingCompletion struct {
 	MemberID      uuid.UUID
 	MemberName    string
 	DoneAt        time.Time
+	Word          *string
 	Members       []PendingMember
 }
 
@@ -244,7 +249,7 @@ func (s *QuestService) view(ctx context.Context, quest db.HouseholdQuest) (Quest
 		return QuestView{}, fmt.Errorf("read quest: %w", err)
 	}
 	v := []QuestView{viewOfGetRow(row)}
-	if err := addIneligible(ctx, s.q, quest.HouseholdID, v); err != nil {
+	if err := decorate(ctx, s.q, quest.HouseholdID, v); err != nil {
 		return QuestView{}, err
 	}
 	return v[0], nil
@@ -258,6 +263,16 @@ func viewOfGetRow(r db.GetHouseholdQuestViewRow) QuestView {
 
 func viewOfListRow(r db.ListHouseholdQuestsRow) QuestView {
 	return QuestView{HouseholdQuest: r.HouseholdQuest, AwaitingApproval: r.AwaitingApproval, Participants: r.Participants, EventState: r.EventState, EventDone: r.EventDone}
+}
+
+// decorate adds what a quest row alone does not say to every view: the
+// members its age range leaves out (addIneligible) and a Word of the Day
+// quest's word today (addWords).
+func decorate(ctx context.Context, q *db.Queries, householdID uuid.UUID, views []QuestView) error {
+	if err := addIneligible(ctx, q, householdID, views); err != nil {
+		return err
+	}
+	return addWords(ctx, q, householdID, views)
 }
 
 // addIneligible fills each view's IneligibleMemberIDs from one household-
@@ -321,12 +336,12 @@ func (s *QuestService) List(ctx context.Context, userID, householdID uuid.UUID, 
 	}
 	if len(quests) > p.Limit {
 		quests = quests[:p.Limit]
-		if err := addIneligible(ctx, s.q, householdID, quests); err != nil {
+		if err := decorate(ctx, s.q, householdID, quests); err != nil {
 			return nil, false, err
 		}
 		return quests, true, nil
 	}
-	if err := addIneligible(ctx, s.q, householdID, quests); err != nil {
+	if err := decorate(ctx, s.q, householdID, quests); err != nil {
 		return nil, false, err
 	}
 	return quests, false, nil
@@ -343,7 +358,7 @@ func (s *QuestService) Get(ctx context.Context, userID, householdID, questID uui
 		return QuestView{}, err
 	}
 	v := []QuestView{viewOfGetRow(row)}
-	if err := addIneligible(ctx, s.q, householdID, v); err != nil {
+	if err := decorate(ctx, s.q, householdID, v); err != nil {
 		return QuestView{}, err
 	}
 	return v[0], nil
@@ -396,7 +411,8 @@ func errForMemberUnknown() error {
 // member (remove those first). Making a quest just for one member returns a
 // hold that member could not have taken to the pool first (another member's,
 // or a shared one): no completion is recorded and no points move. A hold by
-// that member alone is kept.
+// that member alone is kept. A Word of the Day quest is ErrWordOfTheDayQuest:
+// it changes only through SetWordOfTheDay.
 func (s *QuestService) Update(ctx context.Context, userID, householdID, questID uuid.UUID, in QuestInput, adminPin string) (QuestView, error) {
 	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
 	if err != nil {
@@ -443,6 +459,9 @@ func (s *QuestService) Update(ctx context.Context, userID, householdID, questID 
 	existing, err := notFoundIfNoRows(qtx.GetHouseholdQuest(ctx, db.GetHouseholdQuestParams{HouseholdID: householdID, ID: questID}))
 	if err != nil {
 		return QuestView{}, err
+	}
+	if existing.WordOfTheDay {
+		return QuestView{}, ErrWordOfTheDayQuest
 	}
 	v, err := validateQuest(in, today, &existing)
 	if err != nil {

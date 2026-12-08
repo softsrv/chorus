@@ -70,6 +70,7 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 		questSvc = app.NewQuestService(cfg.Queries, cfg.Pool)
 	}
 	questH := handlers.NewQuestHandler(questSvc)
+	wordOfTheDayH := handlers.NewWordOfTheDayHandler(questSvc)
 	rewardSvc := cfg.RewardSvc
 	if rewardSvc == nil {
 		rewardSvc = app.NewRewardService(cfg.Queries, cfg.Pool)
@@ -218,6 +219,10 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 	// admin PIN is set, needs X-Admin-PIN.
 	api.Handle("POST /api/v1/households/{householdID}/quest-completions/{completionID}/approve", authMW(middleware.RequireEmailVerified(limit(pinRL, questH.Approve))))
 	api.Handle("POST /api/v1/households/{householdID}/quest-completions/{completionID}/reject", authMW(middleware.RequireEmailVerified(limit(pinRL, questH.Reject))))
+	// Word of the Day settings: admin-only, X-Admin-PIN once one is set, on
+	// the PIN rate limiter, the read included (it checks the PIN too).
+	api.Handle("GET /api/v1/households/{householdID}/word-of-the-day", authMW(middleware.RequireEmailVerified(limit(pinRL, wordOfTheDayH.Get))))
+	api.Handle("PUT /api/v1/households/{householdID}/word-of-the-day", authMW(middleware.RequireEmailVerified(limit(pinRL, wordOfTheDayH.Put))))
 	// Scheduled quests: admin-only, X-Admin-PIN once one is set, on the PIN
 	// rate limiter, reads included (the list checks the PIN too).
 	api.Handle("POST /api/v1/households/{householdID}/quest-schedules", authMW(middleware.RequireEmailVerified(limit(pinRL, questScheduleH.Create))))

@@ -147,6 +147,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		respond.Error(r.Context(), w, http.StatusConflict, "age_restricted", "This quest is outside that member's age range.")
 	case errors.Is(err, app.ErrNotForMember):
 		respond.Error(r.Context(), w, http.StatusConflict, "not_for_member", "This quest is just for another family member.")
+	case errors.Is(err, app.ErrWordOfTheDayQuest):
+		respond.Error(r.Context(), w, http.StatusConflict, "word_of_the_day_quest", "Word of the Day quests are changed in Educational tools.")
 	default:
 		slog.LogAttrs(r.Context(), slog.LevelError, "unhandled error",
 			slog.String("method", r.Method),

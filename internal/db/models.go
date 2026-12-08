@@ -153,6 +153,7 @@ type HouseholdQuest struct {
 	EventStartDate pgtype.Date        `json:"event_start_date"`
 	EventEndDate   pgtype.Date        `json:"event_end_date"`
 	ForMemberID    *uuid.UUID         `json:"for_member_id"`
+	WordOfTheDay   bool               `json:"word_of_the_day"`
 }
 
 type HouseholdQuestParticipant struct {
@@ -236,6 +237,7 @@ type QuestCompletion struct {
 	StreakCount    pgtype.Int4        `json:"streak_count"`
 	StatusBy       *uuid.UUID         `json:"status_by"`
 	StreakRunCount pgtype.Int4        `json:"streak_run_count"`
+	Word           pgtype.Text        `json:"word"`
 }
 
 type QuestCompletionMember struct {
@@ -311,4 +313,12 @@ type User struct {
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	GoogleSubject          pgtype.Text        `json:"google_subject"`
 	HouseholdProvisionedAt pgtype.Timestamptz `json:"household_provisioned_at"`
+}
+
+type VocabularyWord struct {
+	ID           int32   `json:"id"`
+	Word         string  `json:"word"`
+	PartOfSpeech string  `json:"part_of_speech"`
+	Definition   string  `json:"definition"`
+	Ages         []int32 `json:"ages"`
 }

@@ -88,6 +88,8 @@ export async function grownupsView(root, tab = 'approvals') {
 
   const ctx = {
     body,
+    admin,
+    hpath,
     setBadge: (n) => { pendingBadge.textContent = String(n); pendingBadge.classList.toggle('hidden', !n); },
     rerender: () => draw(),
   };
@@ -150,7 +152,8 @@ async function approvalsTab(ctx) {
     return h('div', { class: 'gu-item' },
       memberAvatar(c.member_id, c.member_name),
       h('div', { class: 'gi-body' },
-        h('div', { class: 'gi-title' }, `${questIcon(c.name)} `, h('span', { text: c.name })),
+        h('div', { class: 'gi-title' }, `${c.word ? '📖' : questIcon(c.name)} `, h('span', { text: c.name })),
+        c.word && h('div', { class: 'gi-word' }, 'Their word: ', h('strong', { text: c.word }), h('span', { class: 'muted', text: ' · Did they use it in a sentence?' })),
         h('div', { class: 'gi-sub', text: `${who} · ${agoText(c.done_at)} · ${pts}` })),
       h('div', { class: 'gi-actions' }, no, yes));
   });
@@ -471,7 +474,10 @@ async function questsTab(ctx) {
   ]);
   const have = new Set(quests.map((q) => q.library_id).filter(Boolean));
   const items = quests.map((q) => {
-    const edit = h('button', { class: 'btn btn-soft btn-small', type: 'button', text: 'Edit', onclick: () => questSheet(q, ctx) });
+    // A Word of the Day quest is set up in Educational tools, not edited here.
+    const edit = q.word_of_the_day
+      ? h('a', { class: 'btn btn-soft btn-small', href: '#/grownups/tools', text: 'Set up' })
+      : h('button', { class: 'btn btn-soft btn-small', type: 'button', text: 'Edit', onclick: () => questSheet(q, ctx) });
     const del = h('button', { class: 'btn btn-ghost btn-small', type: 'button', text: 'Delete' });
     del.addEventListener('click', async () => {
       const ok = await confirmSheet({ title: `Delete ${q.name}?`, message: 'It disappears for everyone. Stars already earned stay.', yes: 'Delete', danger: true });
@@ -491,10 +497,11 @@ async function questsTab(ctx) {
       const left = (q.ineligible_member_ids || []).map(memberById).filter(Boolean).map((x) => x.name);
       if (left.length) kind += ` (not ${left.join(', ')})`;
     }
+    if (q.word_of_the_day) kind = `📖 Daily word${q.streak_bonus > 0 ? ` · 🔥 +${q.streak_bonus} streak` : ''}`;
     const forWho = q.for_member_id && memberById(q.for_member_id);
     if (forWho) kind += ` · 👤 Just for ${forWho.name}`;
     return h('div', { class: 'gu-item' },
-      h('div', { class: 'gi-icon' }, emoji(questIcon(q.name))),
+      h('div', { class: 'gi-icon' }, emoji(q.word_of_the_day ? '📖' : questIcon(q.name))),
       h('div', { class: 'gi-body' },
         h('div', { class: 'gi-title', text: q.name }),
         h('div', { class: 'gi-sub', text: `⭐ ${q.points} · ${kind} · ${status}${q.shareable ? ' · 🤝 Team quest' : ''}` })),

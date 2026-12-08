@@ -162,6 +162,12 @@ type Querier interface {
 	// Stores a vacation of the household. start_date and end_date are local
 	// dates in the household's timezone, both included.
 	CreateVacation(ctx context.Context, arg CreateVacationParams) (HouseholdVacation, error)
+	// Word of the Day writes (internal/app/word_of_the_day.go). The caller holds
+	// the household row lock and the picked members' row locks.
+	// A kid's Word of the Day quest: just for them, daily, not shareable. The
+	// unique index keeps it to one per kid; the caller holds the household and
+	// the kid's row locks and has checked there is none yet.
+	CreateWordOfTheDayQuest(ctx context.Context, arg CreateWordOfTheDayQuestParams) (uuid.UUID, error)
 	DeleteAdminPin(ctx context.Context, householdID uuid.UUID) (int64, error)
 	DeleteComboQuests(ctx context.Context, arg DeleteComboQuestsParams) error
 	DeleteExpiredRefreshTokens(ctx context.Context) (int64, error)
@@ -190,6 +196,10 @@ type Querier interface {
 	DeleteStaleVerificationCodes(ctx context.Context) (int64, error)
 	DeleteUserByID(ctx context.Context, id uuid.UUID) error
 	DeleteVacation(ctx context.Context, arg DeleteVacationParams) (int64, error)
+	// Deletes the household's Word of the Day quests of every kid not in
+	// keep_member_ids (all of them for an empty list), as a quest delete does:
+	// with their streaks, schedules and completions.
+	DeleteWordOfTheDayQuestsExcept(ctx context.Context, arg DeleteWordOfTheDayQuestsExceptParams) (int64, error)
 	// The household's part of the end-of-day rule (INT-0176), at now: every held
 	// quest of the household whose claim has run out (claim_expires_at at or
 	// before now) goes back to the pool exactly as ExpireQuestClaim leaves it:
@@ -371,7 +381,8 @@ type Querier interface {
 	// with the chore's name, current points and teamwork bonus, the member who
 	// marked it done, and every member it covers (member_ids and member_names,
 	// in the same order: earliest recorded first). A completion recorded before
-	// quest sharing has no member rows; the caller reads its marker alone.
+	// quest sharing has no member rows; the caller reads its marker alone. word
+	// is the word a Word of the Day completion was marked done with, else NULL.
 	ListPendingCompletions(ctx context.Context, householdID uuid.UUID) ([]ListPendingCompletionsRow, error)
 	// The household's requests waiting for approval, oldest first, each with the
 	// requesting member's name.
@@ -397,6 +408,16 @@ type Querier interface {
 	// The household's vacations, earliest start first, with the ids of the
 	// members on each (an empty array when none).
 	ListVacations(ctx context.Context, householdID uuid.UUID) ([]ListVacationsRow, error)
+	// Word of the Day reads: the household's daily word quests (word_of_the_day,
+	// one per picked kid) and the word each kid gets today. Every statement is
+	// keyed by its household_id; the vocabulary is global and read-only here.
+	// The writes to household_quests live with its other writes in quests.sql.
+	// The household's Word of the Day quests, one per picked kid, oldest first.
+	ListWordOfTheDayQuests(ctx context.Context, householdID uuid.UUID) ([]ListWordOfTheDayQuestsRow, error)
+	// Today's word (household-local date at NOW()) for each listed quest that is
+	// a Word of the Day quest of the household (word_of_the_day_id). A quest
+	// whose kid has no birthday, or whose age has no words, has no row.
+	ListWordsOfTheDay(ctx context.Context, arg ListWordsOfTheDayParams) ([]ListWordsOfTheDayRow, error)
 	LockAccount(ctx context.Context, arg LockAccountParams) error
 	// Locks, in one statement and in id order, every combo of the household that
 	// contains the quest. Concurrent approvals touching the same combo serialize
@@ -439,6 +460,11 @@ type Querier interface {
 	// row. A request decided or cancelled meanwhile returns no row.
 	LockPendingRedemption(ctx context.Context, arg LockPendingRedemptionParams) (RewardRedemption, error)
 	LockUserProvisioning(ctx context.Context, id uuid.UUID) (pgtype.Timestamptz, error)
+	// Locks the listed members of the household, in id order (the order every
+	// transaction that locks several member rows takes them in), and returns
+	// each with their name and birthday. An id of another household (or none)
+	// matches no row.
+	LockWordOfTheDayMembers(ctx context.Context, arg LockWordOfTheDayMembersParams) ([]LockWordOfTheDayMembersRow, error)
 	// Stores broken with why (broken_cause) and who has to act (always the
 	// connection owner). Guarded on broken = false so the first recorded cause
 	// stays until a reconnect, and on refresh_token_enc, the credential the
@@ -495,9 +521,15 @@ type Querier interface {
 	// the running streak, which a reject steps from (RecomputeMemberQuestStreak;
 	// NULL on a completion recorded before migration 000027). The streak write
 	// touches only member_quest_streaks: never available_at or the cooldown.
+	//
+	// A Word of the Day quest's completion copies the word its kid has today
+	// (word_of_the_day_id at the same NOW()), so the grown-up approves the word
+	// the kid used; every other completion's word is NULL.
 	MarkQuestDone(ctx context.Context, arg MarkQuestDoneParams) (MarkQuestDoneRow, error)
 	// Conditional on used_at IS NULL so two concurrent redemptions can't both succeed.
 	MarkVerificationCodeUsed(ctx context.Context, id uuid.UUID) (int64, error)
+	// Whether the member has a Word of the Day quest in the household.
+	MemberHasWordOfTheDay(ctx context.Context, arg MemberHasWordOfTheDayParams) (bool, error)
 	// Whether a quest of the household is held past its claim deadline
 	// (claim_expires_at at or before now). NOW() is the transaction's start, so
 	// inside one transaction this agrees with ShareQuest's and MarkQuestDone's
@@ -686,6 +718,10 @@ type Querier interface {
 	UpdateHouseholdReward(ctx context.Context, arg UpdateHouseholdRewardParams) (HouseholdReward, error)
 	UpdatePasswordHash(ctx context.Context, arg UpdatePasswordHashParams) error
 	UpdateRefreshTokenLastUsed(ctx context.Context, arg UpdateRefreshTokenLastUsedParams) error
+	// Sets the points and streak bonus of every Word of the Day quest of the
+	// household. As with any quest edit, a pending completion is paid from the
+	// quest as it stands when it is approved.
+	UpdateWordOfTheDayQuests(ctx context.Context, arg UpdateWordOfTheDayQuestsParams) (int64, error)
 	UpsertAdminPin(ctx context.Context, arg UpsertAdminPinParams) error
 	// One connection per user: a reconnect replaces the tokens and access level
 	// and clears the broken flag and diagnosis.

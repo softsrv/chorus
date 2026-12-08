@@ -169,6 +169,43 @@ type questJSON struct {
 	// IneligibleMemberIDs are the household's members outside the quest's
 	// age range today; never a birthday or an age.
 	IneligibleMemberIDs []uuid.UUID `json:"ineligible_member_ids"`
+	// WordOfTheDay marks a Word of the Day quest; Word is its kid's word
+	// today, null on any other quest (and when the kid has no word today).
+	WordOfTheDay bool      `json:"word_of_the_day"`
+	Word         *wordJSON `json:"word"`
+}
+
+// wordJSON is one vocabulary entry: the word, its part of speech (noun,
+// verb, adjective, ...) and a kid-friendly definition.
+type wordJSON struct {
+	Word         string `json:"word"`
+	PartOfSpeech string `json:"part_of_speech"`
+	Definition   string `json:"definition"`
+}
+
+func toWord(w *app.Word) *wordJSON {
+	if w == nil {
+		return nil
+	}
+	return &wordJSON{Word: w.Word, PartOfSpeech: w.PartOfSpeech, Definition: w.Definition}
+}
+
+// wordOfTheDayJSON is the household's Word of the Day settings: member_ids
+// are the kids it is on for, each with a quest worth points and
+// streak_bonus. Off: member_ids is [] and both numbers are 0.
+type wordOfTheDayJSON struct {
+	Enabled     bool        `json:"enabled"`
+	MemberIDs   []uuid.UUID `json:"member_ids"`
+	Points      int32       `json:"points"`
+	StreakBonus int32       `json:"streak_bonus"`
+}
+
+func toWordOfTheDay(s app.WordOfTheDaySettings) wordOfTheDayJSON {
+	ids := s.MemberIDs
+	if ids == nil {
+		ids = []uuid.UUID{}
+	}
+	return wordOfTheDayJSON{Enabled: s.Enabled, MemberIDs: ids, Points: s.Points, StreakBonus: s.StreakBonus}
 }
 
 // toQuest maps a quest; awaiting_approval comes only from the service's
@@ -214,6 +251,8 @@ func toQuest(v app.QuestView) questJSON {
 		ForMemberID:      q.ForMemberID,
 
 		IneligibleMemberIDs: ineligible,
+		WordOfTheDay:        q.WordOfTheDay,
+		Word:                toWord(v.Word),
 	}
 }
 
@@ -337,7 +376,8 @@ func toCompletion(c app.Completion) completionJSON {
 // chore's name, points and teamwork bonus, the member who marked it done
 // (member_id, member_name) and every member it covers with their split
 // (members; one entry when it is not shared). teamwork_bonus is what each
-// member earns on top of their split, 0 when it is not shared.
+// member earns on top of their split, 0 when it is not shared. word is the
+// word a Word of the Day completion was marked done with, else null.
 type pendingCompletionJSON struct {
 	CompletionID  uuid.UUID           `json:"completion_id"`
 	QuestID       uuid.UUID           `json:"quest_id"`
@@ -347,6 +387,7 @@ type pendingCompletionJSON struct {
 	MemberID      uuid.UUID           `json:"member_id"`
 	MemberName    string              `json:"member_name"`
 	DoneAt        time.Time           `json:"done_at"`
+	Word          *string             `json:"word"`
 	Members       []pendingMemberJSON `json:"members"`
 }
 
@@ -372,6 +413,7 @@ func toPendingCompletion(p app.PendingCompletion) pendingCompletionJSON {
 		MemberID:      p.MemberID,
 		MemberName:    p.MemberName,
 		DoneAt:        p.DoneAt,
+		Word:          p.Word,
 		Members:       members,
 	}
 }

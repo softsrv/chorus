@@ -1,17 +1,120 @@
 // Educational tools: the grown-ups corner's "Educational tools" tab
-// (#/grownups/tools). Everything here runs in the browser: no API calls.
+// (#/grownups/tools).
+//
+// Word of the Day: turn it on for picked kids. Each gets a daily quest of
+// their own whose word suits their age; the server picks the word and keeps
+// the quests (PUT /word-of-the-day), so this card only edits the settings.
 //
 // Math worksheet: pick the kinds of problems and a number range for each,
 // make two pages of problems (worksheet.js), look them over and print them.
-import { emoji, field, h, input, mount } from './dom.js';
+// It runs entirely in the browser: no API calls.
+import { ApiError } from './api.js';
+import { busy, emoji, field, h, input, mount } from './dom.js';
+import { avatar, confirmSheet, errorText, toast } from './ui.js';
 import { store } from './store.js';
 import { OPERATIONS, PAGES, PER_PAGE, defaultSettings, generate, pages, symbolFor, validateSettings } from './worksheet.js';
 
 const OP_EMOJI = { add: '➕', sub: '➖', mul: '✖️', div: '➗' };
 
-export function toolsTab() {
-  return h('div', { class: 'stack-l' }, worksheetTool());
+// toolsTab draws the tab. ctx is the grown-ups corner's: admin sends a
+// request with the admin PIN, hpath builds a household path.
+export async function toolsTab(ctx) {
+  // Birthdays say who can have a word; if they fail to load, every kid can
+  // be picked and the server's answer names anyone without one.
+  const [settings, bdays] = await Promise.all([
+    ctx.admin('GET', ctx.hpath('/word-of-the-day')),
+    ctx.admin('GET', ctx.hpath('/family-members/birthdays'))
+      .then((res) => new Map((res.items || []).map((b) => [b.member_id, b])), () => null),
+  ]);
+  return h('div', { class: 'stack-l' }, wordOfTheDayTool(ctx, settings, bdays), worksheetTool());
 }
+
+// ── Word of the Day ───────────────────────────────────────────────────────
+
+function wordOfTheDayTool(ctx, saved, bdays) {
+  const onBox = h('input', { type: 'checkbox', checked: saved.enabled });
+  const toggle = h('label', { class: 'check' }, onBox, 'Turn on Word of the Day');
+
+  const picked = new Set(saved.member_ids || []);
+  const hasBirthday = (m) => !bdays || Boolean(bdays.get(m.id)?.birthday);
+  const picks = store.members.map((m) => {
+    const ok = hasBirthday(m);
+    const age = bdays?.get(m.id)?.age;
+    const b = h('button', {
+      class: 'pick', type: 'button', disabled: !ok && !picked.has(m.id),
+      attrs: { 'aria-pressed': String(picked.has(m.id)) },
+    }, avatar(m, 's'), h('span', { text: m.name }),
+    h('span', { class: 'tiny muted', text: ok ? (age != null ? `age ${age}` : '') : 'needs a birthday' }),
+    h('span', { class: 'pick-tick', text: '✓', attrs: { 'aria-hidden': 'true' } }));
+    b.addEventListener('click', () => {
+      if (picked.has(m.id)) picked.delete(m.id); else picked.add(m.id);
+      b.setAttribute('aria-pressed', String(picked.has(m.id)));
+      b.disabled = !ok && !picked.has(m.id);
+      kids.setError('');
+    });
+    return b;
+  });
+  const missing = store.members.filter((m) => !hasBirthday(m));
+  const kidsErr = h('div', { class: 'field-error', attrs: { 'aria-live': 'polite' } });
+  const kids = h('div', { class: 'field', attrs: { role: 'group', 'aria-label': 'Who gets a word' } },
+    h('span', { class: 'field-label', text: 'Who gets a word' }),
+    picks.length ? h('div', { class: 'pick-list' }, picks) : h('p', { class: 'muted', text: 'Add your kids in the Family tab first.' }),
+    h('div', { class: 'tiny muted', text: 'Each kid gets their own daily quest with a word picked for their age.' }),
+    missing.length > 0 && h('div', { class: 'tiny muted' },
+      `Add a birthday for ${missing.map((m) => m.name).join(', ')} in the `, h('a', { href: '#/grownups/family', text: 'Family tab' }), ' to include them.'),
+    kidsErr);
+  kids.setError = (msg) => { kidsErr.textContent = msg || ''; };
+
+  const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: 0, step: 1, value: String(saved.enabled ? saved.points : 5) }));
+  const streak = field('Streak bonus', input({ type: 'number', inputMode: 'numeric', min: 0, step: 1, value: String(saved.enabled ? saved.streak_bonus : 2) }), 'Extra stars from the 3rd day in a row.');
+  const options = h('div', { class: 'stack' }, kids, h('div', { class: 'grid-2' }, points, streak));
+  const sync = () => options.classList.toggle('hidden', !onBox.checked);
+  onBox.addEventListener('change', sync);
+  sync();
+
+  const save = h('button', { class: 'btn btn-grape', type: 'submit', text: 'Save' });
+  const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } },
+    toggle, options, h('div', { class: 'row wrap' }, save));
+
+  async function send() {
+    [kids, points, streak].forEach((f) => f.setError(''));
+    const on = onBox.checked;
+    const num = (f) => Number(f.querySelector('input').value);
+    if (on && picked.size === 0) { kids.setError('Pick at least one kid.'); return; }
+    if (!on && saved.enabled) {
+      const ok = await confirmSheet({
+        title: 'Turn off Word of the Day?',
+        message: 'Each kid’s Word of the Day quest goes away, with its streak and any word still waiting to be checked.',
+        yes: 'Turn off',
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    const body = on
+      ? { enabled: true, member_ids: [...picked], points: num(points), streak_bonus: num(streak) }
+      : { enabled: false };
+    try {
+      await ctx.admin('PUT', ctx.hpath('/word-of-the-day'), body);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 422) {
+        const fields = { member_ids: kids, points, streak_bonus: streak };
+        let shown = false;
+        for (const [k, msg] of Object.entries(err.fields)) if (fields[k]) { fields[k].setError(msg); shown = true; }
+        if (!shown) toast(errorText(err), 'error');
+      } else toast(errorText(err), 'error');
+      return;
+    }
+    toast(on ? '📖 Word of the Day is on!' : 'Word of the Day is off.', 'good');
+    ctx.rerender();
+  }
+
+  return h('section', { class: 'card stack' },
+    h('h2', { class: 'card-title' }, emoji('📖'), 'Word of the Day'),
+    h('p', { class: 'muted', text: 'Every day each picked kid can take a quest with a new word, its part of speech and what it means. To finish it, they use the word in a sentence with a grown-up. Words are picked for each kid’s age.' }),
+    form);
+}
+
+// ── Math worksheet ────────────────────────────────────────────────────────
 
 // worksheetState is the tool's form and last problems, kept in the store so
 // leaving the tab and coming back keeps them until sign-out.
