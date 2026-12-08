@@ -3,29 +3,97 @@ package archtest
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/yuin/goldmark"
+	mdast "github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 var (
-	// topKeyRE matches a top-level YAML key (no indentation).
-	topKeyRE = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_]*):`)
-	// kindRE matches the top-level kind: line.
-	kindRE = regexp.MustCompile(`^kind:\s*(\S+)\s*$`)
+	// topKeyRE matches a top-level YAML key (no indentation) and its value.
+	topKeyRE = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_]*):(.*)$`)
 	// metaNameRE matches the name: line of a top-level metadata block (two spaces in).
-	metaNameRE = regexp.MustCompile(`^  name:\s*(\S+)\s*$`)
-	// saProjectRE extracts the project from a runtime service account email.
-	saProjectRE = regexp.MustCompile(`serviceAccountName:\s*\S+@([a-z0-9-]+)\.iam\.gserviceaccount\.com`)
-	// regionRE matches a gcloud --region flag and its value.
-	regionRE = regexp.MustCompile(`--region\s+(\S+)`)
-	// labelRefRE matches a Cloud Logging filter's service_name or job_name label value.
-	labelRefRE = regexp.MustCompile(`resource\.labels\.(service_name|job_name)="([^"]*)"`)
+	metaNameRE = regexp.MustCompile(`^  name:(.*)$`)
+	// saKeyRE matches a serviceAccountName: key at any depth and its value.
+	saKeyRE = regexp.MustCompile(`^\s*serviceAccountName:(.*)$`)
+	// saEmailRE extracts the project from a runtime service account email.
+	saEmailRE = regexp.MustCompile(`^[^@\s]+@([a-z0-9-]+)\.iam\.gserviceaccount\.com$`)
+	// regionRE matches a gcloud --region flag in either form (--region X,
+	// --region=X), with the value optionally quoted.
+	regionRE = regexp.MustCompile(`--region(?:=|\s+)["']?([A-Za-z0-9-]+)`)
+	// labelRefRE matches a Cloud Logging filter's service_name or job_name
+	// predicate with any spacing around its = or : operator.
+	labelRefRE = regexp.MustCompile(`resource\.labels\.(service_name|job_name)\s*[=:]\s*"([^"]*)"`)
 )
+
+// readAccessRole is the IAM role the README Logs section must name as the way
+// to get read access to the logs.
+const readAccessRole = "roles/logging.viewer"
+
+// yamlScalar returns the value of a plain, single-quoted or double-quoted
+// YAML scalar, without a trailing # comment. A quoted scalar that does not
+// close is an error, so it is never read as some other value.
+func yamlScalar(raw string) (string, error) {
+	v := strings.TrimSpace(raw)
+	switch {
+	case strings.HasPrefix(v, `"`):
+		end := -1
+		for i := 1; i < len(v); i++ {
+			if v[i] == '\\' {
+				i++
+				continue
+			}
+			if v[i] == '"' {
+				end = i
+				break
+			}
+		}
+		if end < 0 {
+			return "", fmt.Errorf("unterminated double-quoted scalar %s", v)
+		}
+		if rest := strings.TrimSpace(v[end+1:]); rest != "" && !strings.HasPrefix(rest, "#") {
+			return "", fmt.Errorf("text after quoted scalar %s", v)
+		}
+		return strconv.Unquote(v[:end+1])
+	case strings.HasPrefix(v, "'"):
+		var b strings.Builder
+		for i := 1; i < len(v); i++ {
+			if v[i] != '\'' {
+				b.WriteByte(v[i])
+				continue
+			}
+			if i+1 < len(v) && v[i+1] == '\'' {
+				b.WriteByte('\'')
+				i++
+				continue
+			}
+			if rest := strings.TrimSpace(v[i+1:]); rest != "" && !strings.HasPrefix(rest, "#") {
+				return "", fmt.Errorf("text after quoted scalar %s", v)
+			}
+			return b.String(), nil
+		}
+		return "", fmt.Errorf("unterminated single-quoted scalar %s", v)
+	default:
+		if i := strings.Index(v, " #"); i >= 0 {
+			v = v[:i]
+		}
+		if strings.HasPrefix(v, "#") {
+			v = ""
+		}
+		return strings.TrimSpace(v), nil
+	}
+}
 
 // deployUnit is one Cloud Run Service or Job declared by a tracked deploy yaml.
 type deployUnit struct {
@@ -56,20 +124,29 @@ func (u deployUnit) filter() string {
 	return fmt.Sprintf(`resource.type="%s" AND resource.labels.%s="%s"`, u.resourceType(), u.label(), u.name)
 }
 
-// parseDeployUnit reads one deploy yaml with a line scan. It reports ok=false
+// parseDeployUnit reads one deploy yaml with a line scan, taking each value as
+// a YAML scalar (plain or quoted, without its comment). It reports ok=false
 // with no error for a kind other than Service or Job. It fails when the file
-// has no kind, or when a Service or Job's name or project cannot be read: a
-// unit must never drop out of the scan without a failure.
+// has no kind, when a scalar cannot be read, or when a Service or Job's name
+// or project cannot be read: a unit must never drop out of the scan without
+// a failure.
 func parseDeployUnit(file, content string) (deployUnit, bool, error) {
 	var kind, name string
 	var projects []string
 	top := ""
-	for _, line := range strings.Split(content, "\n") {
+	for n, line := range strings.Split(content, "\n") {
 		line = strings.TrimRight(line, "\r")
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
 		if m := topKeyRE.FindStringSubmatch(line); m != nil {
 			top = m[1]
-			if k := kindRE.FindStringSubmatch(line); k != nil {
-				kind = k[1]
+			if top == "kind" {
+				v, err := yamlScalar(m[2])
+				if err != nil {
+					return deployUnit{}, false, fmt.Errorf("%s:%d: kind: %v", file, n+1, err)
+				}
+				kind = v
 			}
 			continue
 		}
@@ -77,11 +154,21 @@ func parseDeployUnit(file, content string) (deployUnit, bool, error) {
 		// block (spec.template.metadata) is indented further and is ignored.
 		if top == "metadata" && name == "" {
 			if m := metaNameRE.FindStringSubmatch(line); m != nil {
-				name = strings.Trim(m[1], `"'`)
+				v, err := yamlScalar(m[1])
+				if err != nil {
+					return deployUnit{}, false, fmt.Errorf("%s:%d: metadata.name: %v", file, n+1, err)
+				}
+				name = v
 			}
 		}
-		if m := saProjectRE.FindStringSubmatch(line); m != nil {
-			projects = append(projects, m[1])
+		if m := saKeyRE.FindStringSubmatch(line); m != nil {
+			v, err := yamlScalar(m[1])
+			if err != nil {
+				return deployUnit{}, false, fmt.Errorf("%s:%d: serviceAccountName: %v", file, n+1, err)
+			}
+			if e := saEmailRE.FindStringSubmatch(v); e != nil {
+				projects = append(projects, e[1])
+			}
 		}
 	}
 	if kind == "" {
@@ -124,12 +211,21 @@ func collectDeployUnits(files map[string]string) ([]deployUnit, []string) {
 	return units, problems
 }
 
-// ciRegion returns the one region every --region flag in ci.yml names. It
-// fails when there is none or when they disagree.
+// ciRegion returns the one region every live --region flag in ci.yml names:
+// YAML comment lines and trailing comments are not read. It fails when there
+// is none or when they disagree.
 func ciRegion(ci string) (string, error) {
 	var regions []string
-	for _, m := range regionRE.FindAllStringSubmatch(ci, -1) {
-		regions = append(regions, m[1])
+	for _, line := range strings.Split(ci, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		if i := strings.Index(line, " #"); i >= 0 {
+			line = line[:i]
+		}
+		for _, m := range regionRE.FindAllStringSubmatch(line, -1) {
+			regions = append(regions, m[1])
+		}
 	}
 	regions = uniqueStrings(regions)
 	switch len(regions) {
@@ -166,30 +262,47 @@ func logsSection(readme string) (string, bool) {
 	return strings.Join(lines[start+1:end], "\n"), true
 }
 
-// hasCodeCall reports whether src has a line whose code (before any //
-// comment) contains call verbatim.
-func hasCodeCall(src, call string) bool {
-	for _, line := range strings.Split(src, "\n") {
-		if i := strings.Index(line, "//"); i >= 0 {
-			line = line[:i]
+// codeTexts returns what a reader can copy from the markdown: each code
+// span's content and each line of a code block, trimmed. HTML comments and
+// prose are not copyable values, so they are not returned.
+func codeTexts(md string) map[string]bool {
+	src := []byte(md)
+	doc := goldmark.New().Parser().Parse(text.NewReader(src))
+	out := map[string]bool{}
+	_ = mdast.Walk(doc, func(n mdast.Node, entering bool) (mdast.WalkStatus, error) {
+		if !entering {
+			return mdast.WalkContinue, nil
 		}
-		if strings.Contains(line, call) {
-			return true
+		switch v := n.(type) {
+		case *mdast.CodeSpan:
+			var b strings.Builder
+			for c := v.FirstChild(); c != nil; c = c.NextSibling() {
+				switch t := c.(type) {
+				case *mdast.Text:
+					b.Write(t.Segment.Value(src))
+				case *mdast.String:
+					b.Write(t.Value)
+				}
+			}
+			out[strings.TrimSpace(b.String())] = true
+			return mdast.WalkSkipChildren, nil
+		case *mdast.FencedCodeBlock, *mdast.CodeBlock:
+			lines := n.Lines()
+			for i := 0; i < lines.Len(); i++ {
+				seg := lines.At(i)
+				out[strings.TrimSpace(string(seg.Value(src)))] = true
+			}
+			return mdast.WalkSkipChildren, nil
 		}
-	}
-	return false
-}
-
-// containsToken reports whether text holds tok as a whole token, so that
-// us-central1 does not match us-central10.
-func containsToken(text, tok string) bool {
-	re := regexp.MustCompile(`(^|[^A-Za-z0-9-])` + regexp.QuoteMeta(tok) + `($|[^A-Za-z0-9-])`)
-	return re.MatchString(text)
+		return mdast.WalkContinue, nil
+	})
+	return out
 }
 
 // checkLogPlace returns one problem per way the README Logs section, the
 // deploy units, ci.yml's region and the logger call sites disagree. An empty
-// result means the declaration holds.
+// result means the declaration holds. Each value the section must state is
+// read as a whole code span or code-block line, never as a substring.
 func checkLogPlace(units []deployUnit, ciYAML, readme, mainGo string) []string {
 	var problems []string
 	if len(units) == 0 {
@@ -199,13 +312,14 @@ func checkLogPlace(units []deployUnit, ciYAML, readme, mainGo string) []string {
 	if !ok {
 		return append(problems, "README.md has no \"### Logs\" section under Deploying (Cloud Run)")
 	}
+	code := codeTexts(section)
 	declared := map[string]bool{}
 	for _, u := range units {
 		declared[u.label()+"="+u.name] = true
-		if !strings.Contains(section, u.filter()) {
-			problems = append(problems, fmt.Sprintf("README Logs section lacks the filter for %s %s: %s", u.kind, u.name, u.filter()))
+		if !code[u.filter()] {
+			problems = append(problems, fmt.Sprintf("README Logs section lacks the filter for %s %s as a whole code span or code line: %s", u.kind, u.name, u.filter()))
 		}
-		if !containsToken(section, u.project) {
+		if !code[u.project] {
 			problems = append(problems, fmt.Sprintf("README Logs section does not name project %s of %s %s", u.project, u.kind, u.name))
 		}
 	}
@@ -214,26 +328,75 @@ func checkLogPlace(units []deployUnit, ciYAML, readme, mainGo string) []string {
 			problems = append(problems, fmt.Sprintf("README Logs section names %s=%q, which no tracked deploy unit declares (stale)", m[1], m[2]))
 		}
 	}
+	if !code[readAccessRole] {
+		problems = append(problems, fmt.Sprintf("README Logs section does not say how to get read access (IAM role %s on the project)", readAccessRole))
+	}
 	region, err := ciRegion(ciYAML)
 	if err != nil {
 		problems = append(problems, err.Error())
-	} else if !containsToken(section, region) {
+	} else if !code[region] {
 		problems = append(problems, fmt.Sprintf("README Logs section does not name region %s that ci.yml deploys to", region))
 	}
 	problems = append(problems, checkStdout(mainGo)...)
 	return problems
 }
 
-// checkStdout requires the server and the migrate mode in main.go to pass
-// os.Stdout to their loggers, so their JSON reaches Cloud Logging.
+// isSelector reports whether e is the selector pkg.name.
+func isSelector(e ast.Expr, pkg, name string) bool {
+	sel, ok := ast.Unparen(e).(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	id, ok := ast.Unparen(sel.X).(*ast.Ident)
+	return ok && id.Name == pkg && sel.Sel.Name == name
+}
+
+// checkStdout parses main.go and requires the live server call
+// setupLogger(cfg.AppEnv, w) and the live migrate call runMigrate(..., w) to
+// exist and each pass os.Stdout as w, so their JSON reaches Cloud Logging.
+// Comments are not code, so a call kept in a comment does not count.
 func checkStdout(mainGo string) []string {
+	f, err := parser.ParseFile(token.NewFileSet(), "cmd/app/main.go", mainGo, parser.SkipObjectResolution)
+	if err != nil {
+		return []string{fmt.Sprintf("cmd/app/main.go does not parse, so its logger output cannot be checked: %v", err)}
+	}
+	type mode struct {
+		call  string
+		match func(*ast.CallExpr) bool
+		found int
+		bad   int
+	}
+	modes := []*mode{
+		{call: "runMigrate(..., os.Stdout)", match: func(c *ast.CallExpr) bool {
+			id, ok := ast.Unparen(c.Fun).(*ast.Ident)
+			return ok && id.Name == "runMigrate" && len(c.Args) > 0
+		}},
+		{call: "setupLogger(cfg.AppEnv, os.Stdout)", match: func(c *ast.CallExpr) bool {
+			id, ok := ast.Unparen(c.Fun).(*ast.Ident)
+			return ok && id.Name == "setupLogger" && len(c.Args) == 2 && isSelector(c.Args[0], "cfg", "AppEnv")
+		}},
+	}
+	for n := range ast.Preorder(f) {
+		c, ok := n.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		for _, m := range modes {
+			if m.match(c) {
+				m.found++
+				if !isSelector(c.Args[len(c.Args)-1], "os", "Stdout") {
+					m.bad++
+				}
+			}
+		}
+	}
 	var problems []string
-	for _, call := range []string{
-		`runMigrate(context.Background(), os.LookupEnv, os.Stdout)`,
-		`setupLogger(cfg.AppEnv, os.Stdout)`,
-	} {
-		if !hasCodeCall(mainGo, call) {
-			problems = append(problems, fmt.Sprintf("cmd/app/main.go does not call %s: the logs would not reach stdout", call))
+	for _, m := range modes {
+		switch {
+		case m.found == 0:
+			problems = append(problems, fmt.Sprintf("cmd/app/main.go has no live call %s: the logs would not reach stdout", m.call))
+		case m.bad > 0:
+			problems = append(problems, fmt.Sprintf("cmd/app/main.go has %d live call(s) not passing os.Stdout where %s is required: the logs would not reach stdout", m.bad, m.call))
 		}
 	}
 	return problems
@@ -311,14 +474,17 @@ spec:
 
 const fixtureLogsSection = "## Deploying (Cloud Run)\n\n### Logs\n\n" +
 	"Read them in Logs Explorer (project `softsrv-206519`, region `us-central1`) with one of these filters:\n\n" +
+	"Read access comes from project IAM, for example `roles/logging.viewer`.\n\n" +
 	"- Service `chorus`: `resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"chorus\"`\n" +
 	"- Job `chorus-migrate`: `resource.type=\"cloud_run_job\" AND resource.labels.job_name=\"chorus-migrate\"`\n\n" +
 	"## Review\n\nReview text.\n"
 
 const fixtureCI = "gcloud run jobs replace f --region us-central1\ngcloud run services replace f --region us-central1\n"
 
-const fixtureMain = "\tos.Exit(runMigrate(context.Background(), os.LookupEnv, os.Stdout)) //nolint:forbidigo\n" +
-	"\tsetupLogger(cfg.AppEnv, os.Stdout)\n"
+const fixtureMain = "package main\n\nfunc main() {\n" +
+	"\tif len(os.Args) > 1 {\n\t\tos.Exit(runMigrate(context.Background(), os.LookupEnv, os.Stdout)) //nolint:forbidigo\n\t}\n" +
+	"\tcfg := mustLoadConfig()\n" +
+	"\tsetupLogger(cfg.AppEnv, os.Stdout)\n}\n"
 
 func fixtureUnits(t *testing.T) []deployUnit {
 	t.Helper()
@@ -407,14 +573,54 @@ func TestLogPlaceDeclared(t *testing.T) {
 				fixtureLogsSection, fixtureMain, "2 different --region values"},
 			{"server logger to stderr fails", units, fixtureCI, fixtureLogsSection,
 				mutate(t, fixtureMain, "setupLogger(cfg.AppEnv, os.Stdout)", "setupLogger(cfg.AppEnv, os.Stderr)"),
-				"does not call setupLogger(cfg.AppEnv, os.Stdout)"},
+				"where setupLogger(cfg.AppEnv, os.Stdout) is required"},
 			{"migrate logger to stderr fails", units, fixtureCI, fixtureLogsSection,
 				mutate(t, fixtureMain, "os.LookupEnv, os.Stdout)", "os.LookupEnv, os.Stderr)"),
-				"does not call runMigrate(context.Background(), os.LookupEnv, os.Stdout)"},
-			{"stdout call only in a comment fails", units, fixtureCI, fixtureLogsSection,
-				"\t// setupLogger(cfg.AppEnv, os.Stdout)\n\tsetupLogger(cfg.AppEnv, os.Stderr)\n" +
-					"\tos.Exit(runMigrate(context.Background(), os.LookupEnv, os.Stderr))\n",
-				"does not call setupLogger(cfg.AppEnv, os.Stdout)"},
+				"where runMigrate(..., os.Stdout) is required"},
+			{"stdout call only in a line comment fails", units, fixtureCI, fixtureLogsSection,
+				mutate(t, fixtureMain, "\tsetupLogger(cfg.AppEnv, os.Stdout)\n", "\t// setupLogger(cfg.AppEnv, os.Stdout)\n\tsetupLogger(cfg.AppEnv, os.Stderr)\n"),
+				"where setupLogger(cfg.AppEnv, os.Stdout) is required"},
+			{"server stdout call only in a block comment fails", units, fixtureCI, fixtureLogsSection,
+				mutate(t, fixtureMain, "\tsetupLogger(cfg.AppEnv, os.Stdout)\n", "\t/* setupLogger(cfg.AppEnv, os.Stdout) */\n\tsetupLogger(cfg.AppEnv, os.Stderr)\n"),
+				"where setupLogger(cfg.AppEnv, os.Stdout) is required"},
+			{"migrate stdout call only in a block comment fails", units, fixtureCI, fixtureLogsSection,
+				mutate(t, fixtureMain, "os.Exit(runMigrate(context.Background(), os.LookupEnv, os.Stdout))",
+					"/* os.Exit(runMigrate(context.Background(), os.LookupEnv, os.Stdout)) */ os.Exit(runMigrate(context.Background(), os.LookupEnv, os.Stderr))"),
+				"where runMigrate(..., os.Stdout) is required"},
+			{"server logger call removed fails", units, fixtureCI, fixtureLogsSection,
+				mutate(t, fixtureMain, "\tsetupLogger(cfg.AppEnv, os.Stdout)\n", "\t_ = cfg\n"),
+				"no live call setupLogger(cfg.AppEnv, os.Stdout)"},
+			{"unparsable main.go fails", units, fixtureCI, fixtureLogsSection, "setupLogger(cfg.AppEnv, os.Stdout)\n",
+				"does not parse"},
+			{"filter only with an extra predicate fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, `resource.labels.service_name="chorus"`+"`",
+					`resource.labels.service_name="chorus" AND resource.labels.revision_name="chorus-00001-abc"`+"`"),
+				fixtureMain, "lacks the filter for Service chorus"},
+			{"filter only in prose fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "- Service `chorus`: `resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"chorus\"`",
+					"- Service `chorus`: resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"chorus\""),
+				fixtureMain, "lacks the filter for Service chorus"},
+			{"filter as a whole code-block line passes", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "- Service `chorus`: `resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"chorus\"`\n",
+					"```\nresource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"chorus\"\n```\n"),
+				fixtureMain, ""},
+			{"stale spaced service label fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "- Old: `resource.labels.service_name = \"chorus-old\"`\n\n## Review"),
+				fixtureMain, "service_name=\"chorus-old\", which no tracked deploy unit declares"},
+			{"stale spaced job label fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "- Old: `resource.labels.job_name= \"chorus-old-migrate\"`\n\n## Review"),
+				fixtureMain, "job_name=\"chorus-old-migrate\", which no tracked deploy unit declares"},
+			{"read access removed fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "Read access comes from project IAM, for example `roles/logging.viewer`.\n\n", ""),
+				fixtureMain, "does not say how to get read access"},
+			{"live region with = and old region in a comment fails", units,
+				"# was: gcloud run services replace f --region us-central1\n" +
+					"gcloud run jobs replace f --region=europe-west1\n" +
+					"gcloud run services replace f --region=europe-west1 # --region us-central1\n",
+				fixtureLogsSection, fixtureMain, "does not name region europe-west1"},
+			{"region with = is read", units,
+				mutate(t, fixtureCI, "--region us-central1", "--region=us-central1"),
+				fixtureLogsSection, fixtureMain, ""},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
@@ -460,6 +666,41 @@ func TestLogPlaceDeclared(t *testing.T) {
 				}
 			})
 		}
+		t.Run("quoted scalars are read", func(t *testing.T) {
+			forms := map[string]string{
+				"double-quoted":    mutate(t, mutate(t, fixtureService, "kind: Service", `kind: "Service"`), "  name: chorus\n", "  name: \"chorus\"\n"),
+				"single-quoted":    mutate(t, mutate(t, fixtureService, "kind: Service", `kind: 'Service'`), "  name: chorus\n", "  name: 'chorus'\n"),
+				"trailing comment": mutate(t, fixtureService, "kind: Service", "kind: Service # the app"),
+				"quoted account":   mutate(t, fixtureService, "serviceAccountName: cloud-run-deployer@softsrv-206519.iam.gserviceaccount.com", `serviceAccountName: "cloud-run-deployer@softsrv-206519.iam.gserviceaccount.com"`),
+			}
+			for name, content := range forms {
+				units, problems := collectDeployUnits(map[string]string{"deploy/service.yaml": content})
+				if len(problems) != 0 || len(units) != 1 || units[0].kind != "Service" || units[0].name != "chorus" || units[0].project != "softsrv-206519" {
+					t.Errorf("%s: units %v problems %q, want Service chorus in softsrv-206519", name, units, problems)
+				}
+			}
+		})
+		t.Run("quoted job kind with no README entry fails", func(t *testing.T) {
+			extra := mutate(t, mutate(t, fixtureJob, "kind: Job", `kind: 'Job'`), "  name: chorus-migrate\n", "  name: \"chorus-backfill\"\n")
+			units, problems := collectDeployUnits(map[string]string{
+				"deploy/service.yaml":     fixtureService,
+				"deploy/migrate-job.yaml": fixtureJob,
+				"deploy/backfill.yaml":    extra,
+			})
+			problems = append(problems, checkLogPlace(units, fixtureCI, fixtureLogsSection, fixtureMain)...)
+			for _, p := range problems {
+				if strings.Contains(p, "lacks the filter for Job chorus-backfill") {
+					return
+				}
+			}
+			t.Errorf("quoted Job kind escaped the guard; problems %q", problems)
+		})
+		t.Run("unterminated quoted kind fails", func(t *testing.T) {
+			units, problems := collectDeployUnits(map[string]string{"deploy/service.yaml": mutate(t, fixtureService, "kind: Service", `kind: "Service`)})
+			if len(units) != 0 || len(problems) != 1 || !strings.Contains(problems[0], "unterminated") {
+				t.Errorf("units %v problems %q, want one unterminated-scalar problem", units, problems)
+			}
+		})
 		t.Run("other kinds are skipped", func(t *testing.T) {
 			units, problems := collectDeployUnits(map[string]string{"deploy/config.yaml": "kind: ConfigMap\nmetadata:\n  name: x\n"})
 			if len(units) != 0 || len(problems) != 0 {
