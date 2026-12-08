@@ -20,3 +20,4 @@ Callers must carry context to the point of logging and must not supply a root `r
 
 - The existing `ci` Go lint step runs the pinned `make lint` and `make lint-fixtures` for covered raw prints and `slog` call forms in default-build production Go.
 - `cmd/app/logging_test.go` composes the production logger with request-ID, access-log and recovery middleware and checks the actual JSON records, including response-write failure.
+- `internal/archtest/logplace_test.go` `TestLogPlaceDeclared` fails when the README "Logs" section lacks a deploy unit's filter or project, names a unit no deploy file declares, misses CI's region, or when the server or migrate logger stops writing to stdout.
