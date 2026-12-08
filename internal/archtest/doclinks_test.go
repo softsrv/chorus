@@ -11,6 +11,14 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	// goldmark is a CommonMark-compliant parser. The guard needs CommonMark's
+	// own grammar for code spans, fences, containers, titles and reference
+	// definitions to know what renders as a link: a hand-written scanner kept
+	// missing real links. It is imported only by this test file.
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/text"
 )
 
 var (
@@ -18,63 +26,12 @@ var (
 	schemeRE = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 )
 
-// blankCodeSpans replaces every inline code span (including its backticks)
-// in a block with spaces, keeping its line breaks, so links written inside
-// one are not seen and line numbers still hold. A span may cross lines. A
-// backtick run with no closing run of the same length is left as plain text,
-// as in CommonMark.
-func blankCodeSpans(block string) string {
-	b := []byte(block)
-	i := 0
-	for i < len(b) {
-		if b[i] != '`' {
-			i++
-			continue
-		}
-		n := 0
-		for i+n < len(b) && b[i+n] == '`' {
-			n++
-		}
-		closeAt := -1
-		for j := i + n; j < len(b); {
-			if b[j] != '`' {
-				j++
-				continue
-			}
-			m := 0
-			for j+m < len(b) && b[j+m] == '`' {
-				m++
-			}
-			if m == n {
-				closeAt = j
-				break
-			}
-			j += m
-		}
-		if closeAt < 0 {
-			i += n
-			continue
-		}
-		for k := i; k < closeAt+n; k++ {
-			if b[k] != '\n' {
-				b[k] = ' '
-			}
-		}
-		i = closeAt + n
-	}
-	return string(b)
-}
-
-// linkTarget reduces the text inside (...) to a filesystem path relative to
-// the linking file, and reports false for targets the guard does not check:
-// empty, anchor-only and external ones. A title and a #fragment or ?query are
-// stripped.
-func linkTarget(raw string) (string, bool) {
-	fields := strings.Fields(raw)
-	if len(fields) == 0 {
-		return "", false
-	}
-	target := strings.Trim(fields[0], "<>")
+// linkTarget reduces a parsed link destination to a filesystem path relative
+// to the linking file, and reports false for targets the guard does not
+// check: empty, anchor-only and external ones. A #fragment or ?query is
+// stripped and %-escapes are decoded.
+func linkTarget(dest string) (string, bool) {
+	target := dest
 	if target == "" || strings.HasPrefix(target, "#") || schemeRE.MatchString(target) {
 		return "", false
 	}
@@ -90,199 +47,94 @@ func linkTarget(raw string) (string, bool) {
 	return target, true
 }
 
-// deadLinks returns one "rel:line -> target" entry for each relative inline
-// link in content (the markdown file at repoRoot/rel) whose target is neither
-// a file nor a directory, and the number of links it checked. Fenced code
-// blocks and inline code spans are not read. Links and code spans may wrap
-// across lines, so content is read a block at a time; a miss reports the line
-// its '[' opens on.
+// deadLinks returns one "rel:line -> target" entry for each relative link or
+// image in content (the markdown file at repoRoot/rel) whose target is
+// neither a file nor a directory, and the number of links it checked.
+// content is parsed as CommonMark, so code spans, fenced and indented code,
+// containers, titles and reference definitions follow the spec; autolinks
+// and raw HTML are not links to it and are not checked. A miss reports the
+// line its '[' opens on.
 func deadLinks(repoRoot, rel, content string) ([]string, int) {
+	src := []byte(content)
+	doc := goldmark.New().Parser().Parse(text.NewReader(src))
 	var misses []string
 	checked := 0
-	for _, blk := range markdownBlocks(content) {
-		for _, l := range inlineLinks(blankCodeSpans(blk.text)) {
-			target, ok := linkTarget(l.raw)
-			if !ok {
-				continue
-			}
-			checked++
-			var path string
-			if strings.HasPrefix(target, "/") {
-				path = filepath.Join(repoRoot, filepath.FromSlash(target))
-			} else {
-				path = filepath.Join(repoRoot, filepath.Dir(filepath.FromSlash(rel)), filepath.FromSlash(target))
-			}
-			if _, err := os.Stat(path); err != nil {
-				misses = append(misses, fmt.Sprintf("%s:%d -> %s", rel, blk.line+l.line, target))
-			}
+	cursor := 0 // end offset of the last Text segment walked
+	err := ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
 		}
+		var dest []byte
+		switch v := n.(type) {
+		case *ast.Text:
+			cursor = v.Segment.Stop
+			return ast.WalkContinue, nil
+		case *ast.Link:
+			dest = v.Destination
+		case *ast.Image:
+			dest = v.Destination
+		default:
+			return ast.WalkContinue, nil
+		}
+		target, ok := linkTarget(string(dest))
+		if !ok {
+			return ast.WalkContinue, nil
+		}
+		checked++
+		var path string
+		if strings.HasPrefix(target, "/") {
+			path = filepath.Join(repoRoot, filepath.FromSlash(target))
+		} else {
+			path = filepath.Join(repoRoot, filepath.Dir(filepath.FromSlash(rel)), filepath.FromSlash(target))
+		}
+		if _, err := os.Stat(path); err != nil {
+			misses = append(misses, fmt.Sprintf("%s:%d -> %s", rel, linkLine(src, n, cursor), target))
+		}
+		return ast.WalkContinue, nil
+	})
+	if err != nil {
+		// The walker above never returns an error; keep the failure visible.
+		misses = append(misses, fmt.Sprintf("%s: walking markdown AST: %v", rel, err))
 	}
 	return misses, checked
 }
 
-// mdBlock is a run of consecutive lines outside fenced code, between blank
-// lines or fence boundaries; line is the 1-based line its text starts on.
-type mdBlock struct {
-	text string
-	line int
+// linkLine returns the 1-based line of the '[' that opens link (a Link or an
+// Image), which inline nodes do not record. cursor is the end offset of the
+// last Text segment before it. The opener is the last '[' between cursor and
+// the start of the link's first Text descendant; with no Text descendant it
+// is the first '[' after cursor; failing both, the enclosing block's first
+// line is used.
+func linkLine(src []byte, link ast.Node, cursor int) int {
+	lineAt := func(off int) int { return bytes.Count(src[:off], []byte("\n")) + 1 }
+	if t := firstText(link); t != nil && t.Segment.Start >= cursor {
+		if i := bytes.LastIndexByte(src[cursor:t.Segment.Start], '['); i >= 0 {
+			return lineAt(cursor + i)
+		}
+	} else if t == nil && cursor <= len(src) {
+		if i := bytes.IndexByte(src[cursor:], '['); i >= 0 {
+			return lineAt(cursor + i)
+		}
+	}
+	for p := link.Parent(); p != nil; p = p.Parent() {
+		if p.Type() == ast.TypeBlock && p.Lines().Len() > 0 {
+			return lineAt(p.Lines().At(0).Start)
+		}
+	}
+	return 1
 }
 
-// markdownBlocks splits content into the blocks inline markup can span: it
-// breaks at blank lines (container markers aside) and at fence lines, and
-// drops fenced code, whose fences may sit inside blockquotes or list items.
-func markdownBlocks(content string) []mdBlock {
-	var blocks []mdBlock
-	var cur []string
-	curStart := 0
-	flush := func() {
-		if len(cur) > 0 {
-			blocks = append(blocks, mdBlock{text: strings.Join(cur, "\n"), line: curStart})
-			cur = nil
+// firstText returns the first *ast.Text below n in document order, or nil.
+func firstText(n ast.Node) *ast.Text {
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		if t, ok := c.(*ast.Text); ok {
+			return t
+		}
+		if t := firstText(c); t != nil {
+			return t
 		}
 	}
-	fence := ""
-	for n, line := range strings.Split(content, "\n") {
-		trimmed := stripContainers(line)
-		if marker := fenceMarker(trimmed); marker != "" {
-			switch {
-			case fence == "":
-				fence = marker
-			case marker[0] == fence[0] && len(marker) >= len(fence) && strings.TrimSpace(trimmed) == marker:
-				fence = ""
-			}
-			flush()
-			continue
-		}
-		if fence != "" {
-			continue
-		}
-		if strings.TrimSpace(trimmed) == "" {
-			flush()
-			continue
-		}
-		if len(cur) == 0 {
-			curStart = n + 1
-		}
-		cur = append(cur, line)
-	}
-	flush()
-	return blocks
-}
-
-// inlineLink is one [label](dest) found in a block: raw is the text between
-// the parentheses and line is the 0-based line within the block its '['
-// opens on.
-type inlineLink struct {
-	raw  string
-	line int
-}
-
-// inlineLinks finds every inline link and image link in block (code spans
-// already blanked). The label may hold nested balanced brackets and line
-// breaks; the destination may hold balanced parentheses. A backslash escapes
-// the next byte. Links nested in a label (an image inside a link) are found too.
-func inlineLinks(block string) []inlineLink {
-	var links []inlineLink
-	b := []byte(block)
-	for i := 0; i < len(b); i++ {
-		if b[i] == '\\' {
-			i++
-			continue
-		}
-		if b[i] != '[' {
-			continue
-		}
-		closeLabel := matchClose(b, i, '[', ']')
-		if closeLabel < 0 || closeLabel+1 >= len(b) || b[closeLabel+1] != '(' {
-			continue
-		}
-		closeDest := matchClose(b, closeLabel+1, '(', ')')
-		if closeDest < 0 {
-			continue
-		}
-		links = append(links, inlineLink{
-			raw:  string(b[closeLabel+2 : closeDest]),
-			line: strings.Count(block[:i], "\n"),
-		})
-	}
-	return links
-}
-
-// matchClose returns the index of the close byte that balances the open byte
-// at b[at], skipping backslash-escaped bytes, or -1 when there is none.
-func matchClose(b []byte, at int, open, close byte) int {
-	depth := 0
-	for j := at; j < len(b); j++ {
-		switch b[j] {
-		case '\\':
-			j++
-		case open:
-			depth++
-		case close:
-			depth--
-			if depth == 0 {
-				return j
-			}
-		}
-	}
-	return -1
-}
-
-// stripContainers removes the leading indentation, blockquote markers (>)
-// and list-item markers (-, *, +, 1. or 1)) that put a line inside a
-// Markdown container, so a fence opened or closed inside a blockquote or a
-// list item is still recognised as one.
-func stripContainers(line string) string {
-	for {
-		s := strings.TrimLeft(line, " \t")
-		if strings.HasPrefix(s, ">") {
-			line = s[1:]
-			continue
-		}
-		if n := listMarkerLen(s); n > 0 {
-			line = s[n:]
-			continue
-		}
-		return s
-	}
-}
-
-// listMarkerLen returns the length of the list-item marker s starts with
-// (a bullet, or up to nine digits and . or ), followed by a space, a tab or
-// the end of the line), or 0 when s does not start with one.
-func listMarkerLen(s string) int {
-	n := 0
-	switch {
-	case s != "" && strings.ContainsRune("-*+", rune(s[0])):
-		n = 1
-	default:
-		for n < len(s) && n < 9 && s[n] >= '0' && s[n] <= '9' {
-			n++
-		}
-		if n == 0 || n >= len(s) || (s[n] != '.' && s[n] != ')') {
-			return 0
-		}
-		n++
-	}
-	if n < len(s) && s[n] != ' ' && s[n] != '\t' {
-		return 0
-	}
-	return n
-}
-
-// fenceMarker returns the run of three or more backticks or tildes a fence
-// line starts with, or "" when the line is not a fence line.
-func fenceMarker(trimmed string) string {
-	for _, c := range []byte{'`', '~'} {
-		n := 0
-		for n < len(trimmed) && trimmed[n] == c {
-			n++
-		}
-		if n >= 3 {
-			return trimmed[:n]
-		}
-	}
-	return ""
+	return nil
 }
 
 // markdownFiles lists every .md file git tracks under repoRoot, as slash
@@ -429,6 +281,14 @@ func TestMarkdownLinksResolve(t *testing.T) {
 			{"code span across lines", "show `the syntax\n[x](missing.md)` here\n[y](gone.md)\n", []string{"docs/page.md:3 -> gone.md"}, 1},
 			{"code span does not cross a blank line", "a `b\n\n[x](missing.md)` c\n", []string{"docs/page.md:3 -> missing.md"}, 1},
 			{"longer fence not closed by shorter", "````\n```\n[x](missing.md)\n````\n", nil, 0},
+			{"paren inside quoted title", "[API](missing.md \"API (preview\")\n", []string{"docs/page.md:1 -> missing.md"}, 1},
+			{"stray backtick before heading", "a stray `\n# See [x](missing.md) and `code`\n", []string{"docs/page.md:2 -> missing.md"}, 1},
+			{"blockquote fence ends with the quote", "> ```\n> [x](missing.md)\n\n[y](missing.md)\n", []string{"docs/page.md:4 -> missing.md"}, 1},
+			{"indented code block", "text\n\n    [x](missing.md)\n", nil, 0},
+			{"reference link", "[x][r]\n\n[r]: missing.md\n", []string{"docs/page.md:1 -> missing.md"}, 1},
+			{"unresolved reference is not a link", "[x][nope]\n", nil, 0},
+			// Out of scope: CommonMark does no inline parsing inside raw HTML blocks.
+			{"raw HTML block", "<div>\n[x](missing.md)\n</div>\n", nil, 0},
 		}
 		for _, tc := range tests {
 			t.Run(tc.name, func(t *testing.T) {
