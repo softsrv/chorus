@@ -40,6 +40,10 @@ var (
 	// regionValueRE is the one accepted form after a --region flag: one space
 	// and a literal region, then whitespace or the end of the line.
 	regionValueRE = regexp.MustCompile(`^ ([a-z]+-[a-z]+[0-9]+)(?:\s|$)`)
+	// gcloudRunRE finds a gcloud run command (jobs or services, any verb).
+	gcloudRunRE = regexp.MustCompile(`\bgcloud\s+(?:(?:alpha|beta)\s+)?run\b`)
+	// sharedRegionRE finds a region set once for every gcloud run command.
+	sharedRegionRE = regexp.MustCompile(`CLOUDSDK_RUN_REGION|run/region`)
 	// unitLabelRE finds every mention of a Cloud Run unit label.
 	unitLabelRE = regexp.MustCompile(`service_name|job_name`)
 )
@@ -165,27 +169,58 @@ func collectDeployUnits(files map[string]string) ([]deployUnit, []string) {
 	return units, problems
 }
 
-// ciRegion returns the one region every --region flag in ci.yml names. Each
-// flag must be followed by one space and a literal region; a variable, an =
-// form or any other value is a failure naming its line, as are no flags or
-// flags that disagree.
+// liveCode returns the code part of one ci.yml line: "" for a comment line,
+// else the line up to a trailing " #" comment. Comments are never evidence.
+func liveCode(line string) string {
+	code := strings.TrimSpace(line)
+	if strings.HasPrefix(code, "#") {
+		return ""
+	}
+	for _, sep := range []string{" #", "\t#"} {
+		if j := strings.Index(code, sep); j >= 0 {
+			code = code[:j]
+		}
+	}
+	return code
+}
+
+// ciRegion returns the region Cloud Run deploys to, read from the live
+// `gcloud run` commands of ci.yml themselves. Each such command must carry
+// exactly one --region followed by one space and a literal region, and all
+// must agree. It fails, naming the line, on a gcloud run command with no
+// literal region (a variable, an = form, a quoted value or none), on any
+// shared region setting (CLOUDSDK_RUN_REGION or the run/region config) the
+// commands could take their region from instead, on zero gcloud run commands
+// and on regions that disagree. Comment lines count neither for nor against.
 func ciRegion(ci string) (string, error) {
 	var regions []string
 	for i, line := range strings.Split(ci, "\n") {
-		rest := line
-		for j := strings.Index(rest, "--region"); j >= 0; j = strings.Index(rest, "--region") {
-			rest = rest[j+len("--region"):]
-			m := regionValueRE.FindStringSubmatch(rest)
-			if m == nil {
-				return "", fmt.Errorf(".github/workflows/ci.yml:%d: --region is not followed by one space and a literal region: %s", i+1, strings.TrimSpace(line))
-			}
-			regions = append(regions, m[1])
+		code := liveCode(line)
+		if code == "" {
+			continue
 		}
+		at := fmt.Sprintf(".github/workflows/ci.yml:%d", i+1)
+		if sharedRegionRE.MatchString(code) {
+			return "", fmt.Errorf("%s: a shared region setting lets gcloud run commands take their region from outside their own --region, so the guard cannot prove the region: %s", at, code)
+		}
+		if !gcloudRunRE.MatchString(code) {
+			continue
+		}
+		flags := strings.Count(code, "--region")
+		if flags != 1 {
+			return "", fmt.Errorf("%s: gcloud run command needs exactly one --region <literal region>, found %d: %s", at, flags, code)
+		}
+		rest := code[strings.Index(code, "--region")+len("--region"):]
+		m := regionValueRE.FindStringSubmatch(rest)
+		if m == nil {
+			return "", fmt.Errorf("%s: --region is not followed by one space and a literal region: %s", at, code)
+		}
+		regions = append(regions, m[1])
 	}
 	regions = uniqueStrings(regions)
 	switch len(regions) {
 	case 0:
-		return "", fmt.Errorf("ci.yml passes no --region to gcloud, so the region cannot be checked")
+		return "", fmt.Errorf("ci.yml runs no live gcloud run command, so the deploy region cannot be checked")
 	case 1:
 		return regions[0], nil
 	default:
@@ -632,11 +667,41 @@ func TestLogPlaceDeclared(t *testing.T) {
 			{"region flag with trailing flags passes", units,
 				fixtureCI + "gcloud run jobs execute j --region us-central1 --wait\n",
 				fixtureLogsSection, fixtureMain, ""},
-			{"region only in ci comment still counts", units,
+			// Comments are never evidence, neither for nor against.
+			{"retired commented command with a different region is ignored", units,
 				fixtureCI + "# gcloud run services replace f --region europe-west1\n",
-				fixtureLogsSection, fixtureMain, "2 different --region values"},
-			{"no region in ci fails", units, "gcloud run services replace f\n",
-				fixtureLogsSection, fixtureMain, "passes no --region"},
+				fixtureLogsSection, fixtureMain, ""},
+			{"retired commented region cannot certify live commands using CLOUDSDK_RUN_REGION", units,
+				"env:\n  CLOUDSDK_RUN_REGION: europe-west1\n" +
+					"# gcloud run services replace f --region us-central1\n" +
+					"gcloud run jobs replace f\ngcloud run services replace f\n",
+				fixtureLogsSection, fixtureMain, "ci.yml:2: a shared region setting"},
+			{"retired commented region cannot certify live commands with no region", units,
+				"# gcloud run services replace f --region us-central1\ngcloud run services replace f\n",
+				fixtureLogsSection, fixtureMain, "ci.yml:2: gcloud run command needs exactly one --region <literal region>, found 0"},
+			{"region only in a trailing comment fails", units,
+				"gcloud run services replace f # --region us-central1\n",
+				fixtureLogsSection, fixtureMain, "ci.yml:1: gcloud run command needs exactly one --region <literal region>, found 0"},
+			{"run/region config fails", units,
+				"gcloud config set run/region europe-west1\n" + fixtureCI,
+				fixtureLogsSection, fixtureMain, "ci.yml:1: a shared region setting"},
+			{"exported CLOUDSDK_RUN_REGION fails", units,
+				fixtureCI + "export CLOUDSDK_RUN_REGION=us-central1\n",
+				fixtureLogsSection, fixtureMain, "ci.yml:3: a shared region setting"},
+			{"two --region flags on one command fail", units,
+				"gcloud run services replace f --region us-central1 --region europe-west1\n",
+				fixtureLogsSection, fixtureMain, "found 2"},
+			{"live deploy command with no region fails", units,
+				fixtureCI + "gcloud run deploy chorus --image x\n",
+				fixtureLogsSection, fixtureMain, "ci.yml:3: gcloud run command needs exactly one --region"},
+			{"beta gcloud run command with no region fails", units,
+				fixtureCI + "gcloud beta run services replace f\n",
+				fixtureLogsSection, fixtureMain, "ci.yml:3: gcloud run command needs exactly one --region"},
+			{"--region on a non-run gcloud command is not evidence", units,
+				"gcloud artifacts repositories list --region us-central1\n",
+				fixtureLogsSection, fixtureMain, "runs no live gcloud run command"},
+			{"no gcloud run command in ci fails", units, "echo deploy\n",
+				fixtureLogsSection, fixtureMain, "runs no live gcloud run command"},
 		}
 		for _, form := range []string{
 			`--region "$SERVICE_REGION"`,
