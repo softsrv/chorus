@@ -31,6 +31,7 @@ Automated migrations on application startup can cause race conditions in cluster
 ## Enforced by
 
 - `internal/app/migrations_roundtrip_integration_test.go`: `TestIntegration_MigrationsRoundTrip`
+- `internal/archtest/destructive_migrations_test.go`: `TestNewUpMigrationsAreNotDestructive` flags covered destructive SQL and opaque `DO` blocks in up migrations. An exception requires the exact file, full statement and nonblank reason in `destructiveMigrationApprovals`; it does not override other schema checks.
 - `.github/workflows/ci.yml`: `Migrate round-trip` step
 - `Makefile`: `sqlc-check`, `migrate-roundtrip-test`
 

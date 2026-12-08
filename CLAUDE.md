@@ -92,6 +92,10 @@ The sole exception is the historical cancellation in `db/migrations/000015_quest
 
 This is a source convention, not a guarantee of actor identity or runtime parameter values. Initial inserts, deletes, lifecycle timestamps, failure flags, and SQL outside these files are not checked by this guard. Nullable actor columns and `ON DELETE SET NULL` remain allowed.
 
+## Destructive up migrations
+
+The CI Go unit job runs `TestNewUpMigrationsAreNotDestructive`. It reports the file and keyword line for covered destructive SQL, including writes under `WITH`, and requires approval for every top-level `DO` block because its body is opaque. To request an exception, add the exact migration path, full top-level statement and nonblank reason to `destructiveMigrationApprovals` in `internal/archtest/destructive_migrations_test.go`. Each approval must match exactly once and does not bypass the other schema archtests. Down migrations and stored function or trigger bodies are outside the guard.
+
 ## Structured Go logs
 
 Use `slog.LogAttrs(ctx, level, "stable event name", slog.String("some_key", value))` with the operation context and typed, snake_case attributes. Use an explicit non-request context for startup and independent workers; detached work tied to a request can preserve its values with `context.WithoutCancel`. Keep error causes useful without putting credentials or payloads in logs. Pass the request context to `respond.JSON`, `respond.Error`, and `respond.ValidationError` so a failed response write can be correlated too.

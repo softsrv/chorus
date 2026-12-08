@@ -44,4 +44,5 @@ Deploying untested images or pushing container images prior to test completion r
 - `internal/archtest/codeowners_test.go`: `TestCodeowners`
 - `internal/archtest/doclinks_test.go`: `TestMarkdownLinksResolve` fails on any relative inline link in a git-tracked `.md` file, including one wrapped across lines (outside code spans and fenced blocks) whose target file or directory does not exist
 - `internal/archtest/failure_cause_test.go`: `TestFailuresRecordCauseAndOwner` checks the final migrated failure-flag inventory and same-write cause/owner assignments in application SQL; it does not execute SQL or validate bound values.
+- `internal/archtest/destructive_migrations_test.go`: `TestNewUpMigrationsAreNotDestructive` runs in the `unit` job and requires a reasoned, exact-statement approval for covered destructive up SQL and opaque `DO` blocks; other schema checks still apply.
 - `Makefile`: `check`, `test-system-image`
