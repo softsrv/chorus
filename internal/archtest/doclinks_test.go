@@ -98,7 +98,7 @@ func deadLinks(repoRoot, rel, content string) ([]string, int) {
 	checked := 0
 	fence := ""
 	for n, line := range strings.Split(content, "\n") {
-		trimmed := strings.TrimLeft(line, " \t")
+		trimmed := stripContainers(line)
 		if marker := fenceMarker(trimmed); marker != "" {
 			switch {
 			case fence == "":
@@ -129,6 +129,48 @@ func deadLinks(repoRoot, rel, content string) ([]string, int) {
 		}
 	}
 	return misses, checked
+}
+
+// stripContainers removes the leading indentation, blockquote markers (>)
+// and list-item markers (-, *, +, 1. or 1)) that put a line inside a
+// Markdown container, so a fence opened or closed inside a blockquote or a
+// list item is still recognised as one.
+func stripContainers(line string) string {
+	for {
+		s := strings.TrimLeft(line, " \t")
+		if strings.HasPrefix(s, ">") {
+			line = s[1:]
+			continue
+		}
+		if n := listMarkerLen(s); n > 0 {
+			line = s[n:]
+			continue
+		}
+		return s
+	}
+}
+
+// listMarkerLen returns the length of the list-item marker s starts with
+// (a bullet, or up to nine digits and . or ), followed by a space, a tab or
+// the end of the line), or 0 when s does not start with one.
+func listMarkerLen(s string) int {
+	n := 0
+	switch {
+	case s != "" && strings.ContainsRune("-*+", rune(s[0])):
+		n = 1
+	default:
+		for n < len(s) && n < 9 && s[n] >= '0' && s[n] <= '9' {
+			n++
+		}
+		if n == 0 || n >= len(s) || (s[n] != '.' && s[n] != ')') {
+			return 0
+		}
+		n++
+	}
+	if n < len(s) && s[n] != ' ' && s[n] != '\t' {
+		return 0
+	}
+	return n
 }
 
 // fenceMarker returns the run of three or more backticks or tildes a fence
@@ -273,6 +315,11 @@ func TestMarkdownLinksResolve(t *testing.T) {
 			{"fenced block", "```\n[x](missing.md)\n```\n", nil, 0},
 			{"fenced block with info string", "```md\n[x](missing.md)\n```\n[y](gone.md)\n", []string{"docs/page.md:4 -> gone.md"}, 1},
 			{"tilde fence", "~~~\n[x](missing.md)\n~~~\n", nil, 0},
+			{"fence in blockquote", "> ```md\n> [x](missing.md)\n> ```\n[y](gone.md)\n", []string{"docs/page.md:4 -> gone.md"}, 1},
+			{"fence in nested blockquote", ">> ~~~\n>> [x](missing.md)\n>> ~~~\n", nil, 0},
+			{"fence in list item", "- ```\n  [x](missing.md)\n  ```\n1. ```\n   [y](gone.md)\n   ```\n", nil, 0},
+			{"fence in list in blockquote", "> - ```\n>   [x](missing.md)\n>   ```\n", nil, 0},
+			{"thematic break is not a list marker", "***\n[x](missing.md)\n", []string{"docs/page.md:2 -> missing.md"}, 1},
 			{"longer fence not closed by shorter", "````\n```\n[x](missing.md)\n````\n", nil, 0},
 		}
 		for _, tc := range tests {
