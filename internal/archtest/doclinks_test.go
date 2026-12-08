@@ -19,6 +19,7 @@ import (
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
 var (
@@ -26,13 +27,39 @@ var (
 	schemeRE = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 )
 
+// decodeDestination applies CommonMark's decoding to a raw link destination:
+// a backslash before punctuation yields that character, and entity and
+// numeric character references yield their characters. goldmark's
+// Destination keeps both undecoded (its renderer decodes them later). An
+// escaped '&' stays literal: references are resolved only between escapes.
+func decodeDestination(dest []byte) string {
+	var out []byte
+	start := 0
+	flush := func(end int) {
+		seg := util.ResolveNumericReferences(dest[start:end])
+		out = append(out, util.ResolveEntityNames(seg)...)
+	}
+	for i := 0; i+1 < len(dest); i++ {
+		if dest[i] == '\\' && util.IsPunct(dest[i+1]) {
+			flush(i)
+			out = append(out, dest[i+1])
+			i++
+			start = i + 1
+		}
+	}
+	flush(len(dest))
+	return string(out)
+}
+
 // linkTarget reduces a parsed link destination to a filesystem path relative
 // to the linking file, and reports false for targets the guard does not
-// check: empty, anchor-only and external ones. A #fragment or ?query is
-// stripped and %-escapes are decoded.
-func linkTarget(dest string) (string, bool) {
-	target := dest
-	if target == "" || strings.HasPrefix(target, "#") || schemeRE.MatchString(target) {
+// check: empty, anchor-only and external ones (a scheme such as https: or
+// mailto:, or a protocol-relative // URL). The destination is CommonMark-
+// decoded first; then a #fragment or ?query is stripped and %-escapes are
+// decoded.
+func linkTarget(rawDest []byte) (string, bool) {
+	target := decodeDestination(rawDest)
+	if target == "" || strings.HasPrefix(target, "#") || strings.HasPrefix(target, "//") || schemeRE.MatchString(target) {
 		return "", false
 	}
 	if i := strings.IndexAny(target, "#?"); i >= 0 {
@@ -76,7 +103,7 @@ func deadLinks(repoRoot, rel, content string) ([]string, int) {
 		default:
 			return ast.WalkContinue, nil
 		}
-		target, ok := linkTarget(string(dest))
+		target, ok := linkTarget(dest)
 		if !ok {
 			return ast.WalkContinue, nil
 		}
@@ -256,6 +283,14 @@ func TestMarkdownLinksResolve(t *testing.T) {
 			{"anchor only", "[x](#section)\n", nil, 0},
 			{"https link", "[x](https://example.com/missing.md)\n", nil, 0},
 			{"mailto link", "[x](mailto:a@example.com)\n", nil, 0},
+			{"backslash-escaped punctuation", "[x](real\\.md)\n", nil, 1},
+			{"numeric character reference", "[x](re&#97;l.md)\n", nil, 1},
+			{"hex character reference", "[x](re&#x61;l.md)\n", nil, 1},
+			{"entity reference", "[x](real.md#a&amp;b)\n", nil, 1},
+			{"escaped ampersand is literal, so # starts a fragment", "[x](re\\&#97;l.md)\n", []string{"docs/page.md:1 -> re&"}, 1},
+			{"escaped target missing", "[x](gone\\.md)\n", []string{"docs/page.md:1 -> gone.md"}, 1},
+			{"protocol-relative URL", "[x](//example.com/page)\n", nil, 0},
+			{"escaped protocol-relative URL", "[x](\\/\\/example.com/page)\n", nil, 0},
 			{"empty target", "[x]()\n", nil, 0},
 			{"image link", "![alt](pic.png)\n", []string{"docs/page.md:1 -> pic.png"}, 1},
 			{"inline code span", "`[x](missing.md)` and ``[y](`gone.md)``\n", nil, 0},
