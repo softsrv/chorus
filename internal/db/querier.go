@@ -162,6 +162,8 @@ type Querier interface {
 	// Stores a vacation of the household. start_date and end_date are local
 	// dates in the household's timezone, both included.
 	CreateVacation(ctx context.Context, arg CreateVacationParams) (HouseholdVacation, error)
+	// Word of the Day writes (internal/app/word_of_the_day.go). The caller holds
+	// the household row lock and the picked members' row locks.
 	// A kid's Word of the Day quest: just for them, daily, not shareable. The
 	// unique index keeps it to one per kid; the caller holds the household and
 	// the kid's row locks and has checked there is none yet.
@@ -406,10 +408,10 @@ type Querier interface {
 	// The household's vacations, earliest start first, with the ids of the
 	// members on each (an empty array when none).
 	ListVacations(ctx context.Context, householdID uuid.UUID) ([]ListVacationsRow, error)
-	// Word of the Day: the household's daily word quests (word_of_the_day, one
-	// per picked kid) and the word each kid gets today. Every statement that
-	// reads or writes a household's rows is keyed by its household_id; the
-	// vocabulary is global and read-only here.
+	// Word of the Day reads: the household's daily word quests (word_of_the_day,
+	// one per picked kid) and the word each kid gets today. Every statement is
+	// keyed by its household_id; the vocabulary is global and read-only here.
+	// The writes to household_quests live with its other writes in quests.sql.
 	// The household's Word of the Day quests, one per picked kid, oldest first.
 	ListWordOfTheDayQuests(ctx context.Context, householdID uuid.UUID) ([]ListWordOfTheDayQuestsRow, error)
 	// Today's word (household-local date at NOW()) for each listed quest that is

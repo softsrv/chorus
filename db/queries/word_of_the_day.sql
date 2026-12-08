@@ -1,7 +1,7 @@
--- Word of the Day: the household's daily word quests (word_of_the_day, one
--- per picked kid) and the word each kid gets today. Every statement that
--- reads or writes a household's rows is keyed by its household_id; the
--- vocabulary is global and read-only here.
+-- Word of the Day reads: the household's daily word quests (word_of_the_day,
+-- one per picked kid) and the word each kid gets today. Every statement is
+-- keyed by its household_id; the vocabulary is global and read-only here.
+-- The writes to household_quests live with its other writes in quests.sql.
 
 -- name: ListWordOfTheDayQuests :many
 -- The household's Word of the Day quests, one per picked kid, oldest first.
@@ -32,34 +32,6 @@ FROM family_members
 WHERE household_id = sqlc.arg(household_id) AND id = ANY(sqlc.arg(member_ids)::uuid[])
 ORDER BY id
 FOR UPDATE;
-
--- name: CreateWordOfTheDayQuest :one
--- A kid's Word of the Day quest: just for them, daily, not shareable. The
--- unique index keeps it to one per kid; the caller holds the household and
--- the kid's row locks and has checked there is none yet.
-INSERT INTO household_quests (id, household_id, name, points, repeat_days, notes, shareable,
-                              teamwork_bonus, streak_bonus, for_member_id, word_of_the_day,
-                              created_at, updated_at)
-VALUES (sqlc.arg(id), sqlc.arg(household_id), sqlc.arg(name), sqlc.arg(points), 1, sqlc.arg(notes), false,
-        0, sqlc.arg(streak_bonus), sqlc.arg(member_id)::uuid, true,
-        NOW(), NOW())
-RETURNING id;
-
--- name: UpdateWordOfTheDayQuests :execrows
--- Sets the points and streak bonus of every Word of the Day quest of the
--- household. As with any quest edit, a pending completion is paid from the
--- quest as it stands when it is approved.
-UPDATE household_quests
-SET points = sqlc.arg(points), streak_bonus = sqlc.arg(streak_bonus), updated_at = NOW()
-WHERE household_id = sqlc.arg(household_id) AND word_of_the_day;
-
--- name: DeleteWordOfTheDayQuestsExcept :execrows
--- Deletes the household's Word of the Day quests of every kid not in
--- keep_member_ids (all of them for an empty list), as a quest delete does:
--- with their streaks, schedules and completions.
-DELETE FROM household_quests
-WHERE household_id = sqlc.arg(household_id) AND word_of_the_day
-  AND NOT (for_member_id = ANY(sqlc.arg(keep_member_ids)::uuid[]));
 
 -- name: MemberHasWordOfTheDay :one
 -- Whether the member has a Word of the Day quest in the household.

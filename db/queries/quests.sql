@@ -1063,3 +1063,34 @@ DELETE FROM member_quest_streaks s
 WHERE s.household_id = sqlc.arg(household_id)::uuid AND s.member_id = sqlc.arg(member_id)::uuid
   AND s.quest_id = sqlc.arg(quest_id)::uuid
   AND NOT EXISTS (SELECT 1 FROM latest);
+
+-- Word of the Day writes (internal/app/word_of_the_day.go). The caller holds
+-- the household row lock and the picked members' row locks.
+
+-- name: CreateWordOfTheDayQuest :one
+-- A kid's Word of the Day quest: just for them, daily, not shareable. The
+-- unique index keeps it to one per kid; the caller holds the household and
+-- the kid's row locks and has checked there is none yet.
+INSERT INTO household_quests (id, household_id, name, points, repeat_days, notes, shareable,
+                              teamwork_bonus, streak_bonus, for_member_id, word_of_the_day,
+                              created_at, updated_at)
+VALUES (sqlc.arg(id), sqlc.arg(household_id), sqlc.arg(name), sqlc.arg(points), 1, sqlc.arg(notes), false,
+        0, sqlc.arg(streak_bonus), sqlc.arg(member_id)::uuid, true,
+        NOW(), NOW())
+RETURNING id;
+
+-- name: UpdateWordOfTheDayQuests :execrows
+-- Sets the points and streak bonus of every Word of the Day quest of the
+-- household. As with any quest edit, a pending completion is paid from the
+-- quest as it stands when it is approved.
+UPDATE household_quests
+SET points = sqlc.arg(points), streak_bonus = sqlc.arg(streak_bonus), updated_at = NOW()
+WHERE household_id = sqlc.arg(household_id) AND word_of_the_day;
+
+-- name: DeleteWordOfTheDayQuestsExcept :execrows
+-- Deletes the household's Word of the Day quests of every kid not in
+-- keep_member_ids (all of them for an empty list), as a quest delete does:
+-- with their streaks, schedules and completions.
+DELETE FROM household_quests
+WHERE household_id = sqlc.arg(household_id) AND word_of_the_day
+  AND NOT (for_member_id = ANY(sqlc.arg(keep_member_ids)::uuid[]));

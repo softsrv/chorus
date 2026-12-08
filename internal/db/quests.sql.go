@@ -495,6 +495,47 @@ func (q *Queries) CreateHouseholdQuest(ctx context.Context, arg CreateHouseholdQ
 	return i, err
 }
 
+const createWordOfTheDayQuest = `-- name: CreateWordOfTheDayQuest :one
+
+INSERT INTO household_quests (id, household_id, name, points, repeat_days, notes, shareable,
+                              teamwork_bonus, streak_bonus, for_member_id, word_of_the_day,
+                              created_at, updated_at)
+VALUES ($1, $2, $3, $4, 1, $5, false,
+        0, $6, $7::uuid, true,
+        NOW(), NOW())
+RETURNING id
+`
+
+type CreateWordOfTheDayQuestParams struct {
+	ID          uuid.UUID `json:"id"`
+	HouseholdID uuid.UUID `json:"household_id"`
+	Name        string    `json:"name"`
+	Points      int32     `json:"points"`
+	Notes       string    `json:"notes"`
+	StreakBonus int32     `json:"streak_bonus"`
+	MemberID    uuid.UUID `json:"member_id"`
+}
+
+// Word of the Day writes (internal/app/word_of_the_day.go). The caller holds
+// the household row lock and the picked members' row locks.
+// A kid's Word of the Day quest: just for them, daily, not shareable. The
+// unique index keeps it to one per kid; the caller holds the household and
+// the kid's row locks and has checked there is none yet.
+func (q *Queries) CreateWordOfTheDayQuest(ctx context.Context, arg CreateWordOfTheDayQuestParams) (uuid.UUID, error) {
+	row := q.db.QueryRow(ctx, createWordOfTheDayQuest,
+		arg.ID,
+		arg.HouseholdID,
+		arg.Name,
+		arg.Points,
+		arg.Notes,
+		arg.StreakBonus,
+		arg.MemberID,
+	)
+	var id uuid.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
 const deleteHouseholdQuest = `-- name: DeleteHouseholdQuest :execrows
 DELETE FROM household_quests WHERE household_id = $1 AND id = $2
 `
@@ -506,6 +547,28 @@ type DeleteHouseholdQuestParams struct {
 
 func (q *Queries) DeleteHouseholdQuest(ctx context.Context, arg DeleteHouseholdQuestParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteHouseholdQuest, arg.HouseholdID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteWordOfTheDayQuestsExcept = `-- name: DeleteWordOfTheDayQuestsExcept :execrows
+DELETE FROM household_quests
+WHERE household_id = $1 AND word_of_the_day
+  AND NOT (for_member_id = ANY($2::uuid[]))
+`
+
+type DeleteWordOfTheDayQuestsExceptParams struct {
+	HouseholdID   uuid.UUID   `json:"household_id"`
+	KeepMemberIds []uuid.UUID `json:"keep_member_ids"`
+}
+
+// Deletes the household's Word of the Day quests of every kid not in
+// keep_member_ids (all of them for an empty list), as a quest delete does:
+// with their streaks, schedules and completions.
+func (q *Queries) DeleteWordOfTheDayQuestsExcept(ctx context.Context, arg DeleteWordOfTheDayQuestsExceptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteWordOfTheDayQuestsExcept, arg.HouseholdID, arg.KeepMemberIds)
 	if err != nil {
 		return 0, err
 	}
@@ -2041,4 +2104,27 @@ func (q *Queries) UpdateHouseholdQuest(ctx context.Context, arg UpdateHouseholdQ
 		&i.WordOfTheDay,
 	)
 	return i, err
+}
+
+const updateWordOfTheDayQuests = `-- name: UpdateWordOfTheDayQuests :execrows
+UPDATE household_quests
+SET points = $1, streak_bonus = $2, updated_at = NOW()
+WHERE household_id = $3 AND word_of_the_day
+`
+
+type UpdateWordOfTheDayQuestsParams struct {
+	Points      int32     `json:"points"`
+	StreakBonus int32     `json:"streak_bonus"`
+	HouseholdID uuid.UUID `json:"household_id"`
+}
+
+// Sets the points and streak bonus of every Word of the Day quest of the
+// household. As with any quest edit, a pending completion is paid from the
+// quest as it stands when it is approved.
+func (q *Queries) UpdateWordOfTheDayQuests(ctx context.Context, arg UpdateWordOfTheDayQuestsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateWordOfTheDayQuests, arg.Points, arg.StreakBonus, arg.HouseholdID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

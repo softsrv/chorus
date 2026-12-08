@@ -12,66 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const createWordOfTheDayQuest = `-- name: CreateWordOfTheDayQuest :one
-INSERT INTO household_quests (id, household_id, name, points, repeat_days, notes, shareable,
-                              teamwork_bonus, streak_bonus, for_member_id, word_of_the_day,
-                              created_at, updated_at)
-VALUES ($1, $2, $3, $4, 1, $5, false,
-        0, $6, $7::uuid, true,
-        NOW(), NOW())
-RETURNING id
-`
-
-type CreateWordOfTheDayQuestParams struct {
-	ID          uuid.UUID `json:"id"`
-	HouseholdID uuid.UUID `json:"household_id"`
-	Name        string    `json:"name"`
-	Points      int32     `json:"points"`
-	Notes       string    `json:"notes"`
-	StreakBonus int32     `json:"streak_bonus"`
-	MemberID    uuid.UUID `json:"member_id"`
-}
-
-// A kid's Word of the Day quest: just for them, daily, not shareable. The
-// unique index keeps it to one per kid; the caller holds the household and
-// the kid's row locks and has checked there is none yet.
-func (q *Queries) CreateWordOfTheDayQuest(ctx context.Context, arg CreateWordOfTheDayQuestParams) (uuid.UUID, error) {
-	row := q.db.QueryRow(ctx, createWordOfTheDayQuest,
-		arg.ID,
-		arg.HouseholdID,
-		arg.Name,
-		arg.Points,
-		arg.Notes,
-		arg.StreakBonus,
-		arg.MemberID,
-	)
-	var id uuid.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
-const deleteWordOfTheDayQuestsExcept = `-- name: DeleteWordOfTheDayQuestsExcept :execrows
-DELETE FROM household_quests
-WHERE household_id = $1 AND word_of_the_day
-  AND NOT (for_member_id = ANY($2::uuid[]))
-`
-
-type DeleteWordOfTheDayQuestsExceptParams struct {
-	HouseholdID   uuid.UUID   `json:"household_id"`
-	KeepMemberIds []uuid.UUID `json:"keep_member_ids"`
-}
-
-// Deletes the household's Word of the Day quests of every kid not in
-// keep_member_ids (all of them for an empty list), as a quest delete does:
-// with their streaks, schedules and completions.
-func (q *Queries) DeleteWordOfTheDayQuestsExcept(ctx context.Context, arg DeleteWordOfTheDayQuestsExceptParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteWordOfTheDayQuestsExcept, arg.HouseholdID, arg.KeepMemberIds)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const listWordOfTheDayQuests = `-- name: ListWordOfTheDayQuests :many
 
 SELECT id, for_member_id, points, streak_bonus
@@ -87,10 +27,10 @@ type ListWordOfTheDayQuestsRow struct {
 	StreakBonus int32      `json:"streak_bonus"`
 }
 
-// Word of the Day: the household's daily word quests (word_of_the_day, one
-// per picked kid) and the word each kid gets today. Every statement that
-// reads or writes a household's rows is keyed by its household_id; the
-// vocabulary is global and read-only here.
+// Word of the Day reads: the household's daily word quests (word_of_the_day,
+// one per picked kid) and the word each kid gets today. Every statement is
+// keyed by its household_id; the vocabulary is global and read-only here.
+// The writes to household_quests live with its other writes in quests.sql.
 // The household's Word of the Day quests, one per picked kid, oldest first.
 func (q *Queries) ListWordOfTheDayQuests(ctx context.Context, householdID uuid.UUID) ([]ListWordOfTheDayQuestsRow, error) {
 	rows, err := q.db.Query(ctx, listWordOfTheDayQuests, householdID)
@@ -229,27 +169,4 @@ func (q *Queries) MemberHasWordOfTheDay(ctx context.Context, arg MemberHasWordOf
 	var has bool
 	err := row.Scan(&has)
 	return has, err
-}
-
-const updateWordOfTheDayQuests = `-- name: UpdateWordOfTheDayQuests :execrows
-UPDATE household_quests
-SET points = $1, streak_bonus = $2, updated_at = NOW()
-WHERE household_id = $3 AND word_of_the_day
-`
-
-type UpdateWordOfTheDayQuestsParams struct {
-	Points      int32     `json:"points"`
-	StreakBonus int32     `json:"streak_bonus"`
-	HouseholdID uuid.UUID `json:"household_id"`
-}
-
-// Sets the points and streak bonus of every Word of the Day quest of the
-// household. As with any quest edit, a pending completion is paid from the
-// quest as it stands when it is approved.
-func (q *Queries) UpdateWordOfTheDayQuests(ctx context.Context, arg UpdateWordOfTheDayQuestsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateWordOfTheDayQuests, arg.Points, arg.StreakBonus, arg.HouseholdID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
