@@ -67,12 +67,21 @@ The Cloud Run service `chorus` and the Cloud Run job `chorus-migrate` both run t
 
 Read them in Logs Explorer (project `softsrv-206519`) with one of these filters, or run the same filter through `gcloud logging read '<filter>' --project softsrv-206519`:
 
-- Service `chorus`: `resource.type="cloud_run_revision" AND resource.labels.service_name="chorus"`
-- Job `chorus-migrate`: `resource.type="cloud_run_job" AND resource.labels.job_name="chorus-migrate"`
+Service `chorus`:
+
+```
+resource.type="cloud_run_revision" AND resource.labels.service_name="chorus"
+```
+
+Job `chorus-migrate`:
+
+```
+resource.type="cloud_run_job" AND resource.labels.job_name="chorus-migrate"
+```
 
 Filter by level with `jsonPayload.level="ERROR"`: the JSON handler writes `level` and `msg`, not `severity` and `message`. `jsonPayload.request_id` ties together the records of one request. Not everything is JSON: a configuration error before the logger is set up is plain text, so it arrives as `textPayload`. The service logs it through slog's default handler to stderr (`mustLoadConfig`, before `setupLogger`), and the job writes it to stdout as text (`runMigrate` in `cmd/app/migrate.go`). The filters above find both streams. Locally the logger writes text at Debug to the terminal.
 
-A new Cloud Run service or job needs its own filter here.
+A new Cloud Run service or job needs its own filter here, as a fenced block holding only that filter. `TestLogPlaceDeclared` checks this section against the deploy files and CI's region.
 
 ## Review
 
