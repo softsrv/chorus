@@ -79,10 +79,12 @@ export function rewardIcon(description) {
 // member holds or shares is mine; an available quest is up for grabs unless
 // the server's age check lists the member as ineligible; a quest someone else
 // holds is taken; anything else is resting on its cooldown, or (for an event)
-// not open yet, ended, or being checked.
+// not open yet, ended, or being checked. A quest that is just for another
+// member (for_member_id) is left out entirely: this member never sees it.
 export function partitionQuests(items, memberId) {
   const out = { mine: [], available: [], leftOut: [], taken: [], resting: [], done: [] };
   for (const q of items || []) {
+    if (q.for_member_id && q.for_member_id !== memberId) continue;
     const onIt = q.claimed_by === memberId || (q.participants || []).includes(memberId);
     if (q.event_done && !q.awaiting_approval) out.done.push(q);
     else if (q.available) ((q.ineligible_member_ids || []).includes(memberId) ? out.leftOut : out.available).push(q);
@@ -93,6 +95,18 @@ export function partitionQuests(items, memberId) {
   out.available.sort((a, b) => b.points - a.points || a.name.localeCompare(b.name));
   out.resting.sort((a, b) => String(a.available_at || '').localeCompare(String(b.available_at || '')));
   return out;
+}
+
+// forMemberPlan turns the kids picked in the quest form into the writes to
+// make. No pick: the quest (new or edited) is for anyone. With picks, each
+// kid gets their own quest: an edited quest stays with its current kid when
+// they are still picked (else the first pick), and every other pick gets a
+// new copy. keep is the for_member_id of the created or edited quest.
+export function forMemberPlan(current, picks) {
+  const ids = [...new Set(picks || [])];
+  if (ids.length === 0) return { keep: null, copies: [] };
+  const keep = current && ids.includes(current) ? current : ids[0];
+  return { keep, copies: ids.filter((id) => id !== keep) };
 }
 
 export function greeting(date = new Date()) {

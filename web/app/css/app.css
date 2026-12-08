@@ -696,6 +696,7 @@ dialog.sheet::backdrop { background: rgba(47, 38, 82, 0.45); backdrop-filter: bl
 .pick[aria-pressed="true"] { border-color: var(--sky); background: #e2f3ff; color: var(--ink); }
 .pick[aria-pressed="true"] .avatar { filter: none; opacity: 1; }
 .pick[aria-pressed="true"] .pick-tick { background: var(--sky); color: #fff; }
+.pick:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
 .notice { display: flex; gap: 14px; align-items: center; background: #fff6d6; border-radius: var(--radius); padding: 16px 18px; font-weight: 700; color: #6b4a00; }
 .notice .emoji { font-size: 1.8rem; }
 .notice .spacer { flex: 1; }

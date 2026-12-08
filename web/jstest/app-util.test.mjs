@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BUDDIES, COLORS, ageRangeText, agoText, defaultLook, emailLinkRoute, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, nextGoal, partitionQuests,
+  BUDDIES, COLORS, ageRangeText, agoText, defaultLook, emailLinkRoute, forMemberPlan, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, nextGoal, partitionQuests,
   parseAgeLimit, plural, questIcon, repeatText, rewardIcon, whenText,
 } from '../app/js/util.js';
 
@@ -37,6 +37,26 @@ test('partitionQuests sorts by the server fields only', () => {
   assert.deepEqual(p.mine.map((q) => q.id), ['d', 'e']);
   assert.deepEqual(p.taken.map((q) => q.id), ['f']);
   assert.deepEqual(p.resting.map((q) => q.id), ['h', 'g']);
+});
+
+test('partitionQuests hides quests that are just for another member', () => {
+  const qs = [
+    { id: 'mine', name: 'Math', points: 5, available: true, for_member_id: 'me' },
+    { id: 'theirs', name: 'Math', points: 5, available: true, for_member_id: 'sib' },
+    { id: 'theirs-held', name: 'Read', points: 5, available: false, claimed_by: 'sib', for_member_id: 'sib' },
+    { id: 'anyone', name: 'Dishes', points: 5, available: true, for_member_id: null },
+  ];
+  const p = partitionQuests(qs, 'me');
+  assert.deepEqual(p.available.map((q) => q.id).sort(), ['anyone', 'mine']);
+  assert.deepEqual([...p.taken, ...p.resting, ...p.mine, ...p.leftOut].map((q) => q.id), []);
+});
+
+test('forMemberPlan keeps the edited quest with its kid and copies for the rest', () => {
+  assert.deepEqual(forMemberPlan(null, []), { keep: null, copies: [] });
+  assert.deepEqual(forMemberPlan('a', []), { keep: null, copies: [] });
+  assert.deepEqual(forMemberPlan(null, ['a', 'b']), { keep: 'a', copies: ['b'] });
+  assert.deepEqual(forMemberPlan('b', ['a', 'b', 'c']), { keep: 'b', copies: ['a', 'c'] });
+  assert.deepEqual(forMemberPlan('z', ['a', 'a']), { keep: 'a', copies: [] });
 });
 
 test('questIcon and rewardIcon match the seeded library names', () => {

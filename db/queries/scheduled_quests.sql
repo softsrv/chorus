@@ -8,7 +8,8 @@
 -- members. The quest and the member are read only from this household: a
 -- quest or member of another household (or none) matches no row and nothing
 -- is written, and neither does an event quest (event_start_date set): event
--- quests are never scheduled. Returns the schedule with the quest's and member's names.
+-- quests are never scheduled. A quest that is just for one member
+-- (for_member_id) is only scheduled for that member. Returns the schedule with the quest's and member's names.
 WITH ins AS (
     INSERT INTO quest_schedules (id, household_id, quest_id, member_id, start_date, repeat)
     SELECT sqlc.arg(id)::uuid, q.household_id, q.id, m.id, sqlc.arg(start_date)::date, sqlc.arg(repeat)::boolean
@@ -16,6 +17,7 @@ WITH ins AS (
     JOIN family_members m ON m.household_id = q.household_id
     WHERE q.household_id = sqlc.arg(household_id)::uuid AND q.id = sqlc.arg(quest_id)::uuid
       AND q.event_start_date IS NULL
+      AND (q.for_member_id IS NULL OR q.for_member_id = m.id)
       AND m.id = sqlc.arg(member_id)::uuid
     RETURNING id, household_id, quest_id, member_id, start_date, repeat, created_at
 )
@@ -40,6 +42,12 @@ ORDER BY s.start_date, s.created_at, s.id;
 -- How many schedules, one-off or repeated, the household has for one quest.
 SELECT count(*) FROM quest_schedules
 WHERE household_id = sqlc.arg(household_id) AND quest_id = sqlc.arg(quest_id);
+
+-- name: CountQuestSchedulesForOtherMembers :one
+-- How many of one quest's schedules are for a member other than member_id.
+SELECT count(*) FROM quest_schedules
+WHERE household_id = sqlc.arg(household_id) AND quest_id = sqlc.arg(quest_id)
+  AND member_id <> sqlc.arg(member_id)::uuid;
 
 -- name: DeleteQuestSchedule :execrows
 DELETE FROM quest_schedules
@@ -138,7 +146,8 @@ FOR UPDATE;
 -- and the schedule stores no interval. schedule_id, when set, narrows it to
 -- that one schedule. A schedule of an event quest (event_start_date set) is
 -- never due: a stale row, left from before the quest became an event or
--- written around the service, is inert. Of several schedules of one quest the one with the
+-- written around the service, is inert. Neither is a schedule for a member
+-- other than the one a just-for quest is for (for_member_id). Of several schedules of one quest the one with the
 -- latest date wins (then the earliest created): after missed midnights the
 -- claim is for local_date, so the schedule nearest it is the one assigned and
 -- a one-off dated on an earlier missed day ends with its day.
@@ -153,6 +162,7 @@ WHERE s.household_id = sqlc.arg(household_id)::uuid
   AND (sqlc.narg(schedule_id)::uuid IS NULL OR s.id = sqlc.narg(schedule_id)::uuid)
   AND q.event_start_date IS NULL
   AND q.claimed_by IS NULL
+  AND (q.for_member_id IS NULL OR q.for_member_id = s.member_id)
   AND (q.available_at IS NULL OR q.available_at <= sqlc.arg(now)::timestamptz)
   AND quest_age_eligible(m.birthday, h.timezone, q.min_age, q.max_age)
 ORDER BY s.quest_id, s.start_date DESC, s.created_at, s.id;

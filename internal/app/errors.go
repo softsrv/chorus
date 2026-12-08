@@ -40,6 +40,9 @@ var (
 	// ErrAgeRestricted is returned when a member is outside a quest's age
 	// range: accepting it, or being shared with on it.
 	ErrAgeRestricted = errors.New("member is outside this quest's age range")
+	// ErrNotForMember is returned when a member accepts a quest that is just
+	// for another family member.
+	ErrNotForMember = errors.New("quest is just for another member")
 )
 
 // RateLimitedError is returned when an operation is attempted too frequently.

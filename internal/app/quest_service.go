@@ -42,7 +42,10 @@ type NumberField struct {
 // end without a start is refused, and neither is a normal quest. On Create
 // an absent date is the same as null; on Update, when neither key was sent
 // the stored dates are kept, and when either was sent the pair is replaced
-// (an absent one then counts as null).
+// (an absent one then counts as null). ForMember restricts the quest to one
+// family member of the household, who is then the only member who can accept
+// it or be scheduled for it; absent or null is anyone, on Create and on Update
+// alike. A quest that is just for one member can't be shareable.
 type QuestInput struct {
 	Name          string
 	Points        NumberField
@@ -56,6 +59,16 @@ type QuestInput struct {
 
 	EventStartDate DateField
 	EventEndDate   DateField
+
+	ForMember IDField
+}
+
+// IDField is an id request field as it arrived: absent or null (Set false),
+// present but not a UUID string (Invalid true), or a Value.
+type IDField struct {
+	Value   uuid.UUID
+	Set     bool
+	Invalid bool
 }
 
 // DateField is a date request field as it arrived: absent (Present false),
@@ -350,7 +363,23 @@ func (s *QuestService) Create(ctx context.Context, userID, householdID uuid.UUID
 	if err != nil {
 		return QuestView{}, err
 	}
+	if v.forMember != nil {
+		if _, err := s.q.GetFamilyMember(ctx, db.GetFamilyMemberParams{HouseholdID: householdID, ID: *v.forMember}); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return QuestView{}, errForMemberUnknown()
+			}
+			return QuestView{}, fmt.Errorf("get for member: %w", err)
+		}
+	}
 	return s.insert(ctx, householdID, nil, v)
+}
+
+// errForMemberUnknown refuses a for_member_id that is not a member of this
+// household (or of any): the same answer either way, so no id is probed.
+func errForMemberUnknown() error {
+	var v validator
+	v.fail("for_member_id", "is not a member of this household")
+	return v.err()
 }
 
 // Update replaces a quest's editable fields. An omitted StreakBonus keeps
@@ -361,6 +390,13 @@ func (s *QuestService) Create(ctx context.Context, userID, householdID uuid.UUID
 // streak_bonus 0) are then checked against them. When the dates change, only
 // the new end must be today or later (household timezone), and a quest that
 // has schedules cannot become an event quest (422 on event_start_date).
+//
+// A ForMember that is not a member of this household is a 422 on
+// for_member_id, and so is one on a quest that has schedules for any other
+// member (remove those first). Making a quest just for one member returns a
+// hold that member could not have taken to the pool first (another member's,
+// or a shared one): no completion is recorded and no points move. A hold by
+// that member alone is kept.
 func (s *QuestService) Update(ctx context.Context, userID, householdID, questID uuid.UUID, in QuestInput, adminPin string) (QuestView, error) {
 	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
 	if err != nil {
@@ -384,6 +420,19 @@ func (s *QuestService) Update(ctx context.Context, userID, householdID, questID 
 	if _, err := notFoundIfNoRows(qtx.LockHouseholdForRollover(ctx, householdID)); err != nil {
 		return QuestView{}, err
 	}
+	// The for member's row next (household, members, quest), so a removal
+	// of that member cannot commit between this check and the write: the
+	// write's foreign-key check would otherwise wait on the removal's member
+	// lock while the removal waits on this quest's row.
+	forMemberMissing := false
+	if in.ForMember.Set && !in.ForMember.Invalid {
+		if _, err := qtx.LockFamilyMember(ctx, db.LockFamilyMemberParams{HouseholdID: householdID, ID: in.ForMember.Value}); err != nil {
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return QuestView{}, fmt.Errorf("lock for member: %w", err)
+			}
+			forMemberMissing = true
+		}
+	}
 	// The quest's row lock next, in a statement of its own, so the
 	// pending-completion test inside UpdateHouseholdQuest sees a mark-done
 	// that committed while the lock waited: an edit of the dates can never
@@ -398,6 +447,27 @@ func (s *QuestService) Update(ctx context.Context, userID, householdID, questID 
 	v, err := validateQuest(in, today, &existing)
 	if err != nil {
 		return QuestView{}, err
+	}
+	if forMemberMissing {
+		return QuestView{}, errForMemberUnknown()
+	}
+	if v.forMember != nil {
+		n, err := qtx.CountQuestSchedulesForOtherMembers(ctx, db.CountQuestSchedulesForOtherMembersParams{
+			HouseholdID: householdID, QuestID: questID, MemberID: *v.forMember,
+		})
+		if err != nil {
+			return QuestView{}, fmt.Errorf("count quest schedules: %w", err)
+		}
+		if n > 0 {
+			var sv validator
+			sv.fail("for_member_id", "has schedules for other family members; remove them first")
+			return QuestView{}, sv.err()
+		}
+		if _, err := qtx.ReleaseQuestNotForMember(ctx, db.ReleaseQuestNotForMemberParams{
+			HouseholdID: householdID, ID: questID, MemberID: *v.forMember,
+		}); err != nil {
+			return QuestView{}, fmt.Errorf("release quest not for member: %w", err)
+		}
 	}
 	if v.eventStart.Valid && !existing.EventStartDate.Valid {
 		n, err := qtx.CountQuestSchedules(ctx, db.CountQuestSchedulesParams{HouseholdID: householdID, QuestID: questID})
@@ -424,6 +494,7 @@ func (s *QuestService) Update(ctx context.Context, userID, householdID, questID 
 		MaxAge:         v.maxAge,
 		EventStartDate: v.eventStart,
 		EventEndDate:   v.eventEnd,
+		ForMemberID:    v.forMember,
 	}))
 	if err != nil {
 		return QuestView{}, err
@@ -463,7 +534,8 @@ func (s *QuestService) Delete(ctx context.Context, userID, householdID, questID 
 // CopyFromLibrary adds a copy of a library quest to the household. The copy
 // carries the library's name, points, days, notes and streak bonus and
 // remembers its library_id; editing it later never changes the library. The
-// library has no age limits, so the copy is all ages.
+// library has no age limits, so the copy is all ages, and it is for anyone
+// (no for_member_id): library quests are never restricted to a member.
 func (s *QuestService) CopyFromLibrary(ctx context.Context, userID, householdID, libraryID uuid.UUID, adminPin string) (QuestView, error) {
 	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
 		return QuestView{}, err
@@ -500,7 +572,8 @@ func QuestAvailable(q db.HouseholdQuest, now time.Time) bool {
 // ErrQuestTaken; of two concurrent accepts exactly one succeeds. An
 // available quest whose age range leaves the member out (quest_age_eligible,
 // checked in ClaimQuest's own statement) gives ErrAgeRestricted, writes
-// nothing and stays in the pool.
+// nothing and stays in the pool. A quest that is just for another member
+// gives ErrNotForMember, whether or not it is available, and writes nothing.
 func (s *QuestService) Accept(ctx context.Context, userID, householdID, questID uuid.UUID, act MemberAction) (QuestView, error) {
 	if err := s.verifyActingMember(ctx, userID, householdID, act); err != nil {
 		return QuestView{}, err
@@ -540,6 +613,9 @@ func (s *QuestService) Accept(ctx context.Context, userID, householdID, questID 
 	existing, err := notFoundIfNoRows(qtx.GetHouseholdQuestView(ctx, db.GetHouseholdQuestViewParams{HouseholdID: householdID, ID: questID}))
 	if err != nil {
 		return QuestView{}, err
+	}
+	if fm := existing.HouseholdQuest.ForMemberID; fm != nil && *fm != act.MemberID {
+		return QuestView{}, ErrNotForMember
 	}
 	inWindow := (existing.EventState == "none" || existing.EventState == "open") && !existing.EventDone
 	if inWindow && QuestAvailable(existing.HouseholdQuest, time.Now()) && (existing.HouseholdQuest.MinAge.Valid || existing.HouseholdQuest.MaxAge.Valid) {
@@ -905,7 +981,12 @@ func (s *QuestService) insert(ctx context.Context, householdID uuid.UUID, librar
 		MaxAge:         v.maxAge,
 		EventStartDate: v.eventStart,
 		EventEndDate:   v.eventEnd,
+		ForMemberID:    v.forMember,
 	})
+	if v.forMember != nil && isForeignKeyViolation(err) {
+		// The member was removed after Create checked it.
+		return QuestView{}, errForMemberUnknown()
+	}
 	if err != nil {
 		return QuestView{}, fmt.Errorf("create quest: %w", err)
 	}
