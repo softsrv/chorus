@@ -98,6 +98,30 @@ function loadDocuments() {
   ]);
 }
 
+// GitHub's branch-rules snapshot is a few KiB; anything past this cap is not a
+// snapshot this check can trust, so it fails closed instead of buffering it.
+export const maxBodyBytes = 1024 * 1024;
+const bodyTooLarge = `GitHub branch-rules response exceeds ${maxBodyBytes} bytes`;
+
+class BodyTooLarge extends Error {}
+
+async function readBoundedText(body) {
+  if (!body) return '';
+  const reader = body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return new TextDecoder().decode(Buffer.concat(chunks));
+    size += value.byteLength;
+    if (size > maxBodyBytes) {
+      await reader.cancel().catch(() => {});
+      throw new BodyTooLarge(bodyTooLarge);
+    }
+    chunks.push(value);
+  }
+}
+
 async function fetchRules({ repository, token, apiBase, timeoutMs }) {
   if (!token || !/^[\x21-\x7e]+$/.test(token)) throw new Error('missing or invalid GITHUB_TOKEN');
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? '') || repository.split('/').some((part) => part === '.' || part === '..')) {
@@ -114,11 +138,12 @@ async function fetchRules({ repository, token, apiBase, timeoutMs }) {
       signal,
     });
     if (response.status === 200 && !response.headers.has('link') && !response.headers.has('content-range')) {
-      body = await response.text();
+      body = await readBoundedText(response.body);
     } else {
       await response.body?.cancel();
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof BodyTooLarge) throw new Error(bodyTooLarge);
     throw new Error(signal.aborted ? `GitHub branch-rules request/body timed out after ${timeoutMs} ms` : 'GitHub branch-rules request or body read failed');
   }
   if (response.status !== 200) throw new Error(`GitHub branch-rules API returned HTTP ${response.status}; expected 200`);

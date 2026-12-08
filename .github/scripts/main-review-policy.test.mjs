@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { documentedPolicy, run } from './main-review-policy.mjs';
+import { documentedPolicy, maxBodyBytes, run } from './main-review-policy.mjs';
 
 // Keep the API fixtures independent of changes to the real documented values.
 const declaration = 'GitHub review policy for `main`: 0 required approving reviews; code-owner review not required; no configured required reviewers.';
@@ -52,7 +52,7 @@ function jsonRules(rules) {
   };
 }
 
-async function verify(t, respond, overrides) {
+async function withServer(respond, use) {
   const requests = [];
   const server = createServer((request, response) => {
     requests.push({ method: request.method, path: request.url, auth: request.headers.authorization });
@@ -63,23 +63,30 @@ async function verify(t, respond, overrides) {
     server.listen(0, '127.0.0.1', resolve);
   });
   try {
-    const log = t.mock.method(console, 'log', () => {});
-    const error = t.mock.method(console, 'error', () => {});
-    const exit = await run({
-      repository: 'example/chorus', token: fakeToken, documents: [readme, adr],
-      apiBase: `http://127.0.0.1:${server.address().port}`, timeoutMs: 2_000, ...overrides,
-    });
-    return {
-      exit, requests,
-      stdout: log.mock.calls.map((call) => call.arguments.join(' ')).join('\n'),
-      stderr: error.mock.calls.map((call) => call.arguments.join(' ')).join('\n'),
-    };
+    return await use({ apiBase: `http://127.0.0.1:${server.address().port}`, requests });
   } finally {
     await new Promise((resolve) => {
       server.close(resolve);
       server.closeAllConnections();
     });
   }
+}
+
+const runOptions = (apiBase, overrides) => ({
+  repository: 'example/chorus', token: fakeToken, documents: [readme, adr], apiBase, timeoutMs: 2_000, ...overrides,
+});
+
+async function verify(t, respond, overrides) {
+  return withServer(respond, async ({ apiBase, requests }) => {
+    const log = t.mock.method(console, 'log', () => {});
+    const error = t.mock.method(console, 'error', () => {});
+    const exit = await run(runOptions(apiBase, overrides));
+    return {
+      exit, requests,
+      stdout: log.mock.calls.map((call) => call.arguments.join(' ')).join('\n'),
+      stderr: error.mock.calls.map((call) => call.arguments.join(' ')).join('\n'),
+    };
+  });
 }
 
 describe('live main rules comparison', () => {
@@ -195,6 +202,59 @@ describe('authenticated request and verification failures', () => {
       assert.equal(result.requests.length, 1);
     });
   }
+
+  // Valid JSON padded with whitespace: without the cap it would parse and match.
+  const paddedRules = (bytes) => {
+    const json = JSON.stringify([pullRequest()]);
+    return json + ' '.repeat(bytes - Buffer.byteLength(json));
+  };
+  for (const [label, framing] of [['Content-Length', 'length'], ['chunked', 'chunked']]) {
+    it(`rejects an oversized 200 body (${label}) without echoing it`, async (t) => {
+      const result = await verify(t, (_request, response) => {
+        const body = Buffer.from(paddedRules(maxBodyBytes + 1));
+        response.writeHead(200, framing === 'length' ? { 'Content-Length': body.length } : {});
+        if (framing === 'length') return response.end(body);
+        for (let i = 0; i < body.length; i += 64 * 1024) response.write(body.subarray(i, i + 64 * 1024));
+        response.end();
+      });
+      assertCannotVerify(result, new RegExp(`^Cannot verify main review policy: GitHub branch-rules response exceeds ${maxBodyBytes} bytes$`));
+    });
+  }
+
+  it('accepts a 200 body of exactly the byte cap', async (t) => {
+    const result = await verify(t, (_request, response) => {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(paddedRules(maxBodyBytes));
+    });
+    assert.equal(result.exit, 0);
+    assert.equal(result.stderr, '');
+  });
+
+  it('keeps two concurrent verifications independent', async (t) => {
+    const pending = [];
+    const answers = {
+      '/repos/example/chorus/rules/branches/main?per_page=100': [pullRequest()],
+      '/repos/example/other/rules/branches/main?per_page=100': [pullRequest({ required_approving_review_count: 2 })],
+    };
+    await withServer((request, response) => {
+      // Hold every response until both requests are in flight, then answer in reverse order.
+      pending.push(() => jsonRules(answers[request.url])(request, response));
+      if (pending.length === 2) pending.reverse().forEach((answer) => answer());
+    }, async ({ apiBase, requests }) => {
+      const log = t.mock.method(console, 'log', () => {});
+      const error = t.mock.method(console, 'error', () => {});
+      const exits = await Promise.all([
+        run(runOptions(apiBase)),
+        run(runOptions(apiBase, { repository: 'example/other' })),
+      ]);
+      assert.deepEqual(exits, [0, 1]);
+      assert.equal(requests.length, 2);
+      assert.equal(log.mock.calls.length, 1);
+      assert.match(log.mock.calls[0].arguments.join(' '), /matches GitHub branch rules/);
+      assert.equal(error.mock.calls.length, 1);
+      assert.match(error.mock.calls[0].arguments.join(' '), /required_approving_review_count: expected 0, actual 2/);
+    });
+  });
 
   it('rejects malformed JSON without echoing it', async (t) => {
     const result = await verify(t, (_request, response) => response.end(`RAW_FIXTURE ${fakeToken}`));
