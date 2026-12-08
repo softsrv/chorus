@@ -20,6 +20,21 @@ jobs:
   # The checks run as parallel jobs; `ci` at the end is the single gate the
   # "main merge gate" ruleset requires, so keep that job name.
 
+  # Report drift separately; this job is not part of the merge or shipping gate.
+  main-review-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Verify documented main review policy
+        run: node .github/scripts/main-review-policy.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
   # Static checks. Full history only for the gitleaks history scan.
   lint:
     runs-on: ubuntu-latest
@@ -83,6 +98,7 @@ jobs:
         with:
           node-version: 22
       - run: make test-js
+      - run: make test-ci-scripts
 
   integration:
     runs-on: ubuntu-latest
