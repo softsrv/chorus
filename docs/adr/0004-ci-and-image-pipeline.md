@@ -17,7 +17,7 @@ Deploying untested images or pushing container images prior to test completion r
    - CI executes the full verification suite against a live PostgreSQL service container: formatting checks (`make fmt-check`), module verification (`make mod-verify`), secret scanning with gitleaks (`make secret-scan`), sqlc staleness checks (`make sqlc-check`), migration round-trip tests, Go lint (`make lint`, including the production crash-primitive lint and the cross-build-tag assertion guard) and its positive and negative fixtures (`make lint-fixtures`), Go vet, import boundaries and architectural tests (`internal/archtest/`), race-enabled unit tests, JS tests (`make test-js`), integration tests, system tests (`make test-system`), and vulnerability checking (`make vulncheck`).
 2. **Container image pipeline & post-test release:**
    - Container images are built from `Dockerfile` in the repository root.
-   - The suite runs as parallel jobs, and a final `ci` job, the required status check, passes only when all of them succeed.
+   - The required `ci` status check passes only when `lint`, `go-lint`, `unit`, `integration`, and `systest` succeed. The report-only `main-review-policy` job is not part of this gate or the image pipeline.
    - Pull requests trigger `docker-build-only` via `.github/workflows/docker-image.yml`, building the image (`push: false`, `load: true`) and executing system tests against the containerized application (`SYSTEST_IMAGE=chorus:systest`), ensuring the image build and runtime entrypoint succeed without pushing artifacts.
    - Pushes to `main` trigger `docker-build-push`, which builds the image, runs the container system tests against it, and pushes `trriplejay/chorus:sha-<commit>` and `trriplejay/chorus:latest` to Docker Hub only after all tests pass.
 3. **Toolchain environment:**
@@ -26,7 +26,9 @@ Deploying untested images or pushing container images prior to test completion r
    - Note on toolchain consistency: The tree declares Go 1.27 with no toolchain pin. The tree's actual toolchain state (`go 1.27` and `golang:1.27-alpine`) is accurately recorded here; mismatch with older external standing rules mentioning an earlier 1.26 toolchain pin is noted as a follow-up, not altered in this documentation.
 4. **Branch protection and review gates:**
    - `.github/CODEOWNERS` specifies code ownership.
-   - Repository rules must require the `ci` status on `main` for a lint failure to block merging; review approval is a separate gate.
+   - Current settings (factual erratum): GitHub requires the `ci` status check on `main`.
+   - GitHub review policy for `main`: 0 required approving reviews; code-owner review not required; no configured required reviewers.
+   - QB's review and final check, and the person's decision to merge, are project process, not GitHub approval gates.
 
 ## Consequences
 

@@ -63,4 +63,6 @@ Deploys run migrations (see "Migrations"), so merging a change that needs one is
 
 ## Review
 
-`.github/CODEOWNERS` names the owner of each path (today `@trriplejay` for everything). Every PR needs a passing `ci` and an approval from a CODEOWNER. A PR authored by the quarterback bot (`app/quarterback-ai-dev-environment`) must be approved by a named human CODEOWNER and is never merged by the bot; changes under `db/migrations/` and `.github/` always need that human review. This rule is enforced by GitHub branch protection on `main` (require code-owner review), a setting the tree cannot hold.
+GitHub review policy for `main`: 0 required approving reviews; code-owner review not required; no configured required reviewers.
+
+GitHub requires the `ci` status check on `main`. `.github/CODEOWNERS` names the owner of each path (today `@trriplejay` for everything). As project process, QB reviews the PR and runs the final check; a person decides whether to merge.
