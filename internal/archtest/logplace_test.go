@@ -265,11 +265,11 @@ func logsSection(readme string) (string, bool) {
 // codeTexts returns what a reader can copy from the markdown: each code
 // span's content and each line of a code block, trimmed. HTML comments and
 // prose are not copyable values, so they are not returned.
-func codeTexts(md string) map[string]bool {
+func codeTexts(md string) (map[string]bool, error) {
 	src := []byte(md)
 	doc := goldmark.New().Parser().Parse(text.NewReader(src))
 	out := map[string]bool{}
-	_ = mdast.Walk(doc, func(n mdast.Node, entering bool) (mdast.WalkStatus, error) {
+	err := mdast.Walk(doc, func(n mdast.Node, entering bool) (mdast.WalkStatus, error) {
 		if !entering {
 			return mdast.WalkContinue, nil
 		}
@@ -296,7 +296,7 @@ func codeTexts(md string) map[string]bool {
 		}
 		return mdast.WalkContinue, nil
 	})
-	return out
+	return out, err
 }
 
 // checkLogPlace returns one problem per way the README Logs section, the
@@ -312,7 +312,10 @@ func checkLogPlace(units []deployUnit, ciYAML, readme, mainGo string) []string {
 	if !ok {
 		return append(problems, "README.md has no \"### Logs\" section under Deploying (Cloud Run)")
 	}
-	code := codeTexts(section)
+	code, err := codeTexts(section)
+	if err != nil {
+		return append(problems, fmt.Sprintf("README Logs section cannot be walked as markdown: %v", err))
+	}
 	declared := map[string]bool{}
 	for _, u := range units {
 		declared[u.label()+"="+u.name] = true
