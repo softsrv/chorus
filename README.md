@@ -53,7 +53,7 @@ Migration `000028_google_calendar_failure_metadata` also requires a no-overlap d
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the full test suite and system tests against Postgres on pushes to `main` and on every pull request, as parallel jobs (`lint`, `go-lint`, `unit`, `integration`, `systest`) gated by a final `ci` job, which is the required status check. The PR image build runs alongside them; the `main` image build and push waits for `ci`. CI runs gitleaks via `make secret-scan` and `.gitleaks.toml` holds the dev/test allowlist. Fixtures and config must use obviously fake values or be added to `.gitleaks.toml` on purpose. Both image jobs (PR build-only and `main` build-push) run the system tests against the built image beside Postgres and a capture SMTP server. Passing merges to `main` push the tested image (`trriplejay/chorus:latest` and `trriplejay/chorus:sha-<commit>`) to Docker Hub only after they pass. The repo needs the secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD` (a Docker Hub access token).
 
-The separate `main-review-policy` job runs on the same events and reports if the documented review policy disagrees with GitHub's live rules for `main`, or if it cannot verify them. Its result does not gate merges, image pushes, or deploys.
+The separate `main-review-policy` job runs on the same events. It compares the documented approval count, code-owner review requirement, and whether required reviewers are configured with the active pull-request rules returned by GitHub's branch-rules API for `main`. It reports drift or an inability to verify those rules. It does not verify classic branch protection or required status checks, and its result does not gate merges, image pushes, or deploys.
 
 ## Deploying (Cloud Run)
 

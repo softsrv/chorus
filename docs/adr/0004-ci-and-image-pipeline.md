@@ -14,7 +14,7 @@ Deploying untested images or pushing container images prior to test completion r
 
 1. **Automated CI gating:**
    - GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and push to `main`.
-   - CI executes the full verification suite against a live PostgreSQL service container: formatting checks (`make fmt-check`), module verification (`make mod-verify`), secret scanning with gitleaks (`make secret-scan`), sqlc staleness checks (`make sqlc-check`), migration round-trip tests, Go lint (`make lint`, including the production crash-primitive lint and the cross-build-tag assertion guard) and its positive and negative fixtures (`make lint-fixtures`), Go vet, import boundaries and architectural tests (`internal/archtest/`), race-enabled unit tests, JS tests (`make test-js`), integration tests, system tests (`make test-system`), and vulnerability checking (`make vulncheck`).
+   - CI executes the full verification suite against a live PostgreSQL service container: formatting checks (`make fmt-check`), module verification (`make mod-verify`), secret scanning with gitleaks (`make secret-scan`), sqlc staleness checks (`make sqlc-check`), migration round-trip tests, Go lint (`make lint`, including the production crash-primitive lint and the cross-build-tag assertion guard) and its positive and negative fixtures (`make lint-fixtures`), Go vet, import boundaries and architectural tests (`internal/archtest/`), race-enabled unit tests, JS tests (`make test-js`), offline CI script tests (`make test-ci-scripts`, run in the required `unit` job), integration tests, system tests (`make test-system`), and vulnerability checking (`make vulncheck`).
 2. **Container image pipeline & post-test release:**
    - Container images are built from `Dockerfile` in the repository root.
    - The required `ci` status check passes only when `lint`, `go-lint`, `unit`, `integration`, and `systest` succeed. The report-only `main-review-policy` job is not part of this gate or the image pipeline.
@@ -39,7 +39,7 @@ Deploying untested images or pushing container images prior to test completion r
 ## Enforced by
 
 - `.github/workflows/ci.yml`: check jobs `lint`, `go-lint` (`Go lint` step, with a 10-minute timeout), `unit`, `integration`, `systest`; the `ci` gate job (required status check, passes only if every check job succeeds); `docker-build-push` (needs `ci`); `docker-build-only`
-- `.github/workflows/ci.yml`: report-only job `main-review-policy` runs `.github/scripts/main-review-policy.mjs` to detect drift between the documented and live GitHub review policy for `main`; its result does not gate merges or shipping.
+- `.github/workflows/ci.yml`: report-only job `main-review-policy` runs `.github/scripts/main-review-policy.mjs` to compare the documented approval count, code-owner review requirement, and whether required reviewers are configured with the active pull-request rules returned by GitHub's branch-rules API for `main`. It reports drift or an inability to verify those rules. It does not verify classic branch protection or required status checks, and its result does not gate merges or shipping.
 - `.github/workflows/docker-image.yml`: `build` job, `System tests (Docker image)` step
 - `internal/archtest/codeowners_test.go`: `TestCodeowners`
 - `internal/archtest/doclinks_test.go`: `TestMarkdownLinksResolve` fails on any relative inline link in a git-tracked `.md` file, including one wrapped across lines (outside code spans and fenced blocks) whose target file or directory does not exist
