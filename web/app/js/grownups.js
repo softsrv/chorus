@@ -1,7 +1,7 @@
 import { ApiError, api, session } from './api.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { avatar, brand, confirmSheet, empty, errorText, loading, pinPad, sectionHead, sheet, toast } from './ui.js';
-import { addDays, ageRangeText, agoText, comboQuests, dateRangeText, eventWindowText, formatQuestNotes, isEvent, localToday, parseAgeLimit, parseQuestNotes, plural, questIcon, questNotesLength, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
+import { addDays, ageRangeText, agoText, comboQuests, dateRangeText, eventWindowText, formatQuestNotes, forMemberPlan, isEvent, localToday, parseAgeLimit, parseQuestNotes, plural, questIcon, questNotesLength, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
 import { adminHeaders, memberById, store } from './store.js';
 import { signOut } from './auth.js';
 import { go } from './nav.js';
@@ -489,6 +489,8 @@ async function questsTab(ctx) {
       const left = (q.ineligible_member_ids || []).map(memberById).filter(Boolean).map((x) => x.name);
       if (left.length) kind += ` (not ${left.join(', ')})`;
     }
+    const forWho = q.for_member_id && memberById(q.for_member_id);
+    if (forWho) kind += ` · 👤 Just for ${forWho.name}`;
     return h('div', { class: 'gu-item' },
       h('div', { class: 'gi-icon' }, emoji(questIcon(q.name))),
       h('div', { class: 'gi-body' },
@@ -682,7 +684,27 @@ function questSheet(q, ctx) {
   const shareBox = h('input', { type: 'checkbox', checked: Boolean(q?.shareable) });
   const shareable = h('label', { class: 'check' }, shareBox, 'Team quest (kids can do it together)');
   const teamwork = field('Teamwork bonus', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(q?.teamwork_bonus ?? 0) }), 'Extra stars each teammate gets.');
-  const syncTeam = () => teamwork.classList.toggle('hidden', !shareBox.checked);
+  // Just for: each picked kid gets their own copy that only they see and
+  // can pick. A team quest is for everyone, so the two exclude each other.
+  const picked = new Set(q?.for_member_id ? [q.for_member_id] : []);
+  const picks = store.members.map((m) => {
+    const b = h('button', { class: 'pick', type: 'button', attrs: { 'aria-pressed': String(picked.has(m.id)) } }, avatar(m, 's'), h('span', { text: m.name }), h('span', { class: 'pick-tick', text: '✓', attrs: { 'aria-hidden': 'true' } }));
+    b.addEventListener('click', () => { if (picked.has(m.id)) picked.delete(m.id); else picked.add(m.id); b.setAttribute('aria-pressed', String(picked.has(m.id))); syncTeam(); });
+    return b;
+  });
+  const forErr = h('div', { class: 'field-error', attrs: { 'aria-live': 'polite' } });
+  const forNote = h('div', { class: 'tiny muted' });
+  const forWho = h('div', { class: `field${picks.length ? '' : ' hidden'}`, attrs: { role: 'group', 'aria-label': 'Just for' } },
+    h('span', { class: 'field-label', text: 'Just for (optional)' }), h('div', { class: 'pick-list' }, picks), forNote, forErr);
+  forWho.setError = (msg) => { forErr.textContent = msg || ''; };
+  const syncTeam = () => {
+    teamwork.classList.toggle('hidden', !shareBox.checked);
+    shareBox.disabled = picked.size > 0;
+    picks.forEach((b) => { b.disabled = shareBox.checked; });
+    forNote.textContent = shareBox.checked ? 'A team quest is for everyone.'
+      : picked.size > 1 ? 'Each kid gets their own copy that only they can see.'
+        : picked.size ? 'Only this kid can see and pick it.' : 'Leave blank so anyone can pick it.';
+  };
   shareBox.addEventListener('change', syncTeam);
   syncTeam();
   // Special event: one-time, on a date or a range (household-local days).
@@ -738,10 +760,10 @@ function questSheet(q, ctx) {
   const ages = h('div', { class: 'stack' },
     h('div', { class: 'grid-2' }, minAge, maxAge),
     h('div', { class: 'tiny muted', text: 'Only kids in this age range can pick it. Leave both blank for all ages. Kids with no birthday set can always pick it.' }));
-  const fields = { name, points, repeat_days: repeat, notes, streak_bonus: streak, teamwork_bonus: teamwork, min_age: minAge, max_age: maxAge, event_start_date: eventStart, event_end_date: eventEnd };
+  const fields = { name, points, repeat_days: repeat, notes, streak_bonus: streak, teamwork_bonus: teamwork, min_age: minAge, max_age: maxAge, event_start_date: eventStart, event_end_date: eventEnd, for_member_id: forWho };
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: q ? 'Save quest' : 'Add quest' });
   const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } },
-    name, eventToggle, eventDates, h('div', { class: 'grid-2' }, points, repeat), notes, rewards, h('div', { class: 'grid-2' }, streak, h('div', { class: 'stack' }, shareable, teamwork)), ages, save);
+    name, eventToggle, eventDates, h('div', { class: 'grid-2' }, points, repeat), notes, rewards, h('div', { class: 'grid-2' }, streak, h('div', { class: 'stack' }, shareable, teamwork)), forWho, ages, save);
   const s = sheet({ title: q ? 'Edit quest' : 'New quest', body: form });
   name.querySelector('input').focus();
 
@@ -777,19 +799,29 @@ function questSheet(q, ctx) {
       // A blank last day means a single day: the API wants both dates.
       event_end_date: isEv ? (endIn.value || start) : null,
     };
+    const plan = forMemberPlan(q?.for_member_id, [...picked]);
+    body.for_member_id = plan.keep;
     try {
       if (q) await admin('PUT', hpath(`/quests/${q.id}`), body);
       else await admin('POST', hpath('/quests'), body);
-      toast(q ? 'Quest saved!' : `${questIcon(body.name)} ${body.name} added!`, 'good');
-      s.close();
-      ctx.rerender();
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {
         let shown = false;
         for (const [k, msg] of Object.entries(err.fields)) if (fields[k]) { fields[k].setError(msg); shown = true; }
         if (!shown) toast(errorText(err), 'error');
       } else toast(errorText(err), 'error');
+      return;
     }
+    // One copy for each other picked kid. The first write is already saved,
+    // so a copy that fails is named and the list is refreshed anyway.
+    const failed = [];
+    for (const id of plan.copies) {
+      try { await admin('POST', hpath('/quests'), { ...body, for_member_id: id }); } catch { failed.push(memberById(id)?.name || 'a kid'); }
+    }
+    if (failed.length) toast(`Saved, but couldn’t add a copy for ${failed.join(', ')}. Try again.`, 'error');
+    else toast(q ? 'Quest saved!' : `${questIcon(body.name)} ${body.name} added!`, 'good');
+    s.close();
+    ctx.rerender();
   }
 }
 

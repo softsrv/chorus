@@ -50,8 +50,9 @@ type Querier interface {
 	// instant, or the moment a schedule for today is stored), under ClaimQuest's
 	// rules: the quest is not held, not resting (available_at at or before now),
 	// an event quest is inside its window at now (quest_event_state) and not
-	// done (completed_at, the stored completion marker, is NULL: see ClaimQuest)
-	// and the member, read only from this household, is within its age range. The
+	// done (completed_at, the stored completion marker, is NULL: see ClaimQuest),
+	// a quest that is just for one member is for this member, and the member,
+	// read only from this household, is within its age range. The
 	// quest is left as Accept leaves it: claimed_by and claimed_at set,
 	// claim_expires_at the household-local midnight ending the day of now. No row
 	// when the quest is not free. The caller holds the household's member locks.
@@ -99,6 +100,8 @@ type Querier interface {
 	// the quest's age range (quest_age_eligible, in the household's timezone: no
 	// birthday or no limits always pass), read only from this household's
 	// members; a member out of range, or not in this household, gets no row.
+	// A quest that is just for one member (for_member_id) can be claimed only by
+	// that member.
 	// An event quest is claimable only inside its window (quest_event_state at
 	// NOW() is 'none' or 'open') and only while it is not done: completed_at,
 	// the stored marker of a completion that closed it, must be NULL. available_at
@@ -118,6 +121,8 @@ type Querier interface {
 	CountHouseholdQuestsByIDs(ctx context.Context, arg CountHouseholdQuestsByIDsParams) (int64, error)
 	// How many schedules, one-off or repeated, the household has for one quest.
 	CountQuestSchedules(ctx context.Context, arg CountQuestSchedulesParams) (int64, error)
+	// How many of one quest's schedules are for a member other than member_id.
+	CountQuestSchedulesForOtherMembers(ctx context.Context, arg CountQuestSchedulesForOtherMembersParams) (int64, error)
 	CountRecentPasswordResetsByEmail(ctx context.Context, email string) (int64, error)
 	CountRecentVerificationCodesByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
 	CreateFamilyMember(ctx context.Context, arg CreateFamilyMemberParams) (FamilyMember, error)
@@ -129,6 +134,8 @@ type Querier interface {
 	// min_age and max_age are the quest's inclusive age limits; NULL is no limit
 	// on that side. event_start_date and event_end_date are the household-local
 	// dates of a special event quest, both or neither (the table's CHECKs).
+	// for_member_id is the one member the quest is for, NULL for anyone; its
+	// composite key keeps it inside the household.
 	CreateHouseholdQuest(ctx context.Context, arg CreateHouseholdQuestParams) (HouseholdQuest, error)
 	CreateHouseholdReward(ctx context.Context, arg CreateHouseholdRewardParams) (HouseholdReward, error)
 	// Scheduled quests: the admin's one-off and repeated schedules and the per-household
@@ -139,7 +146,8 @@ type Querier interface {
 	// members. The quest and the member are read only from this household: a
 	// quest or member of another household (or none) matches no row and nothing
 	// is written, and neither does an event quest (event_start_date set): event
-	// quests are never scheduled. Returns the schedule with the quest's and member's names.
+	// quests are never scheduled. A quest that is just for one member
+	// (for_member_id) is only scheduled for that member. Returns the schedule with the quest's and member's names.
 	CreateQuestSchedule(ctx context.Context, arg CreateQuestScheduleParams) (CreateQuestScheduleRow, error)
 	// A member's request to redeem a reward, waiting for the administrator, with
 	// the reward's description and cost snapshotted. A request for a reward the
@@ -303,7 +311,8 @@ type Querier interface {
 	// and the schedule stores no interval. schedule_id, when set, narrows it to
 	// that one schedule. A schedule of an event quest (event_start_date set) is
 	// never due: a stale row, left from before the quest became an event or
-	// written around the service, is inert. Of several schedules of one quest the one with the
+	// written around the service, is inert. Neither is a schedule for a member
+	// other than the one a just-for quest is for (for_member_id). Of several schedules of one quest the one with the
 	// latest date wins (then the earliest created): after missed midnights the
 	// claim is for local_date, so the schedule nearest it is the one assigned and
 	// a one-off dated on an earlier missed day ends with its day.
@@ -595,6 +604,14 @@ type Querier interface {
 	// locked after the caller's lock on the member row (member first). No
 	// points move.
 	ReleaseMemberQuests(ctx context.Context, arg ReleaseMemberQuestsParams) error
+	// Before an edit makes a quest just for member_id: a hold that member could
+	// not have taken goes back to the pool, exactly as the end-of-day rule leaves
+	// it (holder, claimed_at, done_at and claim_expires_at cleared, every
+	// participant dropped). That is a hold by another member, or a shared hold
+	// (a quest that is just for one member is never shared). A hold by member_id
+	// alone is kept. No completion is recorded, no points move and available_at
+	// is left as it is. The caller holds the quest's row lock.
+	ReleaseQuestNotForMember(ctx context.Context, arg ReleaseQuestNotForMemberParams) (int64, error)
 	RenameFamilyMember(ctx context.Context, arg RenameFamilyMemberParams) (FamilyMember, error)
 	ResetLoginAttempts(ctx context.Context, id uuid.UUID) error
 	RevokeAllUserRefreshTokens(ctx context.Context, userID uuid.UUID) error
@@ -641,7 +658,8 @@ type Querier interface {
 	// teamwork_bonus applies from the next approval: a pending completion is
 	// paid from the quest as it stands when it is approved. A new age range
 	// applies from the next accept or share: a member who already holds or is on
-	// the quest keeps it.
+	// the quest keeps it. A new for_member_id applies from the next accept; the
+	// caller first releases a hold it no longer allows (ReleaseQuestNotForMember).
 	//
 	// When the event dates change (the stored pair IS DISTINCT FROM the new
 	// one), the quest's done state follows them:

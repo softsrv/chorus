@@ -164,6 +164,8 @@ type questJSON struct {
 	EventEndDate     *string     `json:"event_end_date"`
 	EventState       string      `json:"event_state"`
 	EventDone        bool        `json:"event_done"`
+	// ForMemberID is the one member the quest is for; null is anyone.
+	ForMemberID *uuid.UUID `json:"for_member_id"`
 	// IneligibleMemberIDs are the household's members outside the quest's
 	// age range today; never a birthday or an age.
 	IneligibleMemberIDs []uuid.UUID `json:"ineligible_member_ids"`
@@ -209,6 +211,7 @@ func toQuest(v app.QuestView) questJSON {
 		EventEndDate:     datePtr(q.EventEndDate),
 		EventState:       v.EventState,
 		EventDone:        v.EventDone,
+		ForMemberID:      q.ForMemberID,
 
 		IneligibleMemberIDs: ineligible,
 	}

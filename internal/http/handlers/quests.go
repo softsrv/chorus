@@ -51,6 +51,7 @@ func NewQuestHandler(svc questServicer) *QuestHandler {
 // An absent shareable is false. min_age and max_age are raw too; absent or
 // null is no limit on that side. event_start_date and event_end_date are raw
 // too: absent, null or a YYYY-MM-DD string (see app.QuestInput).
+// for_member_id is raw too: absent or null is anyone, else a member id.
 type questRequest struct {
 	Name          string          `json:"name"`
 	Points        json.RawMessage `json:"points"`
@@ -64,6 +65,8 @@ type questRequest struct {
 
 	EventStartDate json.RawMessage `json:"event_start_date"`
 	EventEndDate   json.RawMessage `json:"event_end_date"`
+
+	ForMemberID json.RawMessage `json:"for_member_id"`
 }
 
 func (req questRequest) toInput() app.QuestInput {
@@ -80,7 +83,26 @@ func (req questRequest) toInput() app.QuestInput {
 
 		EventStartDate: dateField(req.EventStartDate),
 		EventEndDate:   dateField(req.EventEndDate),
+
+		ForMember: idField(req.ForMemberID),
 	}
+}
+
+// idField reads an optional JSON id: no key or null is unset, a UUID string
+// is its Value, anything else is Invalid.
+func idField(raw json.RawMessage) app.IDField {
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return app.IDField{}
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return app.IDField{Set: true, Invalid: true}
+	}
+	id, err := uuid.Parse(s)
+	if err != nil {
+		return app.IDField{Set: true, Invalid: true}
+	}
+	return app.IDField{Set: true, Value: id}
 }
 
 // dateField reads an optional JSON date: no key is absent, null is null, a

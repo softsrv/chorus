@@ -152,6 +152,7 @@ type HouseholdQuest struct {
 	ClaimExpiresAt pgtype.Timestamptz `json:"claim_expires_at"`
 	EventStartDate pgtype.Date        `json:"event_start_date"`
 	EventEndDate   pgtype.Date        `json:"event_end_date"`
+	ForMemberID    *uuid.UUID         `json:"for_member_id"`
 }
 
 type HouseholdQuestParticipant struct {

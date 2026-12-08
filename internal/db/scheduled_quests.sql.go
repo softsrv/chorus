@@ -30,6 +30,26 @@ func (q *Queries) CountQuestSchedules(ctx context.Context, arg CountQuestSchedul
 	return count, err
 }
 
+const countQuestSchedulesForOtherMembers = `-- name: CountQuestSchedulesForOtherMembers :one
+SELECT count(*) FROM quest_schedules
+WHERE household_id = $1 AND quest_id = $2
+  AND member_id <> $3::uuid
+`
+
+type CountQuestSchedulesForOtherMembersParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	QuestID     uuid.UUID `json:"quest_id"`
+	MemberID    uuid.UUID `json:"member_id"`
+}
+
+// How many of one quest's schedules are for a member other than member_id.
+func (q *Queries) CountQuestSchedulesForOtherMembers(ctx context.Context, arg CountQuestSchedulesForOtherMembersParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countQuestSchedulesForOtherMembers, arg.HouseholdID, arg.QuestID, arg.MemberID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createQuestSchedule = `-- name: CreateQuestSchedule :one
 
 WITH ins AS (
@@ -39,6 +59,7 @@ WITH ins AS (
     JOIN family_members m ON m.household_id = q.household_id
     WHERE q.household_id = $4::uuid AND q.id = $5::uuid
       AND q.event_start_date IS NULL
+      AND (q.for_member_id IS NULL OR q.for_member_id = m.id)
       AND m.id = $6::uuid
     RETURNING id, household_id, quest_id, member_id, start_date, repeat, created_at
 )
@@ -78,7 +99,8 @@ type CreateQuestScheduleRow struct {
 // members. The quest and the member are read only from this household: a
 // quest or member of another household (or none) matches no row and nothing
 // is written, and neither does an event quest (event_start_date set): event
-// quests are never scheduled. Returns the schedule with the quest's and member's names.
+// quests are never scheduled. A quest that is just for one member
+// (for_member_id) is only scheduled for that member. Returns the schedule with the quest's and member's names.
 func (q *Queries) CreateQuestSchedule(ctx context.Context, arg CreateQuestScheduleParams) (CreateQuestScheduleRow, error) {
 	row := q.db.QueryRow(ctx, createQuestSchedule,
 		arg.ID,
@@ -249,6 +271,7 @@ WHERE s.household_id = $1::uuid
   AND ($4::uuid IS NULL OR s.id = $4::uuid)
   AND q.event_start_date IS NULL
   AND q.claimed_by IS NULL
+  AND (q.for_member_id IS NULL OR q.for_member_id = s.member_id)
   AND (q.available_at IS NULL OR q.available_at <= $5::timestamptz)
   AND quest_age_eligible(m.birthday, h.timezone, q.min_age, q.max_age)
 ORDER BY s.quest_id, s.start_date DESC, s.created_at, s.id
@@ -282,7 +305,8 @@ type ListDueSchedulesRow struct {
 // and the schedule stores no interval. schedule_id, when set, narrows it to
 // that one schedule. A schedule of an event quest (event_start_date set) is
 // never due: a stale row, left from before the quest became an event or
-// written around the service, is inert. Of several schedules of one quest the one with the
+// written around the service, is inert. Neither is a schedule for a member
+// other than the one a just-for quest is for (for_member_id). Of several schedules of one quest the one with the
 // latest date wins (then the earliest created): after missed midnights the
 // claim is for local_date, so the schedule nearest it is the one assigned and
 // a one-off dated on an earlier missed day ends with its day.

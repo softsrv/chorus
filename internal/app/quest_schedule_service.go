@@ -59,7 +59,9 @@ type QuestSchedule struct {
 // not YYYY-MM-DD, or one before today in the household's timezone is a
 // ValidationError on "date". A quest or member not in this household is
 // ErrNotFound and nothing is written. A special event quest is a
-// ValidationError on "quest_id": event quests are never scheduled.
+// ValidationError on "quest_id": event quests are never scheduled. A quest
+// that is just for one member (for_member_id) scheduled for another member is
+// a ValidationError on "member_id".
 //
 // A schedule for today, made after the household already rolled over today,
 // is assigned at once under the rollover's rules (a held or resting quest
@@ -105,6 +107,13 @@ func (s *QuestScheduleService) Schedule(ctx context.Context, userID, householdID
 	}
 	if quest.EventStartDate.Valid {
 		v.fail("quest_id", "is a special event quest and can't be scheduled")
+		return QuestSchedule{}, v.err()
+	}
+	// A quest that is just for one member is scheduled only for them. The
+	// household lock above serializes this with an edit of the restriction;
+	// CreateQuestSchedule refuses a mismatch too.
+	if fm := quest.ForMemberID; fm != nil && *fm != in.MemberID {
+		v.fail("member_id", "this quest is just for another family member")
 		return QuestSchedule{}, v.err()
 	}
 	id, err := uuid.NewV7()

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/softsrv/chorus/internal/db"
@@ -13,7 +14,8 @@ import (
 
 // validQuest is a QuestInput that passed validateQuest. A library copy
 // leaves shareable false and teamworkBonus 0; its streakBonus is the
-// library's default; its minAge and maxAge are unset (all ages).
+// library's default; its minAge and maxAge are unset (all ages) and its
+// forMember nil (anyone).
 type validQuest struct {
 	name          string
 	points        int32
@@ -26,6 +28,7 @@ type validQuest struct {
 	maxAge        pgtype.Int4
 	eventStart    pgtype.Date
 	eventEnd      pgtype.Date
+	forMember     *uuid.UUID
 }
 
 // validateQuest checks every field and reports each bad one: name 1-200
@@ -36,6 +39,8 @@ type validQuest struct {
 // or a whole number >= 0, and min_age not above max_age when both are set.
 // Event dates follow validator.eventDates (today is the household-local date
 // as a UTC-midnight time; stored is the quest being updated, nil on Create),
+// for_member_id absent or null (anyone) or a UUID, and never together with
+// shareable (whether it names a member of the household is the caller's check),
 // and a special event quest needs repeat_days 1 and streak_bonus 0; an
 // omitted streak_bonus on Update is the stored one when that is checked.
 func validateQuest(in QuestInput, today time.Time, stored *db.HouseholdQuest) (validQuest, error) {
@@ -65,6 +70,15 @@ func validateQuest(in QuestInput, today time.Time, stored *db.HouseholdQuest) (v
 	}
 	if out.minAge.Valid && out.maxAge.Valid && out.minAge.Int32 > out.maxAge.Int32 {
 		v.fail("max_age", "Minimum age can't be above the maximum age.")
+	}
+	switch {
+	case in.ForMember.Invalid:
+		v.fail("for_member_id", "must be a family member id")
+	case in.ForMember.Set && out.shareable:
+		v.fail("for_member_id", "can't be set on a shareable quest")
+	case in.ForMember.Set:
+		id := in.ForMember.Value
+		out.forMember = &id
 	}
 	if out.teamworkBonus > 0 && !out.shareable {
 		v.fail("teamwork_bonus", "needs shareable")
