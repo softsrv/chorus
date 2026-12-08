@@ -39,6 +39,7 @@ Deploying untested images or pushing container images prior to test completion r
 ## Enforced by
 
 - `.github/workflows/ci.yml`: check jobs `lint`, `go-lint` (`Go lint` step, with a 10-minute timeout), `unit`, `integration`, `systest`; the `ci` gate job (required status check, passes only if every check job succeeds); `docker-build-push` (needs `ci`); `docker-build-only`
+- `.github/workflows/ci.yml`: report-only job `main-review-policy` runs `.github/scripts/main-review-policy.mjs` to detect drift between the documented and live GitHub review policy for `main`; its result does not gate merges or shipping.
 - `.github/workflows/docker-image.yml`: `build` job, `System tests (Docker image)` step
 - `internal/archtest/codeowners_test.go`: `TestCodeowners`
 - `internal/archtest/doclinks_test.go`: `TestMarkdownLinksResolve` fails on any relative inline link in a git-tracked `.md` file, including one wrapped across lines (outside code spans and fenced blocks) whose target file or directory does not exist

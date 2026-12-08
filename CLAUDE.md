@@ -15,12 +15,13 @@ make app              # Just the app container, foreground, hot reload (Ctrl-C s
 make run              # One-off app container without hot reload
 make test             # Unit tests (-race)
 make test-js          # Web client unit tests (runs node --test over every web/jstest/*.test.mjs; needs Node 22+)
+make test-ci-scripts   # Offline CI script tests (needs Node 22+ and Mike Farah yq v4 on PATH)
 make test-integration # Migrates chorus_test, runs round-trip test, then runs integration tests
 make test-system      # Migrates chorus_test, builds the stylesheet (make tailwind; needs tailwindcss), runs system tests against the built binary
 make test-system-image # Runs system tests against the built Docker image (Linux-only: host networking)
 make boundaries       # Boundary check (internal/archtest)
 make secret-scan      # Pinned gitleaks full-history scan (--redact) against .gitleaks.toml
-make check            # boundaries + fmt-check + lint + lint-fixtures + sqlc-check + mod-verify + vet + unit + JS (web JS unit) + integration + system tests (test-system) + govulncheck + secret-scan (what CI's `ci` job runs)
+make check            # boundaries + fmt-check + lint + lint-fixtures + sqlc-check + mod-verify + vet + unit + web JS + offline CI script tests + integration + system tests (test-system) + govulncheck + secret-scan (the required CI checks)
 make lint             # Pinned golangci-lint + production type-assertion guard
 make lint-fixtures    # Prove the Go lint gate accepts checked code and rejects known violations
 make vet / fmt

@@ -14,7 +14,7 @@ function ownedSection(document, start, end, name) {
 }
 
 function readPolicy(lines, name) {
-  const declarations = lines.filter((line) => line.startsWith(policyPrefix));
+  const declarations = lines.filter((line) => line.trimStart().startsWith(policyPrefix));
   const match = declarations.length === 1 && policyLine.exec(declarations[0]);
   if (!match || !Number.isSafeInteger(Number(match[1]))) {
     throw new Error(`${name}: expected exactly one valid GitHub review policy line`);

@@ -98,6 +98,7 @@ jobs:
         with:
           node-version: 22
       - run: make test-js
+      - run: make test-ci-scripts
 
   integration:
     runs-on: ubuntu-latest

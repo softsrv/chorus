@@ -1,29 +1,33 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { documentedPolicy, run } from './main-review-policy.mjs';
 
-const [readme, adr] = await Promise.all([
-  readFile(new URL('../../README.md', import.meta.url), 'utf8'),
-  readFile(new URL('../../docs/adr/0004-ci-and-image-pipeline.md', import.meta.url), 'utf8'),
-]);
-const declaration = /^GitHub review policy for `main`: .+$/m.exec(readme)?.[0];
+// Keep the API fixtures independent of changes to the real documented values.
+const declaration = 'GitHub review policy for `main`: 0 required approving reviews; code-owner review not required; no configured required reviewers.';
+const readme = `# Chorus\n\n## Review\n\n${declaration}\n`;
+const adr = `# ADR 0004\n\n## Decision\n\n4. **Branch protection and review gates:**\n   - ${declaration}\n\n## Consequences\n`;
 
 function changeApprovals(doc) {
   return doc.replace(declaration, declaration.replace(/: \d+ required/, ': 1 required'));
 }
 
 describe('documented main review policy', () => {
-  it('reads the real README Review and ADR 0004 item 4', () => {
+  it('reads matching policy lines from the real README Review and ADR 0004 item 4', async () => {
+    const trackedDocs = await Promise.all([
+      readFile(new URL('../../README.md', import.meta.url), 'utf8'),
+      readFile(new URL('../../docs/adr/0004-ci-and-image-pipeline.md', import.meta.url), 'utf8'),
+    ]);
+    assert.doesNotThrow(() => documentedPolicy(...trackedDocs));
     assert.deepEqual(documentedPolicy(readme, adr), {
       approvals: 0, codeOwners: false, requiredReviewers: false,
     });
   });
 
   it('rejects missing, duplicated and contradictory policy lines', () => {
-    assert.ok(declaration);
     assert.throws(() => documentedPolicy(readme.replace(declaration, ''), adr), /README Review/);
     assert.throws(() => documentedPolicy(readme.replace(declaration, `${declaration}\n${declaration}`), adr), /exactly one/);
     assert.throws(() => documentedPolicy(readme, adr.replace(declaration, `${declaration}\n   - ${declaration}`)), /exactly one/);
@@ -62,7 +66,7 @@ async function verify(t, respond, overrides) {
     const log = t.mock.method(console, 'log', () => {});
     const error = t.mock.method(console, 'error', () => {});
     const exit = await run({
-      repository: 'example/chorus', token: fakeToken,
+      repository: 'example/chorus', token: fakeToken, documents: [readme, adr],
       apiBase: `http://127.0.0.1:${server.address().port}`, timeoutMs: 2_000, ...overrides,
     });
     return {
@@ -134,7 +138,6 @@ describe('authenticated request and verification failures', () => {
   });
 
   it('exits nonzero without a token through the direct CLI', async () => {
-    const { fileURLToPath } = await import('node:url');
     const script = fileURLToPath(new URL('./main-review-policy.mjs', import.meta.url));
     const result = await new Promise((resolve) => {
       execFile(process.execPath, [script], {
@@ -217,4 +220,83 @@ describe('authenticated request and verification failures', () => {
     assertCannotVerify(result, /ADR 0004 item 4: expected exactly one valid/);
     assert.deepEqual(result.requests, []);
   });
+});
+
+function assertWorkflow(workflow) {
+  const guard = 'main-review-policy';
+  assert.deepEqual(workflow.on, { push: { branches: ['main'] }, pull_request: null }, 'CI triggers');
+  assert.deepEqual(workflow.permissions, { contents: 'read' }, 'CI token permissions');
+  assert.ok(!Object.hasOwn(workflow, 'env'), 'no inherited workflow credentials or shell environment');
+  assert.deepEqual(workflow.defaults, { run: { shell: 'bash' } }, 'CI shell defaults');
+
+  // Pin the small guard job using an allowlist: additional keys or steps can
+  // change when or how it runs (including shell, condition and error handling).
+  const job = workflow.jobs[guard];
+  assert.deepEqual(job, {
+    'runs-on': 'ubuntu-latest',
+    steps: [
+      { uses: 'actions/checkout@v7', with: { 'persist-credentials': false } },
+      { uses: 'actions/setup-node@v7', with: { 'node-version': 22 } },
+      {
+        name: 'Verify documented main review policy',
+        run: 'node .github/scripts/main-review-policy.mjs',
+        env: { GITHUB_TOKEN: '${{ github.token }}' },
+      },
+    ],
+  }, 'guard must run directly and unconditionally with only the built-in token');
+
+  const dependencies = (job) => [job?.needs ?? []].flat();
+  for (const [name, otherJob] of Object.entries(workflow.jobs)) {
+    assert.ok(!dependencies(otherJob).includes(guard), `${name} must not need ${guard}`);
+  }
+  for (const [name, expected] of Object.entries({
+    ci: ['lint', 'go-lint', 'unit', 'integration', 'systest'],
+    'docker-build-push': ['ci'],
+    deploy: ['docker-build-push'],
+  })) {
+    assert.deepEqual(dependencies(workflow.jobs[name]).sort(), expected.sort(), `${name} dependencies`);
+  }
+  assert.ok(workflow.jobs.unit.steps.some((step) => step.run === 'make test-ci-scripts' &&
+    !Object.hasOwn(step, 'if') && !Object.hasOwn(step, 'continue-on-error')), 'unit runs the offline script tests');
+}
+
+it('main-review-policy is unconditional and outside the required CI and shipping graph', () => {
+  let version;
+  try {
+    version = execFileSync('yq', ['--version'], { encoding: 'utf8' });
+  } catch {
+    assert.fail('make test-ci-scripts requires Mike Farah yq v4 on PATH');
+  }
+  assert.match(version, /\(https:\/\/github\.com\/mikefarah\/yq\/?\)\s+version v4\./, 'make test-ci-scripts requires Mike Farah yq v4');
+  const workflow = JSON.parse(execFileSync('yq', ['-o=json', '.', '../workflows/ci.yml'], {
+    cwd: new URL('.', import.meta.url), encoding: 'utf8',
+  }));
+  assertWorkflow(workflow);
+
+  const job = (workflow) => workflow.jobs['main-review-policy'];
+  const verifier = (workflow) => job(workflow).steps[2];
+  for (const [label, change, diagnostic] of [
+    ['missing guard', (w) => delete w.jobs['main-review-policy'], /guard must run directly/],
+    ['wrong trigger', (w) => delete w.on.pull_request, /CI triggers/],
+    ['write token', (w) => { w.permissions.contents = 'write'; }, /CI token permissions/],
+    ['workflow credentials', (w) => { w.env = { GITHUB_TOKEN: '${{ secrets.CUSTOM_TOKEN }}' }; }, /inherited workflow credentials/],
+    ['job condition', (w) => { job(w).if = 'false'; }, /guard must run directly/],
+    ['step condition', (w) => { verifier(w).if = 'false'; }, /guard must run directly/],
+    ['job error masking', (w) => { job(w)['continue-on-error'] = true; }, /guard must run directly/],
+    ['step error masking', (w) => { verifier(w)['continue-on-error'] = true; }, /guard must run directly/],
+    ['shell error masking', (w) => { verifier(w).run += ' || true'; }, /guard must run directly/],
+    ['stored token', (w) => { verifier(w).env.GITHUB_TOKEN = '${{ secrets.CUSTOM_TOKEN }}'; }, /guard must run directly/],
+    ['checkout credential', (w) => { job(w).steps[0].with.token = '${{ secrets.CUSTOM_TOKEN }}'; }, /guard must run directly/],
+    ['guard needs lint', (w) => { job(w).needs = 'lint'; }, /guard must run directly/],
+    ['ci needs guard', (w) => w.jobs.ci.needs.push('main-review-policy'), /ci must not need/],
+    ['unrelated job needs guard', (w) => { w.jobs['docker-build-only'].needs = 'main-review-policy'; }, /docker-build-only must not need/],
+    ['ci loses a check', (w) => w.jobs.ci.needs.pop(), /ci dependencies/],
+    ['Docker push gains a dependency', (w) => { w.jobs['docker-build-push'].needs = ['ci', 'unit']; }, /docker-build-push dependencies/],
+    ['deploy changes dependency', (w) => { w.jobs.deploy.needs = 'ci'; }, /deploy dependencies/],
+    ['missing CI test invocation', (w) => { w.jobs.unit.steps = []; }, /unit runs the offline script tests/],
+  ]) {
+    const variant = structuredClone(workflow);
+    change(variant);
+    assert.throws(() => assertWorkflow(variant), diagnostic, label);
+  }
 });
