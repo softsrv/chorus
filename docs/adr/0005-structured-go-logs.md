@@ -14,7 +14,7 @@ HTTP `RequestID` owns the response header and context value. Its log handler is 
 
 ## Consequences
 
-Callers must carry context to the point of logging and must not supply a root `request_id`. Detached work can retain request values without retaining request cancellation. Static checks do not trace arbitrary wrappers or prove the provenance or disclosure safety of log fields.
+Callers must carry context to the point of logging and must not supply a root `request_id`. Detached work can retain request values without retaining request cancellation. In production the Cloud Run service `chorus` and job `chorus-migrate` write these records to stdout, and Cloud Run ships them to Cloud Logging; the README "Logs" section states the project, filters and defaults. Static checks do not trace arbitrary wrappers or prove the provenance or disclosure safety of log fields.
 
 ## Enforced by
 

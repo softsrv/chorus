@@ -12,6 +12,8 @@
 # by hand. The deploy job refuses to run while any SET_ME placeholder
 # remains in this file.
 #
+# Logs go to Cloud Logging: see the Logs section of README.md for the filter.
+#
 # Reference: https://cloud.google.com/run/docs/reference/yaml/v1
 apiVersion: serving.knative.dev/v1
 kind: Service
