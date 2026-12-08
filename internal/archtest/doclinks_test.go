@@ -1,19 +1,17 @@
 package archtest
 
 import (
+	"bytes"
 	"fmt"
-	"io/fs"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"testing"
 )
-
-// docLinkSkipDirs are directories whose markdown is not the repo's own docs.
-var docLinkSkipDirs = map[string]bool{".git": true, "node_modules": true, "bin": true, "tmp": true}
 
 var (
 	// inlineLinkRE matches [text](target) and ![alt](target); group 1 is the
@@ -148,32 +146,27 @@ func fenceMarker(trimmed string) string {
 	return ""
 }
 
-// markdownFiles lists every .md file under repoRoot as a slash path relative
-// to it, skipping docLinkSkipDirs.
+// markdownFiles lists every .md file git tracks under repoRoot, as slash
+// paths relative to it. The tracked set, not the disk, is the repo's docs:
+// an untracked draft is not scanned and no tracked file is skipped. It fails
+// the test with git's stderr when git fails or lists no files.
 func markdownFiles(t *testing.T, repoRoot string) []string {
 	t.Helper()
-	var files []string
-	err := filepath.WalkDir(repoRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if p != repoRoot && docLinkSkipDirs[d.Name()] {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if strings.HasSuffix(d.Name(), ".md") {
-			rel, err := filepath.Rel(repoRoot, p)
-			if err != nil {
-				return err
-			}
-			files = append(files, filepath.ToSlash(rel))
-		}
-		return nil
-	})
+	var stderr bytes.Buffer
+	cmd := exec.Command("git", "-C", repoRoot, "ls-files", "-z", "--", "*.md")
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("walking %s: %v", repoRoot, err)
+		t.Fatalf("git ls-files in %s: %v: %s", repoRoot, err, strings.TrimSpace(stderr.String()))
+	}
+	var files []string
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	if len(files) == 0 {
+		t.Fatalf("git ls-files in %s listed no .md files: the guard is vacuous (stderr: %q)", repoRoot, strings.TrimSpace(stderr.String()))
 	}
 	sort.Strings(files)
 	return files
@@ -183,9 +176,6 @@ func TestMarkdownLinksResolve(t *testing.T) {
 	repoRoot, _ := moduleRoot(t)
 
 	files := markdownFiles(t, repoRoot)
-	if len(files) == 0 {
-		t.Fatal("no .md files found: the walk is vacuous")
-	}
 
 	var misses []string
 	checked := 0
@@ -213,6 +203,31 @@ func TestMarkdownLinksResolve(t *testing.T) {
 		// The old rows sat in code spans, which the guard skips, so pin them.
 		if strings.Contains(string(data), "](NNNN-kebab-title.md)") {
 			t.Error("docs/adr/README.md still links to the nonexistent NNNN-kebab-title.md")
+		}
+	})
+
+	t.Run("TrackedSetOnly", func(t *testing.T) {
+		root := t.TempDir()
+		git := func(args ...string) {
+			t.Helper()
+			out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+			if err != nil {
+				t.Fatalf("git %v: %v: %s", args, err, out)
+			}
+		}
+		git("init", "-q")
+		for _, f := range []string{"bin/tracked.md", "draft.md", "tmp/notes.txt"} {
+			if err := os.MkdirAll(filepath.Join(root, filepath.Dir(f)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, f), []byte("[x](missing.md)\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		git("add", "bin/tracked.md", "tmp/notes.txt")
+		got := markdownFiles(t, root)
+		if strings.Join(got, ",") != "bin/tracked.md" {
+			t.Errorf("markdownFiles = %q, want only the tracked bin/tracked.md (not the untracked draft.md)", got)
 		}
 	})
 
