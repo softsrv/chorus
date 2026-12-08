@@ -7,7 +7,7 @@ This directory records architectural decisions made for QuestParty.
 Each record follows this structure:
 
 - **Title**: `# NNNN. <Title>`
-- **Status**: `accepted`, `deprecated`, or `superseded by [NNNN](NNNN-kebab-title.md)`
+- **Status**: `accepted`, `deprecated`, or `superseded by NNNN`
 - **Context**: The background, motivation, constraints, and alternatives considered
 - **Decision**: What was chosen and the architectural rule or invariant established
 - **Consequences**: The positive and negative tradeoffs, follow-up obligations, and impact on future work
@@ -17,7 +17,7 @@ Each record follows this structure:
 
 - Records use the filename format `NNNN-kebab-title.md` (e.g. `0001-service-layer-authorization-404-not-403.md`).
 - Numbers are four-digit, sequentially assigned, append-only.
-- Decisions are immutable: a reversed or revised decision is never edited away or deleted. It is marked `superseded by [NNNN](NNNN-kebab-title.md)` when a new ADR is accepted.
+- Decisions are immutable: a reversed or revised decision is never edited away or deleted. It is marked `superseded by NNNN` when a new ADR is accepted.
 
 ## Records
 
