@@ -5,7 +5,9 @@ const policyPrefix = 'GitHub review policy for `main`:';
 const policyLine = /^GitHub review policy for `main`: (0|[1-9]\d*) required approving reviews; code-owner review (required|not required); (no configured required reviewers|configured required reviewers present)\.$/;
 
 function ownedSection(document, start, end, name) {
-  const lines = document.split(/\r?\n/);
+  // Remove comments before finding section boundaries: a comment can span a heading.
+  const visible = document.replace(/<!--[\s\S]*?(?:-->|$)/g, (comment) => comment.replace(/[^\r\n]/g, ''));
+  const lines = visible.split(/\r?\n/);
   const starts = lines.flatMap((line, i) => start.test(line) ? [i] : []);
   if (starts.length !== 1) throw new Error(`${name}: expected exactly one review section`);
   const section = lines.slice(starts[0] + 1);
@@ -112,7 +114,7 @@ async function readBoundedText(body) {
   let size = 0;
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) return new TextDecoder().decode(Buffer.concat(chunks));
+    if (done) return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
     size += value.byteLength;
     if (size > maxBodyBytes) {
       await reader.cancel().catch(() => {});

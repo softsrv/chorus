@@ -27,6 +27,25 @@ describe('documented main review policy', () => {
     });
   });
 
+  for (const [name, index, heading, line] of [
+    ['README Review', 0, '## Review', declaration],
+    ['ADR 0004 item 4', 1, '4. **Branch protection and review gates:**', `   - ${declaration}`],
+  ]) {
+    it(`ignores HTML comments when reading ${name}`, () => {
+      const docs = [readme, adr];
+      const original = docs[index];
+      const expected = documentedPolicy(...docs);
+      for (const replacement of [`<!-- ${line} -->`, `<!--\n${line}\n-->`, `<!--\n${line}`]) {
+        docs[index] = original.replace(line, replacement);
+        assert.throws(() => documentedPolicy(...docs), { message: `${name}: expected exactly one valid GitHub review policy line` });
+      }
+      docs[index] = original.replace(heading, `<!--\n${heading}\n-->`);
+      assert.throws(() => documentedPolicy(...docs), { message: `${name}: expected exactly one review section` });
+      docs[index] = original.replace(line, `<!--\n${heading}\n${line}\n## Hidden boundary\n-->\n${line}`);
+      assert.deepEqual(documentedPolicy(...docs), expected);
+    });
+  }
+
   it('rejects missing, duplicated and contradictory policy lines', () => {
     assert.throws(() => documentedPolicy(readme.replace(declaration, ''), adr), /README Review/);
     assert.throws(() => documentedPolicy(readme.replace(declaration, `${declaration}\n${declaration}`), adr), /exactly one/);
@@ -255,6 +274,28 @@ describe('authenticated request and verification failures', () => {
       assert.match(error.mock.calls[0].arguments.join(' '), /required_approving_review_count: expected 0, actual 2/);
     });
   });
+
+  for (const [label, sourceBytes, valid] of [
+    ['valid multibyte UTF-8', Buffer.from('é�'), true],
+    ['invalid UTF-8 byte', Buffer.from([0xff]), false],
+    ['incomplete UTF-8 sequence', Buffer.from([0xe2, 0x82]), false],
+  ]) {
+    it(`handles ${label} in an otherwise matching 200 body`, async (t) => {
+      // A replacement decoder would let the malformed cases parse and match.
+      const [before, after] = JSON.stringify([{ ...pullRequest(), ruleset_source: 'RAW_FIXTURE' }]).split('RAW_FIXTURE');
+      const body = Buffer.concat([Buffer.from(`${before}RAW_FIXTURE`), sourceBytes, Buffer.from(after)]);
+      const result = await verify(t, (_request, response) => {
+        response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': body.length });
+        response.end(body);
+      });
+      if (valid) {
+        assert.equal(result.exit, 0);
+        assert.equal(result.stderr, '');
+      } else {
+        assertCannotVerify(result, /^Cannot verify main review policy: GitHub branch-rules request or body read failed$/);
+      }
+    });
+  }
 
   it('rejects malformed JSON without echoing it', async (t) => {
     const result = await verify(t, (_request, response) => response.end(`RAW_FIXTURE ${fakeToken}`));
