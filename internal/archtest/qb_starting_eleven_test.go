@@ -296,21 +296,48 @@ func (r *qbRepo) runStep(step qbStep, env map[string]string) qbRun {
 	return res
 }
 
+// runSteps runs the two steps in order, as the job does: the tool step only when the base step
+// passed, with BASE taken from the base step's output file. The result's sha is the base step's
+// output file plus the tool step's, and nodeRan is true if either step ran node.
+func (r *qbRepo) runSteps(baseStep, toolStep qbStep, env map[string]string) qbRun {
+	r.t.Helper()
+	b := r.runStep(baseStep, env)
+	if b.exit != 0 {
+		return b
+	}
+	base, ok := strings.CutPrefix(strings.TrimSuffix(b.sha, "\n"), "sha=")
+	if !ok || strings.Contains(base, "\n") {
+		r.t.Fatalf("the base step passed but its output file is %q, want one sha= line", b.sha)
+	}
+	tl := r.runStep(toolStep, map[string]string{"BASE": base})
+	tl.output = b.output + tl.output
+	tl.sha = b.sha + tl.sha
+	tl.nodeRan = tl.nodeRan || b.nodeRan
+	return tl
+}
+
 // mergeRepo builds main (A, then C) and a branch off A with B, and checks out their merge M.
-// It returns C (M's first parent, the expected base) and B (M's second parent, the pull request head).
-func mergeRepo(t *testing.T) (r *qbRepo, first, second string) {
+// C also holds mainFiles. It returns C (M's first parent, the expected base) and B (M's second
+// parent, the pull request head). The pull request's tree holds its own .qb/ai-readiness.mjs.
+func mergeRepo(t *testing.T, mainFiles map[string]string) (r *qbRepo, first, second string) {
 	t.Helper()
 	r = newQBRepo(t)
 	r.write("a.txt", "a")
 	r.commit("A")
 	r.git("checkout", "-q", "-b", "pr")
 	r.write("b.txt", "b")
+	r.write(".qb/ai-readiness.mjs", "pull-request-tool")
 	second = r.commit("B")
 	r.git("checkout", "-q", "main")
 	r.write("c.txt", "c")
+	for rel, content := range mainFiles {
+		r.write(rel, content)
+	}
 	first = r.commit("C")
 	r.git("checkout", "-q", "-b", "merge")
-	r.git("merge", "-q", "--no-ff", "-m", "M", "pr")
+	// -X theirs: when main also holds a tool, the merged workspace keeps the pull request's copy,
+	// so the base's copy and the workspace's differ.
+	r.git("merge", "-q", "--no-ff", "-X", "theirs", "-m", "M", "pr")
 	return r, first, second
 }
 
@@ -321,7 +348,7 @@ func TestQBStartingElevenBaseAndTool(t *testing.T) {
 	toolStep := qbStepNamed(t, wf, qbStepTool)
 
 	t.Run("base: a pull request resolves to the merge's first parent", func(t *testing.T) {
-		r, first, second := mergeRepo(t)
+		r, first, second := mergeRepo(t, nil)
 		res := r.runStep(baseStep, map[string]string{"EVENT_NAME": "pull_request", "PR_HEAD": second})
 		if res.exit != 0 {
 			t.Fatalf("exit %d, want 0:\n%s", res.exit, res.output)
@@ -341,7 +368,7 @@ func TestQBStartingElevenBaseAndTool(t *testing.T) {
 		{
 			name: "pull_request whose HEAD^2 is not the pull request head",
 			repo: func(t *testing.T) (*qbRepo, map[string]string) {
-				r, first, _ := mergeRepo(t)
+				r, first, _ := mergeRepo(t, nil)
 				return r, map[string]string{"EVENT_NAME": "pull_request", "PR_HEAD": first}
 			},
 			want: "HEAD^2 is",
@@ -349,7 +376,7 @@ func TestQBStartingElevenBaseAndTool(t *testing.T) {
 		{
 			name: "pull_request on a HEAD that is not a merge commit",
 			repo: func(t *testing.T) (*qbRepo, map[string]string) {
-				r, _, second := mergeRepo(t)
+				r, _, second := mergeRepo(t, nil)
 				r.git("checkout", "-q", second)
 				return r, map[string]string{"EVENT_NAME": "pull_request", "PR_HEAD": second}
 			},
@@ -358,16 +385,27 @@ func TestQBStartingElevenBaseAndTool(t *testing.T) {
 		{
 			name: "no event name in a repository with no origin",
 			repo: func(t *testing.T) (*qbRepo, map[string]string) {
-				r, _, second := mergeRepo(t)
+				r, _, second := mergeRepo(t, nil)
 				return r, map[string]string{"PR_HEAD": second}
 			},
 			want: "'origin'",
+		},
+		{
+			// Rejected by the base step itself, before it publishes the sha: the tool step would
+			// refuse this base, so it must never be an output.
+			name: "pull_request whose merge first parent holds principles.json but no tool",
+			repo: func(t *testing.T) (*qbRepo, map[string]string) {
+				r, _, second := mergeRepo(t, map[string]string{".qb/principles.json": "{}"})
+				return r, map[string]string{"EVENT_NAME": "pull_request", "PR_HEAD": second}
+			},
+			want: "without .qb/ai-readiness.mjs",
 		},
 	}
 	for _, c := range baseFailures {
 		t.Run("base: refuses "+c.name, func(t *testing.T) {
 			r, env := c.repo(t)
-			res := r.runStep(baseStep, env)
+			// Both steps in order, as the job runs them: a refusal by either must leave no sha=.
+			res := r.runSteps(baseStep, toolStep, env)
 			if res.exit == 0 {
 				t.Errorf("exit 0, want non-zero:\n%s", res.output)
 			}
@@ -448,8 +486,39 @@ func TestQBStartingElevenBaseAndTool(t *testing.T) {
 			if res.nodeRan {
 				t.Error("node ran")
 			}
+			if strings.Contains(res.sha, "sha=") {
+				t.Errorf("a base was written: %q", res.sha)
+			}
 			if !strings.Contains(res.output, c.want) {
 				t.Errorf("output does not show the guard %q fired:\n%s", c.want, res.output)
+			}
+		})
+	}
+
+	// The job end to end: the base step publishes only a base the tool step judges with.
+	jobPasses := []struct {
+		name      string
+		mainFiles map[string]string
+		wantTool  string
+	}{
+		{name: "a base holding the tool judges with the base's copy", mainFiles: map[string]string{".qb/ai-readiness.mjs": "base-tool", ".qb/principles.json": "{}"}, wantTool: "base-tool"},
+		{name: "a base holding neither reports with the workspace's tool", wantTool: "pull-request-tool"},
+	}
+	for _, c := range jobPasses {
+		t.Run("job: "+c.name, func(t *testing.T) {
+			r, first, second := mergeRepo(t, c.mainFiles)
+			res := r.runSteps(baseStep, toolStep, map[string]string{"EVENT_NAME": "pull_request", "PR_HEAD": second})
+			if res.exit != 0 || !res.nodeRan {
+				t.Fatalf("exit %d, node ran %v, want 0 and true:\n%s", res.exit, res.nodeRan, res.output)
+			}
+			if want := "sha=" + first + "\n"; res.sha != want {
+				t.Errorf("output file = %q, want %q", res.sha, want)
+			}
+			if res.tool != c.wantTool {
+				t.Errorf("node was handed %q, want %q", res.tool, c.wantTool)
+			}
+			if len(res.args) != 5 || !reflect.DeepEqual(res.args[1:], wantArgs(first)) {
+				t.Errorf("node args = %v, want <tool> %v", res.args, wantArgs(first))
 			}
 		})
 	}

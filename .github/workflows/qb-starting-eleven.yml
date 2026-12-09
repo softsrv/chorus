@@ -138,6 +138,14 @@ jobs:
           }
           # <<< diff-base twin
           BASE=$(qb_diff_base)
+          # A base the next step would reject is rejected here, before it is published: the step output
+          # is only ever a base the check can judge with. (qb_diff_base fails, under set -e, on any base
+          # it cannot resolve, so BASE is a commit here.)
+          if ! git cat-file -e "$BASE:.qb/ai-readiness.mjs" 2>/dev/null \
+            && git cat-file -e "$BASE:.qb/principles.json" 2>/dev/null; then
+            echo "::error::.qb/principles.json is on the base branch without .qb/ai-readiness.mjs: nothing can judge this pull request." >&2
+            exit 1
+          fi
           echo "sha=$BASE" >>"$GITHUB_OUTPUT"
       - name: New findings under the enforced principles fail
         shell: bash
