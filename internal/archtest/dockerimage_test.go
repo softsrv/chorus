@@ -14,9 +14,13 @@ import (
 // dockerImageAccepted is the one accepted shape of docker-image.yml, the
 // workflow a pull request reaches through docker-build-only (claims 3.2, 3.3).
 // The guard is an allow-list: the decoded workflow must equal this, key for
-// key, at every level. Only two freedoms exist: an action's ref after `@` may
-// change (dependabot bumps it), and `run:` text is compared with each line's
-// whitespace collapsed. Anything else (an env var such as MAKEFLAGS at
+// key, at every level. Only one freedom exists: an action's ref after `@` may
+// change (dependabot bumps it), but must be present. Every other scalar,
+// `run:` text included, must equal the accepted one byte for byte: no
+// whitespace is collapsed and nothing is trimmed or case-folded, because
+// Go's idea of whitespace is wider than Bash's word separators (a
+// non-breaking space between `make` and its target is one word to Bash).
+// Anything else (an env var such as MAKEFLAGS at
 // workflow, job or step level, a default shell, continue-on-error, a changed
 // `if:`, an extra or reordered step, a docker/* action, a different publish
 // line) is a difference and fails. A change to the workflow is made here too,
@@ -115,18 +119,6 @@ with:
 `
 )
 
-// dockerImageRun collapses the whitespace of each line of a `run:` script and
-// drops blank lines; nothing else of the text is normalised.
-func dockerImageRun(s string) []string {
-	var lines []string
-	for _, line := range strings.Split(s, "\n") {
-		if f := strings.Fields(line); len(f) > 0 {
-			lines = append(lines, strings.Join(f, " "))
-		}
-	}
-	return lines
-}
-
 func dockerImageSortedKeys(m map[string]any) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
@@ -145,9 +137,9 @@ func dockerImageJoin(path, key string) string {
 
 // dockerImageSame reports the first place where got differs from the accepted
 // shape want: a mapping must have exactly want's keys, a list exactly want's
-// length, a scalar want's value. Under a `run` key the text is compared line
-// by line with whitespace collapsed; under a `uses` key holding `owner/repo@ref`
-// the ref may differ but must be present.
+// length, a scalar want's value exactly (a `run:` script included). Only under
+// a `uses` key holding `owner/repo@ref` may the ref differ, and it must be
+// present.
 func dockerImageSame(path string, got, want any) error {
 	label := path
 	if label == "" {
@@ -166,14 +158,6 @@ func dockerImageSame(path string, got, want any) error {
 		for _, k := range wk {
 			sub := dockerImageJoin(path, k)
 			switch ws, isStr := w[k].(string); {
-			case isStr && k == "run":
-				gs, ok := g[k].(string)
-				if !ok {
-					return fmt.Errorf("%s: %T, want a script", sub, g[k])
-				}
-				if gl, wl := dockerImageRun(gs), dockerImageRun(ws); strings.Join(gl, "\n") != strings.Join(wl, "\n") {
-					return fmt.Errorf("%s: %q, want exactly %q", sub, gl, wl)
-				}
 			case isStr && k == "uses" && strings.Contains(ws, "@"):
 				gs, _ := g[k].(string)
 				gRef, ver, found := strings.Cut(gs, "@")
@@ -335,7 +319,6 @@ func TestDockerImageWorkflow(t *testing.T) {
 	}{
 		{"the accepted shape itself", nil},
 		{"action refs bumped by dependabot", []string{"actions/checkout@v7", "actions/checkout@0123456789abcdef0123456789abcdef01234567", "actions/setup-go@v6", "actions/setup-go@v7"}},
-		{"run text with other spacing", []string{"docker push trriplejay/chorus:latest\n", "docker   push   trriplejay/chorus:latest   \n"}},
 	} {
 		t.Run("accepts "+tc.label, func(t *testing.T) {
 			if err := dockerImageCheck(dockerImageReplace(t, acc, tc.pairs...)); err != nil {
@@ -371,6 +354,15 @@ func TestDockerImageWorkflow(t *testing.T) {
 		{"default shell without -e on the workflow", []string{jobsKey, "\ndefaults:\n  run:\n    shell: bash {0}\njobs:\n"}, "(top level): keys"},
 		{"default shell without -e on the job", []string{runsOn, runsOn + "    defaults:\n      run:\n        shell: sh {0}\n"}, "jobs.build: keys"},
 		{"push step shell without -e", []string{pushHead, pushHead + "        shell: bash {0}\n"}, "jobs.build.steps[4]: keys"},
+		// Run text is compared byte for byte: whitespace Bash does not split
+		// on (or splits on differently) is a different script.
+		{"non-breaking space in the test command", []string{"run: make test-system-image", "run: make\u00a0test-system-image"}, "jobs.build.steps[2].run"},
+		{"non-breaking space in a push line", []string{pushLatest, "          docker\u00a0push trriplejay/chorus:latest\n"}, "jobs.build.steps[4].run"},
+		{"em space in the login line", []string{"| docker login", "| docker\u2003login"}, "jobs.build.steps[3].run"},
+		{"tab in place of a space in the test command", []string{"run: make test-system-image", "run: make\ttest-system-image"}, "jobs.build.steps[2].run"},
+		{"run text with other spacing", []string{pushLatest, "          docker   push   trriplejay/chorus:latest   \n"}, "jobs.build.steps[4].run"},
+		{"blank line added to the push script", []string{pushSha, "\n" + pushSha}, "jobs.build.steps[4].run"},
+		{"test command in another case", []string{"run: make test-system-image", "run: make Test-System-Image"}, "jobs.build.steps[2].run"},
 		// Publish only under inputs.push, after the tests.
 		{"unguarded login", []string{loginHead, "      - name: Log in to Docker Hub\n"}, "jobs.build.steps[3]: keys"},
 		{"unguarded push", []string{pushHead, "      - name: Push Docker image\n"}, "jobs.build.steps[4]: keys"},
