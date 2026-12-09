@@ -1,6 +1,5 @@
 import { h, emoji } from './dom.js';
 import { lookFor } from './util.js';
-import { lookPrefs } from './store.js';
 
 const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
@@ -26,9 +25,9 @@ export function errorText(err, fallback = 'Something went wrong. Please try agai
 
 // ── Avatars ───────────────────────────────────────────────────────────────
 export function look(member) {
-  // The member's saved avatar wins; a pick kept on this device from before
-  // avatars were saved to the profile is the fallback until it is re-saved.
-  return lookFor(member.id, member.avatar || lookPrefs.get(member.id));
+  // The member's saved avatar, else the default derived from their id: the
+  // same on every device.
+  return lookFor(member.id, member.avatar);
 }
 
 export function avatar(member, size = '', extra = '') {

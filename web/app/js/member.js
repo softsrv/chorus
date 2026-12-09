@@ -2,7 +2,7 @@ import { ApiError, api } from './api.js';
 import { busy, emoji, h, mount } from './dom.js';
 import { avatar, celebrate, confirmSheet, empty, errorText, look, loading, pinPad, sectionHead, sheet, toast } from './ui.js';
 import { BUDDIES, COLORS, agoText, cheer, eventRestingText, eventWindowText, greeting, historyIcon, historyText, isEvent, localToday, nextGoal, parseQuestNotes, partitionQuests, plural, questIcon, repeatText, rewardIcon, whenText } from './util.js';
-import { lookPrefs, memberBody, memberById, memberHeaders, store } from './store.js';
+import { memberBody, memberById, memberHeaders, store } from './store.js';
 import { unlockMember } from './home.js';
 import { go, route } from './nav.js';
 
@@ -158,7 +158,6 @@ export async function memberView(root, memberId) {
       const i = store.members.findIndex((x) => x.id === saved.id);
       if (i >= 0) store.members[i] = saved;
       v.member = saved;
-      lookPrefs.clear(saved.id);
       draw();
     }),
     switchMember: () => go('#/home'),
