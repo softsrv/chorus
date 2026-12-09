@@ -18,8 +18,8 @@ Deploying untested images or pushing container images prior to test completion r
 2. **Container image pipeline & post-test release:**
    - Container images are built from `Dockerfile` in the repository root.
    - The required `ci` status check passes only when `lint`, `go-lint`, `unit`, `integration`, and `systest` succeed. The report-only `main-review-policy` job is not part of this gate or the image pipeline.
-   - Pull requests trigger `docker-build-only` via `.github/workflows/docker-image.yml`, building the image (`push: false`, `load: true`) and executing system tests against the containerized application (`SYSTEST_IMAGE=chorus:systest`), ensuring the image build and runtime entrypoint succeed without pushing artifacts.
-   - Pushes to `main` trigger `docker-build-push`, which builds the image, runs the container system tests against it, and pushes `trriplejay/chorus:sha-<commit>` and `trriplejay/chorus:latest` to Docker Hub only after all tests pass.
+   - Pull requests trigger `docker-build-only` via `.github/workflows/docker-image.yml`, building the image and executing system tests against the containerized application through `make test-system-image` (plain `docker build`, then `SYSTEST_IMAGE=<tag> go test -tags systest`; no `docker/*` action, so the same command runs locally and in CI; `push: false` means nothing is pushed), ensuring the image build and runtime entrypoint succeed without pushing artifacts.
+   - Pushes to `main` trigger `docker-build-push`, which builds the image and runs the container system tests against it through the same `make test-system-image` command, then logs in with the plain `docker login --password-stdin` and pushes `trriplejay/chorus:sha-<commit>` and `trriplejay/chorus:latest` to Docker Hub only after all tests pass.
 3. **Toolchain environment:**
    - The Go toolchain in `go.mod` declares `go 1.27` with no toolchain pin line.
    - The container image builds on `golang:1.27-alpine` as specified in `Dockerfile`.
@@ -40,7 +40,8 @@ Deploying untested images or pushing container images prior to test completion r
 
 - `.github/workflows/ci.yml`: check jobs `lint`, `go-lint` (`Go lint` step, with a 10-minute timeout), `unit`, `integration`, `systest`; the `ci` gate job (required status check, passes only if every check job succeeds); `docker-build-push` (needs `ci`); `docker-build-only`
 - `.github/workflows/ci.yml`: report-only job `main-review-policy` runs `.github/scripts/main-review-policy.mjs` to compare the documented approval count, code-owner review requirement, and whether required reviewers are configured with the active pull-request rules returned by GitHub's branch-rules API for `main`. It reports drift or an inability to verify those rules. It does not verify classic branch protection or required status checks, and its result does not gate merges or shipping.
-- `.github/workflows/docker-image.yml`: `build` job, `System tests (Docker image)` step
+- `.github/workflows/docker-image.yml`: `build` job, `System tests (Docker image)` step, which runs `make test-system-image`
+- `internal/archtest/dockerimage_test.go`: decodes `.github/workflows/docker-image.yml` with yaml.v3 and fails if the image build or system-test step uses a `docker/*` action instead of `make test-system-image`, or if the push path (`inputs.push` only) does not push the sha tag before `latest` after the system tests. The image system tests need a Docker daemon, which QB's environment lacks, so that proof runs in CI only
 - `internal/archtest/codeowners_test.go`: `TestCodeowners`
 - `internal/archtest/ci_shape_test.go`: `TestCIWorkflowShape` decodes `.github/workflows/ci.yml` with yaml.v3 (no `yq` needed) and fails if the `ci` gate, the report-only `main-review-policy` job, the `docker-build-push`/`deploy` needs chain or the `unit` job's `make test-ci-scripts` step can be skipped or masked
 - `internal/archtest/doclinks_test.go`: `TestMarkdownLinksResolve` fails on any relative inline link in a git-tracked `.md` file, including one wrapped across lines (outside code spans and fenced blocks) whose target file or directory does not exist
