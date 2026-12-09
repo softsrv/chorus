@@ -41,15 +41,15 @@ make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtur
 
 ## Migrations
 
-Each migration ships a `.down.sql` restoring the schema before it. `TestIntegration_MigrationsRoundTrip` (`make test-integration`) checks this per version and end to end. `make migrate-roundtrip-test` runs the CLI down -all/up. A schema change adds the new structure before removing the old so old and new code both keep running (expand before contract): the deploy migrates while the previous revision is still serving, and Cloud Run briefly runs both revisions during rollout, so each migration must work with the code already running. An applied migration is never edited.
+Each migration ships a `.down.sql` restoring the schema before it. `TestIntegration_MigrationsRoundTrip` (`make test-integration`) checks this per version and end to end. `make migrate-roundtrip-test` runs the CLI down -all/up. Expand before contract: add the new structure first, roll out code that no longer depends on the old structure, and contract only in a later deploy once the running revision no longer needs it. The deploy migrates while the previous revision is still serving, and Cloud Run briefly runs both revisions during rollout. Every migration must work with the code already running, and new readers of a new column must tolerate the NULL or default value left by the old revision. An applied migration is never edited. See [ADR 0007](docs/adr/0007-overlap-safe-migrations.md).
 
 CI's `TestNewUpMigrationsAreNotDestructive` flags destructive statements and opaque `DO` blocks in up migrations; to request an exception, add the exact migration path, full statement and a nonblank reason to `destructiveMigrationApprovals` in `internal/archtest/destructive_migrations_test.go`. Approval clears only this guard: the schema archtests still reject `TRUNCATE`, `DROP SCHEMA`, `DROP MATERIALIZED VIEW` and `DO`. The guard does not inspect stored function or trigger bodies.
 
+CI's `TestNewUpMigrationsAreOverlapSafe` flags migration statements that can break the running revision. To clear a finding, add the exact migration path, full statement and a nonblank reason to `overlapMigrationApprovals`. This structural check does not certify trigger behavior, function bodies, or compatibility of application readers. An approval clears the check, not the requirement to keep the running revision working.
+
 Production migrates itself on deploy: the binary's `app migrate` command (`cmd/app/migrate.go`) applies the embedded `db/migrations` up files with golang-migrate, the same library as the pinned CLI, so it shares the `schema_migrations` table and advisory lock with `make migrate-*`. It only ever migrates up. If a migration fails part way, its version is left dirty and every later run (and deploy) stops until you repair the schema by hand and clear the mark with `migrate -path db/migrations -database "$DATABASE_URL" force <version>`.
 
-Exception, migration `000027_household_vacations` (vacation mode): its upgrade is a short no-overlap deploy, not run-migrations-before-upgrading. Stop the old app, run `make migrate-up`, then start the new app; roll back the same way (stop the new app, `make migrate-down`, start the old app). The old app does not know `quest_completions.streak_run_count`, which the new reject reads, so old and new binaries must not serve at the same time around this migration. Completions recorded before it keep `streak_run_count` NULL (legacy: a reject replays them as before vacations); nothing is backfilled. The `000027` down migration drops the vacation tables and the saved run counts, so take a backup first once the feature is in use.
-
-Migration `000028_google_calendar_failure_metadata` also requires a no-overlap deploy: stop the old app, run `make migrate-up`, then start the new app. The new database constraint rejects the old app's writes that mark a connection broken without a cause and owner. To roll back, stop the new app, run `make migrate-down`, then start the old app. This removes the diagnosis fields but preserves the connections, credentials and broken flags.
+In the applied migration `000027_household_vacations`, completions recorded before the migration keep `quest_completions.streak_run_count` NULL (legacy: a reject replays them as before vacations); nothing is backfilled. Its down migration drops the vacation tables and the saved run counts; back up that data before reverting the schema.
 
 ## CI and images
 
@@ -67,7 +67,7 @@ Cloud Run topology: `minScale=0`, `maxScale=2`, `cpu-throttling=true`.
 
 Rate limiters live in memory per instance, so a client can get up to `maxScale` times the per-instance budget. With CPU throttling, background sweeps may be delayed while the service is idle. Quest reads and Accept catch up on expiry and rollover for the household; stale-token cleanup may run late.
 
-Deploys run migrations (see "Migrations"), so merging a change that needs one is enough. A no-overlap migration (like `000027`, `000028`) can't be applied while the old revision serves: add required reviewers to the `production` environment so the deploy waits, stop the old app, then approve. `make migrate-up` with `DATABASE_URL` set to the production URL still works for a manual run. Cloud Run overlaps old and new revisions for a moment during rollout.
+Production deploys run `chorus-migrate` before rollout, with the old revision still serving. There is no manual-stop path: every migration must be overlap-safe (see [Migrations](#migrations)). The GitHub `production` environment currently has no required reviewers configured; check GitHub's environment settings for the live configuration.
 
 ### Logs
 

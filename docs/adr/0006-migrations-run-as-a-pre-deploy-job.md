@@ -2,7 +2,7 @@
 
 ## Status
 
-accepted (supersedes the manual-migration rule of [0002](0002-sqlc-and-manual-migrations-with-down-steps.md); its sqlc and down-step rules stand)
+accepted (item 3 only superseded by [0007](0007-overlap-safe-migrations.md); supersedes the manual-migration rule of [0002](0002-sqlc-and-manual-migrations-with-down-steps.md); its sqlc and down-step rules stand)
 
 ## Context
 
