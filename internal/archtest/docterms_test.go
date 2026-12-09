@@ -159,13 +159,22 @@ func apiTermsRetirementParagraph(doc mdast.Node, src []byte) (*mdast.Paragraph, 
 		return nil, err
 	}
 	if p, ok := quests.NextSibling().(*mdast.Paragraph); ok {
-		for c := p.FirstChild(); c != nil; c = c.NextSibling() {
-			if apiTermsCodeSpan(c, src) == apiTermsRetiredRoute {
-				return p, nil
+		// Count declarations even if a code span is nested in emphasis or a link.
+		var declarations int
+		err := mdast.Walk(p, func(n mdast.Node, entering bool) (mdast.WalkStatus, error) {
+			if entering && strings.TrimSpace(apiTermsCodeSpan(n, src)) == apiTermsRetiredRoute {
+				declarations++
 			}
+			return mdast.WalkContinue, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if declarations == 1 && strings.HasPrefix(inlineText(p, src), "Quests replace chores:") {
+			return p, nil
 		}
 	}
-	return nil, fmt.Errorf("%s: Quests must open with the retirement paragraph declaring `%s`", apiTermsDoc, apiTermsRetiredRoute)
+	return nil, fmt.Errorf("%s: Quests must open with its retirement paragraph and exactly one `%s` code span", apiTermsDoc, apiTermsRetiredRoute)
 }
 
 func apiTermsSourceLine(src []byte, offset int) int {
@@ -223,39 +232,57 @@ func TestAPIDocQuestTerms(t *testing.T) {
 		}
 	})
 	t.Run("HandlerTagDrift", func(t *testing.T) {
-		const newName = "member_quest_ids"
-		driftedHandler := strings.Replace(string(handler), `json:"quest_ids"`, `json:"`+newName+`"`, 1)
-		if driftedHandler == string(handler) {
-			t.Fatal("fixture did not change the handler's JSON tag")
+		oldName, err := comboQuestIDsJSONName(handler)
+		if err != nil {
+			t.Fatal(err)
 		}
+		newName := "fixture_" + oldName
+		driftedHandler := mutate(t, string(handler), `json:"`+oldName, `json:"`+newName)
 		if err := checkAPIDocQuestTerms(src, []byte(driftedHandler)); err == nil || !strings.Contains(err.Error(), newName) {
 			t.Fatalf("expected API docs to be out of sync with %q, got %v", newName, err)
 		}
-		syncedDoc := strings.ReplaceAll(string(src), "quest_ids", newName)
+		syncedDoc := strings.ReplaceAll(string(src), oldName, newName)
 		if err := checkAPIDocQuestTerms([]byte(syncedDoc), []byte(driftedHandler)); err != nil {
 			t.Fatalf("docs and handler should agree after updating both: %v", err)
 		}
 	})
 	t.Run("RetiredTermOutsideNote", func(t *testing.T) {
-		for _, tc := range []struct{ name, addition string }{
-			{"uppercase prose", "Chores are available."},
-			{"code span", "Use `chore_id`."},
-			{"table cell", "| Resource |\n|---|\n| Chores |"},
-			{"fenced code", "```json\n{\"chore_id\": 1}\n```"},
-			{"comment", "<!-- chore -->"},
+		for _, tc := range []struct {
+			name, addition string
+			lineOffset     int
+		}{
+			{"uppercase prose", "Chores are available.", 0},
+			{"code span", "Use `chore_id`.", 0},
+			{"table cell", "| Resource |\n|---|\n| Chores |", 2},
+			{"fenced code", "```json\n{\"chore_id\": 1}\n```", 1},
+			{"comment", "<!-- chore -->", 0},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				const prefix = "\n\n### Fixture\n\n"
 				fixture := string(src) + prefix + tc.addition + "\n"
-				line := 1 + strings.Count(string(src)+prefix, "\n")
-				if tc.name == "table cell" {
-					line += 2
-				} else if tc.name == "fenced code" {
-					line++
-				}
+				line := 1 + strings.Count(string(src)+prefix, "\n") + tc.lineOffset
 				want := fmt.Sprintf("%s:%d: retired term", apiTermsDoc, line)
 				if err := checkAPIDocQuestTerms([]byte(fixture), handler); err == nil || !strings.Contains(err.Error(), want) {
 					t.Fatalf("expected %q, got %v", want, err)
+				}
+			})
+		}
+	})
+	t.Run("RetirementDeclaration", func(t *testing.T) {
+		const note = "Quests replace chores: the old `/households/{id}/chores` routes are removed and answer `404 not_found`. Every existing chore was carried over into a quest with the same id (0 points, daily)."
+		const anchor = note + "\n\n"
+		for _, tc := range []struct{ name, replacement, appended, want string }{
+			{"removed", "", "", "Quests must open"},
+			{"moved down in Quests", "Quest introductory text.\n\n" + anchor, "", "Quests must open"},
+			{"moved to different section", "", "\n\n### Fixture\n\n" + anchor, "Quests must open"},
+			{"duplicated in another paragraph", anchor + anchor, "", "outside the Quests retirement paragraph"},
+			{"duplicated within the note", note + " Also see *`/households/{id}/chores`*.\n\n", "", "exactly one"},
+			{"route is not a code span", strings.ReplaceAll(anchor, "`/households/{id}/chores`", "/households/{id}/chores"), "", "Quests must open"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fixture := mutate(t, string(src), anchor, tc.replacement) + tc.appended
+				if err := checkAPIDocQuestTerms([]byte(fixture), handler); err == nil || !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("expected %q, got %v", tc.want, err)
 				}
 			})
 		}
