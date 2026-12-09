@@ -29,5 +29,5 @@ Two key concerns arise:
 
 ## Enforced by
 
-- `internal/app/household_service_integration_test.go`: `TestIntegration_HouseholdIsolation`
+- `internal/app/household_service_integration_test.go`: `TestIntegration_HouseholdIsolation`, with schedule, Upcoming, and rollover checks in `householdIsolationSchedules` (`internal/app/household_isolation_schedule_integration_test.go`).
 - `internal/app/household_isolation_more_integration_test.go`: `TestIntegration_HouseholdIsolation_Birthdays`, `TestIntegration_HouseholdIsolation_QuestAges`
