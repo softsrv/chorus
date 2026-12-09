@@ -55,13 +55,111 @@ const readAccessRole = "roles/logging.viewer"
 // span, as where the records are stored (the repo declares no other bucket).
 const logBucket = "_Default"
 
-// logProseMarkers are the words the README Logs section must say in prose,
-// outside code spans and blocks: the destination, the stream the units write
-// to, and that retention is stated.
-var logProseMarkers = []struct{ word, what string }{
-	{"Cloud Logging", "where the logs land"},
-	{"stdout", "that the units write to stdout"},
-	{"retention", "the retention of the logs"},
+// logFact is one fact the README Logs section must state, and what a single
+// sentence of it has to hold for the fact to count as stated: whole code
+// spans, words in its prose (outside code spans and blocks, case-insensitive)
+// and, for retention, a concrete period. Requiring them in one sentence ties
+// each word to the value it is about, so a word left behind after its fact is
+// deleted ("retention is managed elsewhere") does not pass.
+type logFact struct {
+	what   string
+	spans  []string
+	words  []string
+	period bool // the sentence must state a duration (logPeriodRE)
+}
+
+// logPeriodRE is a concrete duration, such as "30 days" or "4 weeks".
+var logPeriodRE = regexp.MustCompile(`(?i)\b\d+[ -]?(day|week|month|year)s?\b`)
+
+// logFacts are the facts the README Logs section states whatever the deploy
+// units are; the destination fact names each unit's project (destinationFact).
+var logFacts = []logFact{
+	{what: "that the units write to stdout", words: []string{"stdout", "JSON"}},
+	{what: "the retention of the logs", spans: []string{logBucket}, words: []string{"retention"}, period: true},
+	{what: "how to get read access", spans: []string{readAccessRole}, words: []string{"read access"}},
+}
+
+// destinationFact is the fact that the logs land in Cloud Logging in project.
+func destinationFact(project string) logFact {
+	return logFact{what: "where the logs land", spans: []string{project}, words: []string{"Cloud Logging"}}
+}
+
+// needs says what one sentence must hold for f, for a diagnostic.
+func (f logFact) needs() string {
+	var parts []string
+	for _, w := range f.words {
+		parts = append(parts, fmt.Sprintf("the word %q", w))
+	}
+	for _, s := range f.spans {
+		parts = append(parts, fmt.Sprintf("the code span `%s`", s))
+	}
+	if f.period {
+		parts = append(parts, `a retention period such as "30 days"`)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// sentence is one sentence of a paragraph of the Logs section.
+type sentence struct {
+	prose string          // its text outside code spans
+	text  string          // its text with code span contents included
+	spans map[string]bool // its whole code spans
+}
+
+// holds reports whether s states f.
+func (s sentence) holds(f logFact) bool {
+	for _, sp := range f.spans {
+		if !s.spans[sp] {
+			return false
+		}
+	}
+	for _, w := range f.words {
+		if !strings.Contains(strings.ToLower(s.prose), strings.ToLower(w)) {
+			return false
+		}
+	}
+	return !f.period || logPeriodRE.MatchString(s.text)
+}
+
+// sentenceEndRE ends a sentence inside a paragraph's text.
+var sentenceEndRE = regexp.MustCompile(`[.!?]+\s+`)
+
+// paragraphToken is a run of text or one code span of a paragraph.
+type paragraphToken struct {
+	value string
+	span  bool
+}
+
+// splitSentences splits a paragraph's tokens into sentences. A code span
+// never ends a sentence; text ends one at terminal punctuation followed by
+// space, and the paragraph's end ends the last.
+func splitSentences(tokens []paragraphToken) []sentence {
+	var out []sentence
+	cur := sentence{spans: map[string]bool{}}
+	flush := func() {
+		if strings.TrimSpace(cur.text) != "" {
+			out = append(out, cur)
+		}
+		cur = sentence{spans: map[string]bool{}}
+	}
+	for _, tok := range tokens {
+		if tok.span {
+			cur.spans[tok.value] = true
+			cur.text += tok.value
+			continue
+		}
+		start := 0
+		for _, loc := range sentenceEndRE.FindAllStringIndex(tok.value, -1) {
+			cur.prose += tok.value[start:loc[1]]
+			cur.text += tok.value[start:loc[1]]
+			start = loc[1]
+			flush()
+		}
+		cur.prose += tok.value[start:]
+		cur.text += tok.value[start:]
+	}
+	flush()
+	return out
 }
 
 // deployUnit is one Cloud Run Service or Job declared by a tracked deploy yaml.
@@ -476,6 +574,39 @@ func inlineText(n mdast.Node, src []byte) string {
 	return b.String()
 }
 
+// inlineTokens returns n's inline content in order: each code span as one
+// token, and the text of every other inline (links and emphasis included) as
+// text, with a line break read as a space.
+func inlineTokens(n mdast.Node, src []byte) ([]paragraphToken, error) {
+	var out []paragraphToken
+	addText := func(s string) {
+		if k := len(out); k > 0 && !out[k-1].span {
+			out[k-1].value += s
+			return
+		}
+		out = append(out, paragraphToken{value: s})
+	}
+	err := mdast.Walk(n, func(c mdast.Node, entering bool) (mdast.WalkStatus, error) {
+		if !entering || c == n {
+			return mdast.WalkContinue, nil
+		}
+		switch t := c.(type) {
+		case *mdast.CodeSpan:
+			out = append(out, paragraphToken{value: strings.TrimSpace(inlineText(t, src)), span: true})
+			return mdast.WalkSkipChildren, nil
+		case *mdast.Text:
+			addText(string(t.Segment.Value(src)))
+			if t.SoftLineBreak() || t.HardLineBreak() {
+				addText(" ")
+			}
+		case *mdast.String:
+			addText(string(t.Value))
+		}
+		return mdast.WalkContinue, nil
+	})
+	return out, err
+}
+
 // codeBlock is one fenced code block of the Logs section: its trimmed content
 // and the byte range of its content in the README.
 type codeBlock struct {
@@ -486,9 +617,9 @@ type codeBlock struct {
 // logsSection is what a reader sees of the README's "### Logs" section under
 // "## Deploying (Cloud Run)": its code spans and its fenced code blocks.
 type logsSection struct {
-	spans  map[string]bool
-	blocks []codeBlock
-	prose  string // the section's text outside code spans and code blocks
+	spans     map[string]bool
+	blocks    []codeBlock
+	sentences []sentence // the sentences of its paragraphs, outside code blocks
 }
 
 // parseLogsSection parses the README as Markdown and returns the content of
@@ -531,8 +662,18 @@ func parseLogsSection(src []byte) (logsSection, error) {
 				return mdast.WalkContinue, nil
 			}
 			switch v := n.(type) {
-			case *mdast.Text:
-				out.prose += string(v.Segment.Value(src)) + " "
+			case *mdast.Paragraph, *mdast.TextBlock:
+				tokens, err := inlineTokens(v, src)
+				if err != nil {
+					return mdast.WalkStop, err
+				}
+				for _, tok := range tokens {
+					if tok.span {
+						out.spans[tok.value] = true
+					}
+				}
+				out.sentences = append(out.sentences, splitSentences(tokens)...)
+				return mdast.WalkSkipChildren, nil
 			case *mdast.CodeSpan:
 				out.spans[strings.TrimSpace(inlineText(v, src))] = true
 				return mdast.WalkSkipChildren, nil
@@ -615,16 +756,36 @@ func checkLogPlace(units []deployUnit, ciYAML, readme, mainGo string) []string {
 	if !sec.spans[logBucket] {
 		problems = append(problems, fmt.Sprintf("README Logs section does not name the log bucket %s that holds the records (as a code span)", logBucket))
 	}
-	for _, m := range logProseMarkers {
-		if !strings.Contains(sec.prose, m.word) {
-			problems = append(problems, fmt.Sprintf("README Logs section does not say %s (the word %q)", m.what, m.word))
-		}
-	}
 	region, err := ciDeployRegion(ciYAML)
 	if err != nil {
 		problems = append(problems, err.Error())
 	} else if !sec.spans[region] {
 		problems = append(problems, fmt.Sprintf("README Logs section does not name region %s that ci.yml deploys to", region))
+	}
+	facts := append([]logFact(nil), logFacts...)
+	seen := map[string]bool{}
+	for _, u := range units {
+		if seen[u.project] {
+			continue
+		}
+		seen[u.project] = true
+		f := destinationFact(u.project)
+		if region != "" {
+			f.spans = append(f.spans, region)
+		}
+		facts = append(facts, f)
+	}
+	for _, f := range facts {
+		stated := false
+		for _, s := range sec.sentences {
+			if s.holds(f) {
+				stated = true
+				break
+			}
+		}
+		if !stated {
+			problems = append(problems, fmt.Sprintf("README Logs section does not say %s: no one sentence of its prose holds %s", f.what, f.needs()))
+		}
 	}
 	problems = append(problems, checkStdout(mainGo)...)
 	return problems
@@ -927,6 +1088,40 @@ func TestLogPlaceDeclared(t *testing.T) {
 			{"required words only in a code block fail", units, fixtureCI,
 				mutate(t, mutate(t, fixtureLogsSection, "retention (30 days)", "period (30 days)"), "## Review", fence+"\nretention\n"+fence+"\n\n## Review"),
 				fixtureMain, "does not say the retention of the logs"},
+
+			// Facts, not words (retention-policy-marker-false-pass): each fact's
+			// word must share one sentence with the value it names, and
+			// retention needs a concrete period.
+			{"retention period removed fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "with its default retention (30 days).", "(retention is managed outside this repo)."),
+				fixtureMain, `does not say the retention of the logs: no one sentence of its prose holds the word "retention", the code span ` + "`_Default`" + `, a retention period such as "30 days"`},
+			{"retention period without a unit fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "(30 days)", "(30)"),
+				fixtureMain, "does not say the retention of the logs"},
+			{"retention period in another sentence fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "with its default retention (30 days).", "with its default retention. Builds take 30 days."),
+				fixtureMain, "does not say the retention of the logs"},
+			{"retention period in another paragraph fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "with its default retention (30 days).", "with its default retention.\n\nSee 30 days."),
+				fixtureMain, "does not say the retention of the logs"},
+			{"bucket in another sentence than retention fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "Records stay in the `_Default` log bucket with its default retention (30 days).", "Records stay in the `_Default` log bucket. Default retention is 30 days."),
+				fixtureMain, "does not say the retention of the logs"},
+			{"retention period only in a code block fails", units, fixtureCI,
+				mutate(t, mutate(t, fixtureLogsSection, "(30 days)", "(see below)"), "## Review", fence+"\n30 days\n"+fence+"\n\n## Review"),
+				fixtureMain, "does not say the retention of the logs"},
+			{"destination without the project in its sentence fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "which lands in Cloud Logging in project", "which lands in Cloud Logging. Our project is"),
+				fixtureMain, "does not say where the logs land"},
+			{"destination without the region in its sentence fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "(region `us-central1`).\n\n", ".\n\nWe deploy to `us-central1`.\n\n"),
+				fixtureMain, "does not say where the logs land"},
+			{"stdout without the JSON format fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "write JSON to stdout", "write text to stdout"),
+				fixtureMain, "does not say that the units write to stdout"},
+			{"read access role without saying it grants read access fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "Read access comes from project IAM, for example `roles/logging.viewer`.", "Read access is managed elsewhere. The role `roles/logging.viewer` exists."),
+				fixtureMain, "does not say how to get read access: no one sentence"},
 
 			// Region (1.6, 1.8, 1.9): ci.yml is decoded as YAML; CLOUDSDK_RUN_REGION
 			// at jobs.deploy.env is the one owner, and no other decoded scalar or
