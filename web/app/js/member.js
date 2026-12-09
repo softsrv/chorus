@@ -1,7 +1,7 @@
 import { ApiError, api } from './api.js';
 import { busy, emoji, h, mount } from './dom.js';
 import { avatar, celebrate, confirmSheet, empty, errorText, look, loading, pinPad, sectionHead, sheet, toast } from './ui.js';
-import { BUDDIES, COLORS, agoText, cheer, eventRestingText, eventWindowText, greeting, historyIcon, historyText, isEvent, localToday, nextGoal, parseQuestNotes, partitionQuests, plural, questIcon, repeatText, rewardIcon, whenText } from './util.js';
+import { BUDDIES, COLORS, ageStars, agoText, cheer, earnsStars, eventRestingText, eventWindowText, greeting, historyIcon, historyText, isEvent, localToday, nextGoal, parseQuestNotes, partitionQuests, plural, questIcon, repeatText, rewardIcon, whenText } from './util.js';
 import { memberBody, memberById, memberHeaders, store } from './store.js';
 import { unlockMember } from './home.js';
 import { go, route } from './nav.js';
@@ -131,7 +131,8 @@ export async function memberView(root, memberId) {
     done: (q, btn) => run(btn, async () => {
       await api('POST', `/households/${hid}/quests/${q.id}/done`, memberBody(member.id));
       const [icon, title] = cheer();
-      celebrate({ icon, title, text: q.points > 0 ? `${plural(q.points, 'star')} on the way once a grown-up checks!` : 'A grown-up will check it soon.', theme: `theme-${look(v.member).color}` });
+      const stars = ageStars(q.points, v.member);
+      celebrate({ icon, title, text: stars > 0 ? `${plural(stars, 'star')} on the way once a grown-up checks!` : 'A grown-up will check it soon.', theme: `theme-${look(v.member).color}` });
     }),
     abandon: async (q, btn) => {
       const ok = await confirmSheet({ title: 'Skip this quest?', message: `${q.name} will go back so someone else can pick it.`, yes: 'Yes, skip it', no: 'Keep it', theme: `theme-${look(v.member).color}` });
@@ -261,7 +262,7 @@ function questsPane(v, parts, a) {
     if (teamBtn) teamBtn.addEventListener('click', () => a.teamUp(q, teamBtn));
     const examineBtn = q.word_of_the_day && h('button', { class: 'btn btn-sky', type: 'button', onclick: () => a.examine(q) }, emoji('🔍'), 'Examine');
     const team = (q.participants || []).filter((id) => id !== v.member.id).map(nameOf);
-    return questCard(q, 'mine', i, [
+    return questCard(v.member, q, 'mine', i, [
       h('span', { class: 'chip chip-accent' }, emoji('🌙'), 'Finish by bedtime'),
       team.length > 0 && h('span', { class: 'chip chip-grape' }, emoji('🤝'), `with ${team.join(' & ')}`),
     ], [examineBtn, doneBtn, teamBtn, skipBtn]);
@@ -269,24 +270,24 @@ function questsPane(v, parts, a) {
   const avail = parts.available.map((q, i) => {
     const btn = h('button', { class: 'btn btn-grape', type: 'button', text: 'Let’s do it!' });
     btn.addEventListener('click', () => a.accept(q, btn));
-    return questCard(q, '', i, [
+    return questCard(v.member, q, '', i, [
       q.word_of_the_day ? h('span', { class: 'chip chip-sky' }, emoji('📖'), 'A new word every day')
         : isEvent(q) ? eventChips(q) : h('span', { class: 'chip' }, emoji('🔁'), repeatText(q.repeat_days)),
       q.shareable && h('span', { class: 'chip chip-sky' }, emoji('🤝'), 'Team quest'),
-      q.streak_bonus > 0 && h('span', { class: 'chip chip-coral' }, emoji('🔥'), `+${q.streak_bonus} streak bonus`),
+      ageStars(q.streak_bonus, v.member) > 0 && h('span', { class: 'chip chip-coral' }, emoji('🔥'), `+${ageStars(q.streak_bonus, v.member)} streak bonus`),
     ], [btn]);
   });
-  const resting = parts.resting.map((q, i) => questCard(q, 'resting', i, [
+  const resting = parts.resting.map((q, i) => questCard(v.member, q, 'resting', i, [
     isEvent(q) && eventChips(q),
     isEvent(q) && eventRestingText(q, today()) && h('span', { class: 'chip' }, emoji('💤'), eventRestingText(q, today())),
     !isEvent(q) && q.available_at && h('span', { class: 'chip' }, emoji('💤'), `Back ${whenText(q.available_at)}`),
     q.awaiting_approval && h('span', { class: 'chip chip-star' }, emoji('⏳'), 'Being checked'),
   ], []));
-  const done = parts.done.map((q, i) => questCard(q, 'resting', i, [
+  const done = parts.done.map((q, i) => questCard(v.member, q, 'resting', i, [
     eventChips(q),
     h('span', { class: 'chip chip-mint' }, emoji('✅'), 'Done'),
   ], []));
-  const taken = parts.taken.map((q, i) => questCard(q, 'resting', i, [
+  const taken = parts.taken.map((q, i) => questCard(v.member, q, 'resting', i, [
     h('span', { class: 'chip chip-grape' }, emoji('🏃'), `${nameOf(q.claimed_by)} is on it`),
   ], []));
 
@@ -347,13 +348,13 @@ function wordSheet(q, theme) {
   sheet({ title: 'Word of the Day', body, theme, label: 'Word of the Day' });
 }
 
-function questCard(q, kind, i, chips, buttons) {
+function questCard(member, q, kind, i, chips, buttons) {
   const card = h('article', { class: `quest ${kind}`.trim() },
     h('div', { class: 'q-icon' }, emoji(q.word_of_the_day ? '📖' : questIcon(q.name))),
     h('div', { class: 'q-body' },
       h('div', { class: 'q-name', text: q.name }),
       h('div', { class: 'q-meta' },
-        h('span', { class: 'chip chip-star' }, emoji('⭐'), String(q.points)),
+        earnsStars(member) && h('span', { class: 'chip chip-star' }, emoji('⭐'), String(ageStars(q.points, member))),
         chips),
       questNotes(q)),
     buttons.filter(Boolean).length > 0 && h('div', { class: 'q-actions' }, buttons));

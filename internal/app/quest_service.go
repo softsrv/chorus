@@ -161,9 +161,10 @@ type Completion struct {
 // PendingCompletion is a completion waiting for approval, with the chore's
 // name, current points and teamwork bonus, the member who marked it done
 // (MemberID, MemberName) and every member it covers. Members is never empty:
-// a completion that is not shared lists its one member. Each member's Award
-// is the chore's current points split among them, rounded up; TeamworkBonus
-// is paid on top only when more than one member is listed. Word is the word
+// a completion that is not shared lists its one member. Points and
+// TeamworkBonus are the quest's set values; each member's Award and
+// TeamworkBonus are those values as approval would pay that member (the
+// split, rounded up, then scaled by their age). Word is the word
 // a Word of the Day completion was marked done with, else nil.
 type PendingCompletion struct {
 	ID            uuid.UUID
@@ -178,12 +179,14 @@ type PendingCompletion struct {
 	Members       []PendingMember
 }
 
-// PendingMember is one member of a pending completion and the points their
-// split will credit (before any teamwork bonus).
+// PendingMember is one member of a pending completion and what approval
+// would credit them, scaled by their age: Award is their split and
+// TeamworkBonus what is paid on top (0 unless the completion is shared).
 type PendingMember struct {
-	MemberID uuid.UUID
-	Name     string
-	Award    int32
+	MemberID      uuid.UUID
+	Name          string
+	Award         int32
+	TeamworkBonus int32
 }
 
 // splitPoints is each member's share of points among n members, rounded up.

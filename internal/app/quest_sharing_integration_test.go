@@ -383,7 +383,7 @@ func TestIntegration_QuestSharing(t *testing.T) {
 		}
 	}
 	item := pendingFor(t, quests, admin, h.ID, shared.ID)
-	wantThree := []app.PendingMember{{MemberID: ann, Name: "Ann", Award: 34}, {MemberID: ben, Name: "Ben", Award: 34}, {MemberID: cara, Name: "Cara", Award: 34}}
+	wantThree := []app.PendingMember{{MemberID: ann, Name: "Ann", Award: 34, TeamworkBonus: 20}, {MemberID: ben, Name: "Ben", Award: 34, TeamworkBonus: 20}, {MemberID: cara, Name: "Cara", Award: 34, TeamworkBonus: 20}}
 	if !slices.Equal(item.Members, wantThree) || item.TeamworkBonus != 20 || item.Points != 100 ||
 		item.MemberID != cara || item.MemberName != "Cara" {
 		t.Errorf("pending shared completion: %+v, want members %v, bonus 20, marked by Cara", item, wantThree)
@@ -422,7 +422,7 @@ func TestIntegration_QuestSharing(t *testing.T) {
 		t.Fatalf("Ben marks done: %v", err)
 	}
 	item = pendingFor(t, quests, admin, h.ID, shared.ID)
-	wantTwo := []app.PendingMember{{MemberID: ann, Name: "Ann", Award: 50}, {MemberID: ben, Name: "Ben", Award: 50}}
+	wantTwo := []app.PendingMember{{MemberID: ann, Name: "Ann", Award: 50, TeamworkBonus: 20}, {MemberID: ben, Name: "Ben", Award: 50, TeamworkBonus: 20}}
 	if !slices.Equal(item.Members, wantTwo) || item.TeamworkBonus != 20 || item.MemberID != ben {
 		t.Errorf("pending two-member completion: %+v, want members %v, bonus 20, marked by Ben", item, wantTwo)
 	}

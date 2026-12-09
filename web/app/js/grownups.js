@@ -146,9 +146,10 @@ async function approvalsTab(ctx) {
       const ok = await confirmSheet({ title: 'Send it back?', message: `${who} won’t get stars for ${c.name}, and the quest goes back in the pool.`, yes: 'Send back', danger: true });
       if (ok) decide(no, () => admin('POST', hpath(`/quest-completions/${c.completion_id}/reject`), {}));
     });
+    // Each member's entry is what they will be paid, scaled by their age.
     const pts = (c.members || []).length > 1
-      ? c.members.map((x) => `${x.member_name} +${x.points + (c.teamwork_bonus || 0)}`).join(', ')
-      : `+${c.points} stars`;
+      ? c.members.map((x) => `${x.member_name} +${x.points + (x.teamwork_bonus ?? c.teamwork_bonus ?? 0)}`).join(', ')
+      : `+${c.members?.[0]?.points ?? c.points} stars`;
     return h('div', { class: 'gu-item' },
       memberAvatar(c.member_id, c.member_name),
       h('div', { class: 'gi-body' },
@@ -392,7 +393,7 @@ function memberSheet(m, ctx, bday) {
   const name = field('Name', input({ value: m?.name || '', maxLength: 100, autocomplete: 'off', placeholder: 'e.g. Sam' }));
   const today = localToday(store.household?.timezone);
   const bdayIn = input({ type: 'date', value: bday?.birthday || '', max: today });
-  const birthday = (!m || bday) && field('Birthday (optional)', bdayIn, 'Lets you make quests for certain ages. Only grown-ups see it.');
+  const birthday = (!m || bday) && field('Birthday (optional)', bdayIn, 'Lets you make quests for certain ages, and older kids earn more stars. Only grown-ups see it.');
   const pin = field(m ? 'New secret code (optional)' : 'Secret code (optional)', pinInput(), m?.has_pin ? 'Leave empty to keep the current code.' : '4 digits. Kids type it to open their page.');
   const removePin = m?.has_pin && h('label', { class: 'check' }, h('input', { type: 'checkbox' }), 'Remove the secret code');
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: m ? 'Save' : 'Add to family' });
@@ -593,7 +594,7 @@ function combosSection(combos, quests, ctx) {
 
 function comboSheet(c, quests, ctx) {
   const name = field('Combo name', input({ value: c?.name || '', maxLength: 200, placeholder: 'e.g. Morning routine' }));
-  const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(c?.bonus_points ?? 10) }), 'Extra stars for doing every quest in the combo on the same day.');
+  const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(c?.bonus_points ?? 10) }), 'Extra stars for doing every quest in the combo on the same day, for a 5-year-old. Older kids earn more.');
   // Which quests: one toggle per household quest, the combo's own picked.
   const picked = new Set(comboQuests(c, quests).quests.map((q) => q.id));
   const toggles = quests.map((q) => {
@@ -658,11 +659,15 @@ function questStatus(q, holder) {
   return holder ? `${holder.name} is on it` : 'Resting';
 }
 
+// AGE_STARS_HINT explains to grown-ups how every star value they set is
+// paid. Kids only ever see their own scaled values.
+const AGE_STARS_HINT = 'What a 5-year-old earns. Each year older earns 10% more, up to 2.2× at 17. Grown-ups (18 and up) earn none.';
+
 const REPEATS = [[1, 'Every day'], [2, 'Every 2 days'], [3, 'Every 3 days'], [7, 'Every week'], [14, 'Every 2 weeks'], [30, 'Every month']];
 
 function questSheet(q, ctx) {
   const name = field('Quest name', input({ value: q?.name || '', maxLength: 200, placeholder: 'e.g. Feed the cat' }));
-  const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(q?.points ?? 5) }));
+  const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(q?.points ?? 5) }), AGE_STARS_HINT);
   const repeatSel = h('select', { class: 'input' }, REPEATS.map(([d, label]) => h('option', { value: String(d), text: label })));
   if (q && !REPEATS.some(([d]) => d === q.repeat_days)) repeatSel.append(h('option', { value: String(q.repeat_days), text: repeatText(q.repeat_days) }));
   repeatSel.value = String(q?.repeat_days ?? 1);

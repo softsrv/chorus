@@ -375,8 +375,9 @@ func toCompletion(c app.Completion) completionJSON {
 // pendingCompletionJSON is a completion waiting for approval, with the
 // chore's name, points and teamwork bonus, the member who marked it done
 // (member_id, member_name) and every member it covers with their split
-// (members; one entry when it is not shared). teamwork_bonus is what each
-// member earns on top of their split, 0 when it is not shared. word is the
+// (members; one entry when it is not shared). points and teamwork_bonus are
+// the quest's set values (what a 5-year-old earns; teamwork_bonus 0 when it is
+// not shared); each member's entry has what they will be paid. word is the
 // word a Word of the Day completion was marked done with, else null.
 type pendingCompletionJSON struct {
 	CompletionID  uuid.UUID           `json:"completion_id"`
@@ -391,18 +392,20 @@ type pendingCompletionJSON struct {
 	Members       []pendingMemberJSON `json:"members"`
 }
 
-// pendingMemberJSON is one member of a pending completion and the points
-// their split will credit.
+// pendingMemberJSON is one member of a pending completion and what approval
+// would credit them, scaled by their age: points is their split and
+// teamwork_bonus what is paid on top (0 when it is not shared).
 type pendingMemberJSON struct {
-	MemberID   uuid.UUID `json:"member_id"`
-	MemberName string    `json:"member_name"`
-	Points     int32     `json:"points"`
+	MemberID      uuid.UUID `json:"member_id"`
+	MemberName    string    `json:"member_name"`
+	Points        int32     `json:"points"`
+	TeamworkBonus int32     `json:"teamwork_bonus"`
 }
 
 func toPendingCompletion(p app.PendingCompletion) pendingCompletionJSON {
 	members := make([]pendingMemberJSON, len(p.Members))
 	for i, m := range p.Members {
-		members[i] = pendingMemberJSON{MemberID: m.MemberID, MemberName: m.Name, Points: m.Award}
+		members[i] = pendingMemberJSON{MemberID: m.MemberID, MemberName: m.Name, Points: m.Award, TeamworkBonus: m.TeamworkBonus}
 	}
 	return pendingCompletionJSON{
 		CompletionID:  p.ID,
