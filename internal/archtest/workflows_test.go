@@ -296,14 +296,44 @@ func (w *prWalk) steps(where string, raw any, job *prJob) {
 			w.problem("%s step %d: uses is not a string", where, i+1)
 			continue
 		}
-		w.step(here, ref, job)
-		if _, conditional := step["if"]; !conditional {
+		// A step that may not run (an `if:`), or whose failure is ignored
+		// (`continue-on-error`), installs nothing the job can count on: its
+		// own steps are still checked, but against a copy of the job's tools,
+		// so a setup inside it does not flow out to the steps after it.
+		inJob := job
+		if stepMayNotRun(step) {
+			inJob = job.withPrivateTools()
+		}
+		w.step(here, ref, inJob)
+		if !stepMayNotRun(step) {
 			name, _, _ := strings.Cut(ref, "@")
 			if tool, ok := prSetupTools[name]; ok {
 				job.tools[tool] = true
 			}
 		}
 	}
+}
+
+// stepMayNotRun reports whether a step can be skipped or fail without
+// stopping the job: it has an `if:` (any value; it is not evaluated), or a
+// `continue-on-error` that is not literally false.
+func stepMayNotRun(step map[string]any) bool {
+	if _, conditional := step["if"]; conditional {
+		return true
+	}
+	coe, has := step["continue-on-error"]
+	return has && coe != false
+}
+
+// withPrivateTools returns a copy of job whose tool map is its own: what the
+// copy's steps install is not seen by the job.
+func (j *prJob) withPrivateTools() *prJob {
+	out := *j
+	out.tools = make(map[string]bool, len(j.tools))
+	for k, v := range j.tools {
+		out.tools[k] = v
+	}
+	return &out
 }
 
 // step checks one `uses:` reference of a step.

@@ -26,7 +26,11 @@ import (
 //   - every other mention of an imported name is a direct call whose first
 //     argument is exactly process.execPath. A re-binding (`const run =
 //     execFile`), `.call`, `.apply`, optional call or a bare reference is not
-//     a call and fails.
+//     a call and fails;
+//   - only the launch APIs that do not use a shell by default may be imported
+//     (scriptsLaunchAPIs), and every argument after the program must be read
+//     statically: an array literal, an options object whose keys are all in
+//     scriptsLaunchOptions (so `shell` fails), or an inline callback.
 //
 // It is textual, not a JS evaluator. The loaders that could reach
 // child_process around an import (require, createRequire, eval, Function,
@@ -295,6 +299,9 @@ func scriptsExecProblems(name, src string) []string {
 						bad("%s", problem)
 					}
 					for _, n := range names {
+						if !scriptsLaunchAPIs[n] {
+							bad("child_process.%s is not in the launch allow-list %v: only APIs that start their program without a shell by default may be imported", n, scriptsLaunchAPIList())
+						}
 						imported[n] = true
 					}
 				} else if !scriptsImportAllowed(spec) {
@@ -344,9 +351,177 @@ func scriptsExecProblems(name, src string) []string {
 		}
 		if !ok {
 			bad("%s must be called directly with process.execPath as its first argument", t.text)
+			continue
+		}
+		args, closed := scriptsCallArgs(toks, i+1)
+		if !closed {
+			bad("%s: the call's arguments are not closed", t.text)
+			continue
+		}
+		for _, p := range scriptsLaunchArgProblems(t.text, args) {
+			bad("%s", p)
 		}
 	}
 	return problems
+}
+
+// scriptsLaunchAPIs are the child_process functions a script may import: each
+// takes the program as its first argument and starts it without a shell
+// unless an option asks for one. exec and execSync always use a shell, and
+// fork's first argument is a module, not the program, so they are not here.
+var scriptsLaunchAPIs = map[string]bool{"execFile": true, "execFileSync": true, "spawn": true, "spawnSync": true}
+
+// scriptsCallbackAPIs are the launch APIs whose last argument may be a
+// callback.
+var scriptsCallbackAPIs = map[string]bool{"execFile": true}
+
+// scriptsLaunchOptions are the option keys a launch call may set: none of them
+// changes which program starts or makes a shell start it. Any other key
+// (shell, argv0, detached, uid, windowsVerbatimArguments, ...) fails.
+var scriptsLaunchOptions = map[string]bool{
+	"cwd": true, "env": true, "timeout": true, "encoding": true, "input": true,
+	"stdio": true, "maxBuffer": true, "killSignal": true, "signal": true,
+}
+
+func scriptsLaunchAPIList() []string {
+	out := make([]string, 0, len(scriptsLaunchAPIs))
+	for n := range scriptsLaunchAPIs {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// scriptsCallArgs splits the arguments of the call whose `(` is toks[open] at
+// its top-level commas. closed is false when the parenthesis is not closed.
+func scriptsCallArgs(toks []scriptTok, open int) (args [][]scriptTok, closed bool) {
+	depth := 0
+	var cur []scriptTok
+	for k := open; k < len(toks); k++ {
+		t := toks[k]
+		if t.kind == 'p' {
+			switch t.text {
+			case "(", "[", "{":
+				depth++
+				if depth == 1 {
+					continue
+				}
+			case ")", "]", "}":
+				depth--
+				if depth == 0 {
+					if len(cur) > 0 {
+						args = append(args, cur)
+					}
+					return args, true
+				}
+			case ",":
+				if depth == 1 {
+					args = append(args, cur)
+					cur = nil
+					continue
+				}
+			}
+		}
+		cur = append(cur, t)
+	}
+	return nil, false
+}
+
+// scriptsLaunchArgProblems checks the arguments after the program of a launch
+// call. Each must be read statically: an array literal (the arguments), an
+// object literal (the options, whose top-level keys must all be in
+// scriptsLaunchOptions) or, last for a callback API, an inline function.
+// Anything else (a variable, a call, a spread) could carry `shell` and fails.
+func scriptsLaunchArgProblems(api string, args [][]scriptTok) []string {
+	var problems []string
+	for n, arg := range args[1:] {
+		last := n == len(args)-2
+		switch {
+		case len(arg) == 0:
+			problems = append(problems, fmt.Sprintf("%s: an empty argument", api))
+		case arg[0].kind == 'p' && arg[0].text == "[" && arg[len(arg)-1].text == "]":
+		case arg[0].kind == 'p' && arg[0].text == "{" && arg[len(arg)-1].text == "}":
+			problems = append(problems, scriptsOptionProblems(api, arg[1:len(arg)-1])...)
+		case last && scriptsCallbackAPIs[api] && scriptsInlineFunction(arg):
+		default:
+			problems = append(problems, fmt.Sprintf("%s: argument %d cannot be read statically (only an array literal, an options object literal or an inline callback): it could set shell", api, n+2))
+		}
+	}
+	return problems
+}
+
+// scriptsOptionProblems checks the top-level keys of an options object
+// literal's body.
+func scriptsOptionProblems(api string, body []scriptTok) []string {
+	var problems []string
+	depth := 0
+	expectKey := true
+	for k := 0; k < len(body); k++ {
+		t := body[k]
+		if t.kind == 'p' {
+			switch t.text {
+			case "(", "[", "{":
+				if depth == 0 && expectKey {
+					problems = append(problems, fmt.Sprintf("%s: an options key that is not a plain name (computed or spread) cannot be read statically", api))
+					expectKey = false
+				}
+				depth++
+				continue
+			case ")", "]", "}":
+				depth--
+				continue
+			case ",":
+				if depth == 0 {
+					expectKey = true
+				}
+				continue
+			}
+		}
+		if depth != 0 || !expectKey {
+			continue
+		}
+		expectKey = false
+		key := t.text
+		next := ""
+		if k+1 < len(body) {
+			next = body[k+1].text
+		}
+		switch {
+		case (t.kind != 'i' && t.kind != 's') || next != ":":
+			problems = append(problems, fmt.Sprintf("%s: options entry %q is not `name: value` (a spread or shorthand cannot be read statically)", api, key))
+		case !scriptsLaunchOptions[key]:
+			problems = append(problems, fmt.Sprintf("%s: option %q is not in the launch options allow-list (it may start a shell or another program)", api, key))
+		}
+	}
+	return problems
+}
+
+// scriptsInlineFunction reports whether an argument is an inline function:
+// `function ...`, `async ...`, `(...) => ...` or `name => ...`.
+func scriptsInlineFunction(arg []scriptTok) bool {
+	switch {
+	case arg[0].kind == 'i' && (arg[0].text == "function" || arg[0].text == "async"):
+		return true
+	case arg[0].kind == 'i' && len(arg) > 2 && arg[1].text == "=" && arg[2].text == ">":
+		return true
+	case arg[0].text == "(":
+		depth := 0
+		for k, t := range arg {
+			if t.kind != 'p' {
+				continue
+			}
+			switch t.text {
+			case "(":
+				depth++
+			case ")":
+				depth--
+				if depth == 0 {
+					return k+2 < len(arg) && arg[k+1].text == "=" && arg[k+2].text == ">"
+				}
+			}
+		}
+	}
+	return false
 }
 
 func scriptsImportAllowed(spec string) bool {
@@ -444,6 +619,24 @@ func TestCIScriptsExecGuardFixtures(t *testing.T) {
 		{"optional call", imp + "execFile?.('yq');", "execFile must be called directly"},
 		{"passed along", imp + "[1].map(execFile);", "execFile must be called directly"},
 		{"redeclared", imp + "function execFile(process.execPath) {}", "redeclares"},
+		{"execSync with node", "import { execSync } from 'node:child_process';\nexecSync(process.execPath);", "child_process.execSync is not in the launch allow-list"},
+		{"exec with node", "import { exec } from 'node:child_process';\nexec(process.execPath, () => {});", "child_process.exec is not in the launch allow-list"},
+		{"fork", "import { fork } from 'node:child_process';\nfork(process.execPath);", "child_process.fork is not in the launch allow-list"},
+		{"unknown child_process export", "import { execFile, spawnX } from 'node:child_process';\nspawnX(process.execPath);", "child_process.spawnX is not in the launch allow-list"},
+		{"spawnSync with shell true", "import { spawnSync } from 'node:child_process';\nspawnSync(process.execPath, ['-v'], { shell: true });", `option "shell"`},
+		{"spawnSync with shell and no args", "import { spawnSync } from 'node:child_process';\nspawnSync(process.execPath, { shell: true });", `option "shell"`},
+		{"spawn with quoted shell key", "import { spawn } from 'node:child_process';\nspawn(process.execPath, [], { 'shell': '/bin/sh' });", `option "shell"`},
+		{"execFile with shell after other keys", imp + "execFile(process.execPath, [a], { timeout: 1, env: { A: 1 }, shell: true }, () => {});", `option "shell"`},
+		{"execFileSync with argv0", imp + "execFileSync(process.execPath, [], { argv0: 'yq' });", `option "argv0"`},
+		{"execFile with an unknown option", imp + "execFile(process.execPath, [], { notAnOption: 1 });", `option "notAnOption"`},
+		{"options in a variable", imp + "execFileSync(process.execPath, [a], opts);", "cannot be read statically"},
+		{"options from a call", imp + "execFileSync(process.execPath, [a], make());", "cannot be read statically"},
+		{"options spread", imp + "execFileSync(process.execPath, [a], { ...opts });", "cannot be read statically"},
+		{"options computed key", imp + "execFileSync(process.execPath, [a], { ['sh' + 'ell']: true });", "computed or spread"},
+		{"options shorthand", imp + "const shell = true; execFileSync(process.execPath, [a], { shell });", "not `name: value`"},
+		{"args spread", imp + "execFileSync(process.execPath, ...rest);", "cannot be read statically"},
+		{"callback on a sync API", imp + "execFileSync(process.execPath, [], () => {});", "cannot be read statically"},
+		{"unclosed call", imp + "execFile(process.execPath, [", "not closed"},
 		{"namespace import", "import * as cp from 'node:child_process';\ncp.execFileSync('yq');", "not a namespace, default"},
 		{"default import", "import cp from 'node:child_process';\ncp.execFileSync('yq');", "not a namespace, default"},
 		{"default and named import", "import cp, { execFile } from 'child_process';", "not a namespace, default"},
