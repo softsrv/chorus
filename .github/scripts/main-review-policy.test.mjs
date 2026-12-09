@@ -334,10 +334,10 @@ function assertWorkflow(workflow) {
   // change when or how it runs (including shell, condition and error handling).
   const job = workflow.jobs[guard];
   assert.deepEqual(job, {
-    'runs-on': 'ubuntu-latest',
+    'runs-on': 'ubuntu-26.04',
     steps: [
-      { uses: 'actions/checkout@v7', with: { 'persist-credentials': false } },
-      { uses: 'actions/setup-node@v7', with: { 'node-version': 22 } },
+      { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'persist-credentials': false } },
+      { uses: 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce', with: { 'node-version-file': '.nvmrc' } },
       {
         name: 'Verify documented main review policy',
         run: 'node .github/scripts/main-review-policy.mjs',
