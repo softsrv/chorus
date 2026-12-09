@@ -58,7 +58,7 @@ func goFileLengthProblems(root string) ([]string, error) {
 		if ast.IsGenerated(file) {
 			return nil
 		}
-		if n := strings.Count(string(src), "\n"); n > maxGoFileLines {
+		if n := goLineCount(src); n > maxGoFileLines {
 			problems = append(problems, fmt.Sprintf("%s is %d lines, want at most %d", rel, n, maxGoFileLines))
 		}
 		return nil
@@ -67,6 +67,39 @@ func goFileLengthProblems(root string) ([]string, error) {
 		err = fmt.Errorf("%s: no Go files found", root)
 	}
 	return problems, err
+}
+
+// goLineCount is the number of source lines in src: every newline ends a
+// line, and a non-empty final line without a newline is a line too. An empty
+// file has 0 lines; a trailing newline adds no phantom line.
+func goLineCount(src []byte) int {
+	n := strings.Count(string(src), "\n")
+	if len(src) > 0 && src[len(src)-1] != '\n' {
+		n++
+	}
+	return n
+}
+
+func TestGoLineCount(t *testing.T) {
+	cases := []struct {
+		src  string
+		want int
+	}{
+		{"", 0},
+		{"\n", 1},
+		{"a", 1},
+		{"a\n", 1},
+		{"a\nb", 2},
+		{"a\nb\n", 2},
+		{"a\n\n", 2},
+		{"\n\n\n", 3},
+		{"a\r\nb", 2},
+	}
+	for _, tc := range cases {
+		if got := goLineCount([]byte(tc.src)); got != tc.want {
+			t.Errorf("goLineCount(%q) = %d, want %d", tc.src, got, tc.want)
+		}
+	}
 }
 
 // TestGoFilesStayUnderBar: no hand-written Go file in the module is longer
@@ -91,6 +124,10 @@ func TestGoFileLengthProblems(t *testing.T) {
 			b.WriteString("// filler\n")
 		}
 		return b.String()
+	}
+	// unterminated is lines without the final newline: still n source lines.
+	unterminated := func(header string, n int) string {
+		return strings.TrimSuffix(lines(header, n), "\n")
 	}
 	write := func(t *testing.T, root, rel, content string) {
 		t.Helper()
@@ -119,6 +156,15 @@ func TestGoFileLengthProblems(t *testing.T) {
 		{
 			name:  "a file one line over the bar fails naming path and count",
 			files: map[string]string{"pkg/a.go": lines(plain, maxGoFileLines+1)},
+			want:  []string{"pkg/a.go is 1001 lines, want at most 1000"},
+		},
+		{
+			name:  "a file of exactly the bar without a final newline passes",
+			files: map[string]string{"a.go": unterminated(plain, maxGoFileLines)},
+		},
+		{
+			name:  "a file one line over the bar without a final newline fails with its full count",
+			files: map[string]string{"pkg/a.go": unterminated(plain, maxGoFileLines+1)},
 			want:  []string{"pkg/a.go is 1001 lines, want at most 1000"},
 		},
 		{
