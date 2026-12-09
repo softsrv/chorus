@@ -168,7 +168,11 @@ A household has exactly one login account, its administrator. Family members bel
 
 ### Middleware chain (outermost → innermost)
 
-`RequestID → Logging → Recover → SecurityHeaders → BodyLimit(64 KiB) → mux`. `/api/` additionally gets `Cache-Control: no-store` and a 300 req/min per-IP limiter. Rate limiters are in-memory, so they're per-instance; move to Redis/Postgres before running more than one replica.
+`RequestID → Logging → Recover → SecurityHeaders → BodyLimit(64 KiB) → mux`. `/api/` additionally gets `Cache-Control: no-store` and a 300 req/min per-IP limiter.
+
+Cloud Run topology: `minScale=0`, `maxScale=2`, `cpu-throttling=true`.
+
+All rate limiters are in memory per instance, so a client can get up to `maxScale` times the per-instance budget. Use shared limiter storage (Redis or Postgres) before relying on an exact service-wide limit or raising `maxScale`.
 
 ## Database
 
