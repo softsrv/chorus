@@ -243,7 +243,6 @@ select.input {
 /* ── Landing ─────────────────────────────────────────────────────────────── */
 .landing { display: grid; gap: 36px; align-items: center; padding-top: 8px; }
 .landing-copy { display: grid; gap: 22px; }
-.eyebrow { display: inline-flex; align-items: center; gap: 8px; align-self: start; justify-self: start; background: #fff; border-radius: 999px; padding: 8px 16px; font-weight: 800; color: var(--grape-deep); box-shadow: var(--shadow-s); font-size: 0.95rem; }
 .landing h1 { font-size: clamp(2.5rem, 7.2vw, 4.4rem); font-weight: 700; letter-spacing: -0.03em; }
 .landing h1 .hl { color: var(--coral); position: relative; display: inline-block; }
 .landing h1 .hl::after { content: ""; position: absolute; left: -2%; right: -2%; bottom: 0.06em; height: 0.28em; background: var(--sun); opacity: 0.55; border-radius: 999px; z-index: -1; }

@@ -142,14 +142,14 @@ func TestApp_AssetPathsCoverApp(t *testing.T) {
 var storageWrite = regexp.MustCompile(`(localStorage|sessionStorage)\.setItem\(\s*([A-Za-z_]+|'[^']*')`)
 
 // TestApp_PinsNeverPersisted: the only things the app writes to browser
-// storage are the refresh token and each member's chosen look; PINs stay in
-// memory.
+// storage is the refresh token; PINs stay in memory and avatars come from the
+// member's profile.
 func TestApp_PinsNeverPersisted(t *testing.T) {
-	allowed := map[string]bool{"REFRESH_KEY": true, "LOOK_KEY": true}
+	allowed := map[string]bool{"REFRESH_KEY": true}
 	for name, src := range appJS(t) {
 		for _, m := range storageWrite.FindAllStringSubmatch(src, -1) {
 			if !allowed[m[2]] {
-				t.Errorf("app/%s writes %s key %s; only REFRESH_KEY and LOOK_KEY may be stored", name, m[1], m[2])
+				t.Errorf("app/%s writes %s key %s; only REFRESH_KEY may be stored", name, m[1], m[2])
 			}
 		}
 		if strings.Contains(src, "document.cookie") {

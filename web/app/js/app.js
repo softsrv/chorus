@@ -13,9 +13,11 @@ import { homeView } from './home.js';
 import { memberView, stopMemberPolling } from './member.js';
 import { grownupsView } from './grownups.js';
 import { empty, errorText, loading } from './ui.js';
-import { resetStore, store } from './store.js';
+import { dropLegacyLooks, resetStore, store } from './store.js';
 import { go, onNavigate, route } from './nav.js';
 import { emailLinkRoute } from './util.js';
+
+dropLegacyLooks();
 
 const root = document.getElementById('app');
 const PUBLIC = new Set(['', 'signin', 'signup', 'forgot']);

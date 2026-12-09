@@ -13,7 +13,6 @@ export function landingView(root) {
     h('main', { class: 'stack-l' },
       h('section', { class: 'landing' },
         h('div', { class: 'landing-copy' },
-          h('span', { class: 'eyebrow' }, emoji('✨'), 'Chores, but make it a game'),
           h('h1', {}, 'Turn chores into ', h('span', { class: 'hl', text: 'quests' }), ' your kids actually want to do.'),
           h('p', { class: 'lede', text: 'QuestParty gives every kid their own colorful page of quests to pick, stars to earn and rewards to save up for, while you keep the grown-up controls.' }),
           h('div', { class: 'cta-row' },
