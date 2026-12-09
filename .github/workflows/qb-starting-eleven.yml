@@ -12,11 +12,11 @@ jobs:
   check:
     # This job's name is the check's name, the one a branch requires.
     name: QB · Starting Eleven
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       # Full history: the check reads the merge base, and the list and the tool on the base branch.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: ./.qb
