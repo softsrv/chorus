@@ -258,7 +258,7 @@ type sqlColumn struct {
 	line                              int
 	kind                              string
 	notNull, hasDefault, falseDefault bool
-	generatedDefault                 bool // serial, GENERATED, or a direct nextval call
+	generatedDefault                  bool // serial, GENERATED, or a direct nextval call
 }
 
 type sqlColumns map[string]sqlColumn
