@@ -48,6 +48,11 @@ type memberResponse struct {
 	Name        string    `json:"name"`
 	HasPin      bool      `json:"has_pin"`
 	Points      int32     `json:"points"`
+	// PointsPercent is the percentage of a quest's set star values (points,
+	// teamwork, streak and combo bonuses) this member earns today, by age:
+	// 100 at 5 or under or with no birthday, 10 more per year to 220 at 17,
+	// and 0 for an adult of 18 or more. Clients show kids their scaled values.
+	PointsPercent int32 `json:"points_percent"`
 	// Avatar is the member's chosen buddy and color, null until one is picked
 	// (clients then draw a default derived from the member id).
 	Avatar    *avatarJSON `json:"avatar"`
@@ -66,14 +71,15 @@ func toMemberResponse(m app.Member) memberResponse {
 		avatar = &avatarJSON{Buddy: m.Avatar.Buddy, Color: m.Avatar.Color}
 	}
 	return memberResponse{
-		Avatar:      avatar,
-		ID:          m.ID,
-		HouseholdID: m.HouseholdID,
-		Name:        m.Name,
-		HasPin:      m.HasPin,
-		Points:      m.Points,
-		CreatedAt:   m.CreatedAt.UTC(),
-		UpdatedAt:   m.UpdatedAt.UTC(),
+		Avatar:        avatar,
+		ID:            m.ID,
+		HouseholdID:   m.HouseholdID,
+		Name:          m.Name,
+		HasPin:        m.HasPin,
+		Points:        m.Points,
+		PointsPercent: m.PointsPercent,
+		CreatedAt:     m.CreatedAt.UTC(),
+		UpdatedAt:     m.UpdatedAt.UTC(),
 	}
 }
 

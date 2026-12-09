@@ -37,6 +37,10 @@ func (s *FamilyService) SetAvatar(ctx context.Context, userID, householdID, memb
 	if err := authorizeMemberRead(ctx, s.q, userID, householdID, memberID, memberPin, adminPin); err != nil {
 		return Member{}, err
 	}
+	h, err := getHousehold(ctx, s.q, userID, householdID)
+	if err != nil {
+		return Member{}, err
+	}
 
 	var buddy, color pgtype.Text
 	if avatar != nil {
@@ -66,5 +70,5 @@ func (s *FamilyService) SetAvatar(ctx context.Context, userID, householdID, memb
 		}
 		return Member{}, fmt.Errorf("set member avatar: %w", err)
 	}
-	return toMember(m), nil
+	return toMember(m, h.Timezone)
 }

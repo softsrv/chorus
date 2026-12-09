@@ -157,6 +157,21 @@ export function plural(n, one, many = `${one}s`) {
   return `${n} ${Math.abs(n) === 1 ? one : many}`;
 }
 
+// ageStars is a set star value (what a 5-year-old earns) as this member
+// earns it: points at the member's points_percent from the API, rounded to
+// the nearest star with halves up, the way the server pays it. A member
+// without points_percent (an older server) earns the set value.
+export function ageStars(points, member) {
+  const percent = Number.isInteger(member?.points_percent) ? member.points_percent : 100;
+  return Math.floor(((points || 0) * percent + 50) / 100);
+}
+
+// earnsStars says whether a member earns stars at all: an adult (18 or
+// more, points_percent 0) can still do quests but earns none.
+export function earnsStars(member) {
+  return member?.points_percent !== 0;
+}
+
 // nextGoal is the cheapest reward the member can't afford yet, with how far
 // along they are, or null when they can afford everything (or there is
 // nothing to save for).

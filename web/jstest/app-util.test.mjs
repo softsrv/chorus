@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BUDDIES, COLORS, ageRangeText, agoText, defaultLook, emailLinkRoute, forMemberPlan, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, nextGoal, partitionQuests,
+  BUDDIES, COLORS, ageRangeText, ageStars, earnsStars, agoText, defaultLook, emailLinkRoute, forMemberPlan, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, nextGoal, partitionQuests,
   parseAgeLimit, plural, questIcon, repeatText, rewardIcon, whenText,
 } from '../app/js/util.js';
 
@@ -171,4 +171,22 @@ test('parseAgeLimit treats blank as no limit and rejects non-whole numbers', () 
   assert.equal(parseAgeLimit('-1'), undefined);
   assert.equal(parseAgeLimit('7.5'), undefined);
   assert.equal(parseAgeLimit('eight'), undefined);
+});
+
+test('ageStars scales a set value by the member\'s points_percent, halves up', () => {
+  assert.equal(ageStars(100, { points_percent: 100 }), 100);
+  assert.equal(ageStars(100, { points_percent: 140 }), 140);
+  assert.equal(ageStars(100, { points_percent: 220 }), 220);
+  assert.equal(ageStars(15, { points_percent: 110 }), 17);
+  assert.equal(ageStars(14, { points_percent: 110 }), 15);
+  assert.equal(ageStars(100, { points_percent: 0 }), 0);
+  // An older server without points_percent: the set value.
+  assert.equal(ageStars(100, {}), 100);
+  assert.equal(ageStars(undefined, { points_percent: 140 }), 0);
+});
+
+test('earnsStars is false only for a member at 0 percent', () => {
+  assert.equal(earnsStars({ points_percent: 0 }), false);
+  assert.equal(earnsStars({ points_percent: 100 }), true);
+  assert.equal(earnsStars({}), true);
 });

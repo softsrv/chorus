@@ -22,6 +22,10 @@ type Member struct {
 	Name        string    `json:"name"`
 	HasPin      bool      `json:"has_pin"`
 	Points      int32     `json:"points"`
+	// PointsPercent is the share of a quest's set star values the member
+	// earns today, by their age (agePointsPercent): 100 at 5 or under or
+	// with no birthday, up to 220 at 17, and 0 for an adult.
+	PointsPercent int32 `json:"points_percent"`
 	// Avatar is the member's chosen buddy and color, nil until one is picked.
 	Avatar    *Avatar   `json:"avatar"`
 	CreatedAt time.Time `json:"created_at"`
@@ -72,28 +76,36 @@ func NewFamilyService(q *db.Queries, pool pgxBeginner, bcryptCost int) *FamilySe
 	}
 }
 
-func toMember(m db.FamilyMember) Member {
+// toMember maps a member row, with their points percent for today in the
+// household's timezone tz.
+func toMember(m db.FamilyMember, tz string) (Member, error) {
+	today, err := householdDay(time.Now(), tz)
+	if err != nil {
+		return Member{}, fmt.Errorf("load household timezone %q: %w", tz, err)
+	}
 	var avatar *Avatar
 	if m.AvatarBuddy.Valid && m.AvatarColor.Valid {
 		avatar = &Avatar{Buddy: m.AvatarBuddy.String, Color: m.AvatarColor.String}
 	}
 	return Member{
-		Avatar:      avatar,
-		ID:          m.ID,
-		HouseholdID: m.HouseholdID,
-		Name:        m.Name,
-		HasPin:      m.PinHash.Valid && m.PinHash.String != "",
-		Points:      m.Points,
-		CreatedAt:   m.CreatedAt.Time.UTC(),
-		UpdatedAt:   m.UpdatedAt.Time.UTC(),
-	}
+		Avatar:        avatar,
+		ID:            m.ID,
+		HouseholdID:   m.HouseholdID,
+		Name:          m.Name,
+		HasPin:        m.PinHash.Valid && m.PinHash.String != "",
+		Points:        m.Points,
+		PointsPercent: agePointsPercent(m.Birthday, today),
+		CreatedAt:     m.CreatedAt.Time.UTC(),
+		UpdatedAt:     m.UpdatedAt.Time.UTC(),
+	}, nil
 }
 
 // List returns all family members of the household, ordered by name, id.
 // Non-members receive ErrNotFound.
 // Returns an empty, non-nil slice if the household has no family members.
 func (s *FamilyService) List(ctx context.Context, userID, householdID uuid.UUID) ([]Member, error) {
-	if _, err := getHousehold(ctx, s.q, userID, householdID); err != nil {
+	h, err := getHousehold(ctx, s.q, userID, householdID)
+	if err != nil {
 		return nil, err
 	}
 	rows, err := s.q.ListFamilyMembers(ctx, householdID)
@@ -102,14 +114,19 @@ func (s *FamilyService) List(ctx context.Context, userID, householdID uuid.UUID)
 	}
 	out := make([]Member, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, toMember(r))
+		m, err := toMember(r, h.Timezone)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
 	}
 	return out, nil
 }
 
 // Get returns one family member of the household, or ErrNotFound.
 func (s *FamilyService) Get(ctx context.Context, userID, householdID, memberID uuid.UUID) (Member, error) {
-	if _, err := getHousehold(ctx, s.q, userID, householdID); err != nil {
+	h, err := getHousehold(ctx, s.q, userID, householdID)
+	if err != nil {
 		return Member{}, err
 	}
 	m, err := s.q.GetFamilyMember(ctx, db.GetFamilyMemberParams{HouseholdID: householdID, ID: memberID})
@@ -119,7 +136,7 @@ func (s *FamilyService) Get(ctx context.Context, userID, householdID, memberID u
 		}
 		return Member{}, fmt.Errorf("get family member: %w", err)
 	}
-	return toMember(m), nil
+	return toMember(m, h.Timezone)
 }
 
 // PointsHistory returns the member's awards ordered by created_at DESC then id DESC.
@@ -197,7 +214,8 @@ const (
 // other. A removal that would take the total below 0 is refused with a
 // ValidationError on "points" and nothing is written.
 func (s *FamilyService) AdjustPoints(ctx context.Context, userID, householdID, memberID uuid.UUID, in AdjustPointsInput, adminPin string) (Member, error) {
-	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
+	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
+	if err != nil {
 		return Member{}, err
 	}
 
@@ -257,13 +275,14 @@ func (s *FamilyService) AdjustPoints(ctx context.Context, userID, householdID, m
 	if err := tx.Commit(ctx); err != nil {
 		return Member{}, fmt.Errorf("commit adjust points: %w", err)
 	}
-	return toMember(m), nil
+	return toMember(m, h.Timezone)
 }
 
 // Create adds a new family member to the household. Requires admin role and admin PIN if set.
 // Name must be 1-50 characters. PIN is optional; if provided, it must be exactly 4 digits.
 func (s *FamilyService) Create(ctx context.Context, userID, householdID uuid.UUID, in FamilyMemberInput, adminPin string) (Member, error) {
-	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
+	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
+	if err != nil {
 		return Member{}, err
 	}
 
@@ -300,12 +319,13 @@ func (s *FamilyService) Create(ctx context.Context, userID, householdID uuid.UUI
 	if err != nil {
 		return Member{}, fmt.Errorf("create family member: %w", err)
 	}
-	return toMember(m), nil
+	return toMember(m, h.Timezone)
 }
 
 // Rename changes a family member's name. Requires admin role and admin PIN if set.
 func (s *FamilyService) Rename(ctx context.Context, userID, householdID, memberID uuid.UUID, in RenameMemberInput, adminPin string) (Member, error) {
-	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
+	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
+	if err != nil {
 		return Member{}, err
 	}
 
@@ -326,7 +346,7 @@ func (s *FamilyService) Rename(ctx context.Context, userID, householdID, memberI
 		}
 		return Member{}, fmt.Errorf("rename family member: %w", err)
 	}
-	return toMember(m), nil
+	return toMember(m, h.Timezone)
 }
 
 // Remove deletes a family member from the household. Requires admin role and admin PIN if set.
@@ -381,7 +401,8 @@ func (s *FamilyService) Remove(ctx context.Context, userID, householdID, memberI
 
 // SetPin updates or sets a family member's 4-digit PIN. Requires admin role and admin PIN if set.
 func (s *FamilyService) SetPin(ctx context.Context, userID, householdID, memberID uuid.UUID, pin string, adminPin string) (Member, error) {
-	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
+	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
+	if err != nil {
 		return Member{}, err
 	}
 
@@ -407,12 +428,13 @@ func (s *FamilyService) SetPin(ctx context.Context, userID, householdID, memberI
 		}
 		return Member{}, fmt.Errorf("set member pin: %w", err)
 	}
-	return toMember(m), nil
+	return toMember(m, h.Timezone)
 }
 
 // ClearPin removes a family member's PIN. Requires admin role and admin PIN if set.
 func (s *FamilyService) ClearPin(ctx context.Context, userID, householdID, memberID uuid.UUID, adminPin string) (Member, error) {
-	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
+	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
+	if err != nil {
 		return Member{}, err
 	}
 
@@ -427,7 +449,7 @@ func (s *FamilyService) ClearPin(ctx context.Context, userID, householdID, membe
 		}
 		return Member{}, fmt.Errorf("clear member pin: %w", err)
 	}
-	return toMember(m), nil
+	return toMember(m, h.Timezone)
 }
 
 // MemberBirthday is a member's birthday as only the admin sees it: Birthday is
@@ -613,14 +635,15 @@ func VerifyMemberPin(ctx context.Context, q *db.Queries, householdID, memberID u
 // Verify checks a family member's PIN and returns the member details.
 // Caller must be a member of the household (non-members get ErrNotFound).
 func (s *FamilyService) Verify(ctx context.Context, userID, householdID, memberID uuid.UUID, pin string) (Member, error) {
-	if _, err := getHousehold(ctx, s.q, userID, householdID); err != nil {
+	h, err := getHousehold(ctx, s.q, userID, householdID)
+	if err != nil {
 		return Member{}, err
 	}
 	m, err := VerifyMemberPin(ctx, s.q, householdID, memberID, pin)
 	if err != nil {
 		return Member{}, err
 	}
-	return toMember(m), nil
+	return toMember(m, h.Timezone)
 }
 
 // AdminPinSet returns whether an admin PIN has been set for the household.

@@ -17,15 +17,26 @@ import (
 // ListPending returns the completions waiting for approval, one per
 // mark-done (a shared quest's is one item naming every member), oldest
 // mark-done first, each with the chore's name, points and teamwork bonus and
-// every member with their split. Admin only, behind the admin PIN once one is set.
+// every member with what approval would pay them: their split and teamwork
+// bonus, each scaled by their age on the day it was marked done, as Approve
+// pays it. Admin only, behind the admin PIN once one is set.
 // None waiting is an empty, non-nil slice.
 func (s *QuestService) ListPending(ctx context.Context, userID, householdID uuid.UUID, adminPin string) ([]PendingCompletion, error) {
-	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
+	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
+	if err != nil {
 		return nil, err
 	}
 	rows, err := s.q.ListPendingCompletions(ctx, householdID)
 	if err != nil {
 		return nil, fmt.Errorf("list pending completions: %w", err)
+	}
+	family, err := s.q.ListFamilyMembers(ctx, householdID)
+	if err != nil {
+		return nil, fmt.Errorf("list family members: %w", err)
+	}
+	birthdays := make(map[uuid.UUID]pgtype.Date, len(family))
+	for _, m := range family {
+		birthdays[m.ID] = m.Birthday
 	}
 	out := make([]PendingCompletion, 0, len(rows))
 	for _, r := range rows {
@@ -38,14 +49,23 @@ func (s *QuestService) ListPending(ctx context.Context, userID, householdID uuid
 			// Recorded before sharing: the marker is its one member.
 			ids, names = []uuid.UUID{*r.MemberID}, []string{r.MemberName}
 		}
-		award := splitPoints(r.Points, len(ids))
+		split := splitPoints(r.Points, len(ids))
+		bonus := r.TeamworkBonus
+		if len(ids) < 2 {
+			bonus = 0
+		}
+		doneDay, err := householdDay(r.DoneAt.Time, h.Timezone)
+		if err != nil {
+			return nil, fmt.Errorf("load household timezone %q: %w", h.Timezone, err)
+		}
 		members := make([]PendingMember, len(ids))
 		for i, id := range ids {
-			members[i] = PendingMember{MemberID: id, Name: names[i], Award: award}
-		}
-		bonus := r.TeamworkBonus
-		if len(members) < 2 {
-			bonus = 0
+			percent := agePointsPercent(birthdays[id], doneDay)
+			members[i] = PendingMember{
+				MemberID: id, Name: names[i],
+				Award:         clampInt32(scaleAgePoints(split, percent)),
+				TeamworkBonus: clampInt32(scaleAgePoints(bonus, percent)),
+			}
 		}
 		var word *string
 		if r.Word.Valid {
@@ -162,6 +182,12 @@ type ApprovedMember struct {
 // it done (the only member whose streak moved at mark-done), and their
 // ApprovedMember.Streak says what was paid and the count.
 //
+// Every amount a member is paid (their split, the teamwork bonus, the streak
+// bonus and combo bonuses) is scaled by their age on the household day the
+// completion was marked done (agePointsPercent): the set values are what a
+// 5-year-old earns, and an adult of 18 or more is paid 0. An adult still
+// counts toward n, so sharing with one does not raise a kid's split.
+//
 // The approval also pays every combo it finishes, for each credited member:
 // a combo of two or more chores each of which the member did on the same
 // household-local day (by each completion's done_at, however late the
@@ -173,7 +199,8 @@ func (s *QuestService) Approve(ctx context.Context, userID, householdID, complet
 	fail := func(err error) (Completion, db.FamilyMember, []ComboBonus, []ApprovedMember, error) {
 		return Completion{}, db.FamilyMember{}, nil, nil, err
 	}
-	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
+	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
+	if err != nil {
 		return fail(err)
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -235,18 +262,17 @@ func (s *QuestService) Approve(ctx context.Context, userID, householdID, complet
 			return fail(fmt.Errorf("approve completion %s: member %s not locked", completionID, id))
 		}
 	}
-	split := splitPoints(row.Points, len(members))
-	bonus := row.TeamworkBonus
+	baseSplit := splitPoints(row.Points, len(members))
+	baseBonus := row.TeamworkBonus
 	if len(members) < 2 {
-		bonus = 0
+		baseBonus = 0
 	}
-	// Validation keeps points + bonus inside int32; a row that is not (written
-	// around the service) is refused rather than credited a wrapped amount.
-	total64 := int64(split) + int64(bonus)
-	if total64 > math.MaxInt32 {
-		return fail(pointsRangeError())
+	// Each member's age on the household day it was marked done scales what
+	// they earn, however late the approval.
+	doneDay, err := householdDay(row.DoneAt.Time, h.Timezone)
+	if err != nil {
+		return fail(fmt.Errorf("load household timezone %q: %w", h.Timezone, err))
 	}
-	total := int32(total64)
 	credited := make([]ApprovedMember, 0, len(members))
 	bonuses := []ComboBonus{}
 	var marker db.FamilyMember
@@ -255,6 +281,15 @@ func (s *QuestService) Approve(ctx context.Context, userID, householdID, complet
 		if err != nil {
 			return fail(fmt.Errorf("read credited member: %w", err))
 		}
+		percent := agePointsPercent(member.Birthday, doneDay)
+		split64, bonus64 := scaleAgePoints(baseSplit, percent), scaleAgePoints(baseBonus, percent)
+		// Validation keeps the set values inside int32; a scaled total that is
+		// not is refused rather than credited a wrapped amount.
+		if split64+bonus64 > math.MaxInt32 {
+			return fail(pointsRangeError())
+		}
+		split, bonus := int32(split64), int32(bonus64)
+		total := split + bonus
 		if err := qtx.SetCompletionMemberAward(ctx, db.SetCompletionMemberAwardParams{
 			PointsAwarded: pgtype.Int4{Int32: total, Valid: true}, HouseholdID: householdID, CompletionID: completionID, MemberID: id,
 		}); err != nil {
@@ -273,11 +308,11 @@ func (s *QuestService) Approve(ctx context.Context, userID, householdID, complet
 		var streak StreakBonus
 		if id == markerID {
 			// Only the marker's streak moved at mark-done (streak_count).
-			if member, streak, err = payStreak(ctx, qtx, householdID, member, row); err != nil {
+			if member, streak, err = payStreak(ctx, qtx, householdID, member, row, percent); err != nil {
 				return fail(err)
 			}
 		}
-		member, paid, err := payCombos(ctx, qtx, householdID, row.QuestID, member, row.DoneAt, row.ApprovedAt)
+		member, paid, err := payCombos(ctx, qtx, householdID, row.QuestID, member, row.DoneAt, row.ApprovedAt, percent)
 		if err != nil {
 			return fail(err)
 		}
@@ -319,7 +354,7 @@ func (s *QuestService) Approve(ctx context.Context, userID, householdID, complet
 // "streak: <quest name> <count>", earned at the approval time). The
 // returned StreakBonus has Points 0 when nothing was paid. Any error is
 // returned for the caller to roll back.
-func payStreak(ctx context.Context, qtx *db.Queries, householdID uuid.UUID, member db.FamilyMember, row db.ApproveCompletionRow) (db.FamilyMember, StreakBonus, error) {
+func payStreak(ctx context.Context, qtx *db.Queries, householdID uuid.UUID, member db.FamilyMember, row db.ApproveCompletionRow, percent int32) (db.FamilyMember, StreakBonus, error) {
 	if !row.StreakCount.Valid {
 		// Marked done before streaks existed: no streak to pay.
 		return member, StreakBonus{}, nil
@@ -328,12 +363,20 @@ func payStreak(ctx context.Context, qtx *db.Queries, householdID uuid.UUID, memb
 	if streak.Count < streakBonusFrom || row.StreakBonus <= 0 {
 		return member, streak, nil
 	}
+	scaled := scaleAgePoints(row.StreakBonus, percent)
+	if scaled == 0 {
+		// An adult earns no stars, so no streak bonus either.
+		return member, streak, nil
+	}
+	if scaled > math.MaxInt32 {
+		return db.FamilyMember{}, StreakBonus{}, pointsRangeError()
+	}
 	reason := fmt.Sprintf("streak: %s %d", row.QuestName, streak.Count)
-	member, err := creditPoints(ctx, qtx, householdID, member, awardKindStreak, reason, row.StreakBonus, row.ApprovedAt)
+	member, err := creditPoints(ctx, qtx, householdID, member, awardKindStreak, reason, int32(scaled), row.ApprovedAt)
 	if err != nil {
 		return db.FamilyMember{}, StreakBonus{}, fmt.Errorf("credit streak bonus: %w", err)
 	}
-	streak.Points = row.StreakBonus
+	streak.Points = int32(scaled)
 	return member, streak, nil
 }
 
@@ -347,7 +390,7 @@ func payStreak(ctx context.Context, qtx *db.Queries, householdID uuid.UUID, memb
 // completion per chore, and the bonus credit with its points history entry
 // (kind combo, the combo's name, earned at earnedAt). Any error is returned
 // for the caller to roll back.
-func payCombos(ctx context.Context, qtx *db.Queries, householdID, questID uuid.UUID, member db.FamilyMember, doneAt, earnedAt pgtype.Timestamptz) (db.FamilyMember, []ComboBonus, error) {
+func payCombos(ctx context.Context, qtx *db.Queries, householdID, questID uuid.UUID, member db.FamilyMember, doneAt, earnedAt pgtype.Timestamptz, percent int32) (db.FamilyMember, []ComboBonus, error) {
 	if _, err := qtx.LockCombosForQuest(ctx, db.LockCombosForQuestParams{HouseholdID: householdID, QuestID: questID}); err != nil {
 		return db.FamilyMember{}, nil, fmt.Errorf("lock combos: %w", err)
 	}
@@ -359,6 +402,11 @@ func payCombos(ctx context.Context, qtx *db.Queries, householdID, questID uuid.U
 	}
 	bonuses := make([]ComboBonus, 0, len(achieved))
 	for _, c := range achieved {
+		scaled := scaleAgePoints(c.BonusPoints, percent)
+		if scaled > math.MaxInt32 {
+			return db.FamilyMember{}, nil, pointsRangeError()
+		}
+		points := int32(scaled)
 		awardID, err := uuid.NewV7()
 		if err != nil {
 			return db.FamilyMember{}, nil, fmt.Errorf("new award id: %w", err)
@@ -366,7 +414,7 @@ func payCombos(ctx context.Context, qtx *db.Queries, householdID, questID uuid.U
 		comboID := c.ID
 		if _, err := qtx.InsertComboAward(ctx, db.InsertComboAwardParams{
 			ID: awardID, HouseholdID: householdID, ComboID: &comboID, MemberID: member.ID,
-			ComboName: c.Name, Points: c.BonusPoints, AwardDay: c.AwardDay,
+			ComboName: c.Name, Points: points, AwardDay: c.AwardDay,
 		}); err != nil {
 			return db.FamilyMember{}, nil, fmt.Errorf("record combo award: %w", err)
 		}
@@ -380,11 +428,11 @@ func payCombos(ctx context.Context, qtx *db.Queries, householdID, questID uuid.U
 			// Under the combo lock the set just checked must still be there.
 			return db.FamilyMember{}, nil, fmt.Errorf("claim combo %s: claimed %d completions, want %d", c.ID, claimed, c.ChoreCount)
 		}
-		member, err = creditPoints(ctx, qtx, householdID, member, awardKindCombo, c.Name, c.BonusPoints, earnedAt)
+		member, err = creditPoints(ctx, qtx, householdID, member, awardKindCombo, c.Name, points, earnedAt)
 		if err != nil {
 			return db.FamilyMember{}, nil, fmt.Errorf("credit combo bonus: %w", err)
 		}
-		bonuses = append(bonuses, ComboBonus{ComboID: c.ID, Name: c.Name, BonusPoints: c.BonusPoints})
+		bonuses = append(bonuses, ComboBonus{ComboID: c.ID, Name: c.Name, BonusPoints: points})
 	}
 	return member, bonuses, nil
 }
