@@ -14,7 +14,10 @@
 #
 # It never contacts QB: it needs no credentials and works when QB is down. It reads the repository and
 # its git history only: it installs nothing from your repo, runs none of your code, and needs no secrets
-# beyond the workflow's read-only token.
+# beyond the workflow's read-only token. One exception: when the base branch holds neither
+# `.qb/ai-readiness.mjs` nor `.qb/principles.json` (the pull request that installs this check), there
+# is nothing on the base to judge by, so the workspace's own `.qb/ai-readiness.mjs` is copied and run
+# (no principle is enforced on the base yet, so it reports).
 name: QB · Starting Eleven
 
 on: [pull_request, merge_group]
@@ -140,11 +143,17 @@ jobs:
           BASE=$(qb_diff_base)
           # A base the next step would reject is rejected here, before it is published: the step output
           # is only ever a base the check can judge with. (qb_diff_base fails, under set -e, on any base
-          # it cannot resolve, so BASE is a commit here.)
-          if ! git cat-file -e "$BASE:.qb/ai-readiness.mjs" 2>/dev/null \
-            && git cat-file -e "$BASE:.qb/principles.json" 2>/dev/null; then
-            echo "::error::.qb/principles.json is on the base branch without .qb/ai-readiness.mjs: nothing can judge this pull request." >&2
-            exit 1
+          # it cannot resolve, so BASE is a commit here.) The tool must be a file (a blob), not any git
+          # object: a directory of that name cannot be run.
+          tool_type=$(git cat-file -t "$BASE:.qb/ai-readiness.mjs" 2>/dev/null || true)
+          if [ "$tool_type" != blob ]; then
+            if [ -n "$tool_type" ]; then
+              echo "::error::.qb/ai-readiness.mjs on the base branch is a git $tool_type, not a file: nothing can judge this pull request." >&2
+              exit 1
+            elif git cat-file -e "$BASE:.qb/principles.json" 2>/dev/null; then
+              echo "::error::.qb/principles.json is on the base branch without .qb/ai-readiness.mjs: nothing can judge this pull request." >&2
+              exit 1
+            fi
           fi
           echo "sha=$BASE" >>"$GITHUB_OUTPUT"
       - name: New findings under the enforced principles fail
@@ -158,8 +167,12 @@ jobs:
             exit 1
           fi
           tool="$RUNNER_TEMP/qb-ai-readiness.mjs"
-          if git cat-file -e "$BASE:.qb/ai-readiness.mjs" 2>/dev/null; then
+          tool_type=$(git cat-file -t "$BASE:.qb/ai-readiness.mjs" 2>/dev/null || true)
+          if [ "$tool_type" = blob ]; then
             git show "$BASE:.qb/ai-readiness.mjs" >"$tool"
+          elif [ -n "$tool_type" ]; then
+            echo "::error::.qb/ai-readiness.mjs on the base branch is a git $tool_type, not a file: nothing can judge this pull request."
+            exit 1
           elif git cat-file -e "$BASE:.qb/principles.json" 2>/dev/null; then
             echo "::error::.qb/principles.json is on the base branch without .qb/ai-readiness.mjs: nothing can judge this pull request."
             exit 1

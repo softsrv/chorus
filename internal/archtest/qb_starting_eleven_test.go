@@ -184,12 +184,25 @@ func (r *qbRepo) git(args ...string) string {
 	full := append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"}, args...)
 	cmd := exec.Command("git", full...)
 	cmd.Dir = r.dir
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	cmd.Env = append(gitCleanEnv(os.Environ()), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		r.t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// gitCleanEnv drops every GIT_* variable (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE, ...) from an
+// environment, so fixture git commands act on the repository in their own directory and never on
+// the caller's checkout.
+func gitCleanEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "GIT_") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func (r *qbRepo) write(rel, content string) {
@@ -347,6 +360,22 @@ func TestQBStartingElevenBaseAndTool(t *testing.T) {
 	baseStep := qbStepNamed(t, wf, qbStepBase)
 	toolStep := qbStepNamed(t, wf, qbStepTool)
 
+	t.Run("wiring: the tool step's BASE is the base step's published sha", func(t *testing.T) {
+		if baseStep.ID == "" {
+			t.Fatal("the base step has no id, so no step can read its output")
+		}
+		if want := "${{ steps." + baseStep.ID + ".outputs.sha }}"; toolStep.Env["BASE"] != want {
+			t.Errorf("tool step BASE = %q, want %q", toolStep.Env["BASE"], want)
+		}
+	})
+
+	t.Run("gitCleanEnv drops every GIT_ variable and keeps the rest", func(t *testing.T) {
+		got := gitCleanEnv([]string{"PATH=/bin", "GIT_DIR=/x", "GIT_WORK_TREE=/y", "GIT_INDEX_FILE=/z", "HOME=/h", "NOTGIT_X=1"})
+		if want := []string{"PATH=/bin", "HOME=/h", "NOTGIT_X=1"}; !reflect.DeepEqual(got, want) {
+			t.Errorf("gitCleanEnv = %v, want %v", got, want)
+		}
+	})
+
 	t.Run("base: a pull request resolves to the merge's first parent", func(t *testing.T) {
 		r, first, second := mergeRepo(t, nil)
 		res := r.runStep(baseStep, map[string]string{"EVENT_NAME": "pull_request", "PR_HEAD": second})
@@ -400,6 +429,26 @@ func TestQBStartingElevenBaseAndTool(t *testing.T) {
 			},
 			want: "without .qb/ai-readiness.mjs",
 		},
+		{
+			// A directory at the tool's path is a git tree, not a file: rejected before publishing.
+			name: "pull_request whose merge first parent holds a directory where the tool should be",
+			repo: func(t *testing.T) (*qbRepo, map[string]string) {
+				r := newQBRepo(t)
+				r.write("a.txt", "a")
+				r.write(".qb/ai-readiness.mjs/index.mjs", "x")
+				r.commit("A")
+				r.git("checkout", "-q", "-b", "pr")
+				r.write("b.txt", "b")
+				second := r.commit("B")
+				r.git("checkout", "-q", "main")
+				r.write("c.txt", "c")
+				r.commit("C")
+				r.git("checkout", "-q", "-b", "merge")
+				r.git("merge", "-q", "--no-ff", "-m", "M", "pr")
+				return r, map[string]string{"EVENT_NAME": "pull_request", "PR_HEAD": second}
+			},
+			want: "is a git tree, not a file",
+		},
 	}
 	for _, c := range baseFailures {
 		t.Run("base: refuses "+c.name, func(t *testing.T) {
@@ -430,6 +479,10 @@ func TestQBStartingElevenBaseAndTool(t *testing.T) {
 			r.write(rel, content)
 		}
 		base := r.commit("base")
+		// A base may hold a directory at the tool's path; the pull request's tool is a file.
+		if err := os.RemoveAll(filepath.Join(r.dir, ".qb", "ai-readiness.mjs")); err != nil {
+			t.Fatal(err)
+		}
 		r.write(".qb/ai-readiness.mjs", "pull-request-tool")
 		r.commit("pull request")
 		return r, base
@@ -472,6 +525,7 @@ func TestQBStartingElevenBaseAndTool(t *testing.T) {
 	}{
 		{name: "an empty base", files: map[string]string{".qb/ai-readiness.mjs": "base-tool"}, empty: true, want: "No base commit was resolved"},
 		{name: "a base with principles.json but no tool", files: map[string]string{".qb/principles.json": "{}"}, want: "without .qb/ai-readiness.mjs"},
+		{name: "a base with a directory where the tool should be", files: map[string]string{".qb/ai-readiness.mjs/index.mjs": "x", ".qb/principles.json": "{}"}, want: "is a git tree, not a file"},
 	}
 	for _, c := range toolFailures {
 		t.Run("tool: refuses "+c.name, func(t *testing.T) {

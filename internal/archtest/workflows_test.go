@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -57,6 +58,7 @@ type prJob struct {
 	tools     map[string]bool
 	shell     any // defaults.run.shell of the job, else of the workflow; nil when unset
 	composite bool
+	container bool // the job sets `container:`: its steps default to sh, not bash
 }
 
 // prStepHook judges one `run:` step.
@@ -217,6 +219,9 @@ func (w *prWalk) workflow(name string) {
 			continue
 		}
 		pj := &prJob{tools: map[string]bool{}, shell: wfShell}
+		if _, has := job["container"]; has {
+			pj.container = true
+		}
 		if s := defaultShell(job); s != nil {
 			pj.shell = s
 		}
@@ -284,8 +289,15 @@ func (w *prWalk) steps(where string, raw any, job *prJob) {
 			continue
 		}
 		here := fmt.Sprintf("%s step %d", where, i+1)
+		// A step whose `if:` names failure(), always() or cancelled() can run
+		// after an earlier step failed, when a setup step before it was
+		// skipped: it is judged with no tools credited (fail closed).
+		eff := job
+		if stepRunsAfterFailure(step) {
+			eff = job.withNoTools()
+		}
 		if _, has := step["run"]; has && w.hook != nil {
-			w.hookProblems = append(w.hookProblems, w.hook(here, step, job)...)
+			w.hookProblems = append(w.hookProblems, w.hook(here, step, eff)...)
 		}
 		uses, has := step["uses"]
 		if !has {
@@ -300,9 +312,9 @@ func (w *prWalk) steps(where string, raw any, job *prJob) {
 		// (`continue-on-error`), installs nothing the job can count on: its
 		// own steps are still checked, but against a copy of the job's tools,
 		// so a setup inside it does not flow out to the steps after it.
-		inJob := job
+		inJob := eff
 		if stepMayNotRun(step) {
-			inJob = job.withPrivateTools()
+			inJob = eff.withPrivateTools()
 		}
 		w.step(here, ref, inJob)
 		if !stepMayNotRun(step) {
@@ -323,6 +335,24 @@ func stepMayNotRun(step map[string]any) bool {
 	}
 	coe, has := step["continue-on-error"]
 	return has && coe != false
+}
+
+// stepRunsAfterFailure reports whether a step's `if:` names a status function
+// that lets it run after an earlier step failed or the run was cancelled
+// (failure(), always(), cancelled(); GitHub reads function names without
+// regard to case). The expression is not evaluated: any mention counts.
+func stepRunsAfterFailure(step map[string]any) bool {
+	cond, ok := step["if"].(string)
+	return ok && prStatusFunc.MatchString(cond)
+}
+
+var prStatusFunc = regexp.MustCompile(`(?i)\b(failure|always|cancelled)\s*\(`)
+
+// withNoTools returns a copy of job that has no tool installed.
+func (j *prJob) withNoTools() *prJob {
+	out := *j
+	out.tools = map[string]bool{}
+	return &out
 }
 
 // withPrivateTools returns a copy of job whose tool map is its own: what the

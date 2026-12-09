@@ -54,6 +54,9 @@ func runStepProblems(where string, step map[string]any, job *prJob) []string {
 		if job.composite {
 			return []string{where + ": a composite run step has no shell"}
 		}
+		if job.container {
+			return []string{where + ": the job runs in a container and sets no shell, so GitHub runs this step with sh, not bash: set `shell: bash` (the guard reads bash only)"}
+		}
 	case string:
 		if !contains(prSetupShells, s) {
 			return []string{fmt.Sprintf("%s: shell %q is not bash, so its commands cannot be read", where, s)}
@@ -210,6 +213,13 @@ func TestPRWorkflowRunCommandsAllowListed(t *testing.T) {
 		}
 		return map[string]string{wfPath: src}
 	}
+	withContainer := func(src, image string) string {
+		decl := "    container: alpine@sha256:x\n"
+		if image != "" {
+			decl = "    container:\n      " + image + "\n"
+		}
+		return strings.Replace(src, "    runs-on: ubuntu-latest\n", "    runs-on: ubuntu-latest\n"+decl, 1)
+	}
 	action := func(steps string) map[string]string {
 		return map[string]string{
 			wfPath:                         prFixture("pull_request", "", setupGo+prUsesStep("./.github/actions/x")+prRunStep("go version", "")),
@@ -234,7 +244,7 @@ func TestPRWorkflowRunCommandsAllowListed(t *testing.T) {
 		{"yq in an or group", run("git x || { yq .; }"), `"yq"`},
 		{"yq in a subshell", run("(yq .)"), `"yq"`},
 		{"yq in a case arm", run("case a in a) yq . ;; esac"), `"yq"`},
-		{"yq in a process substitution", run("cat <(yq .)"), `"cat"`},
+		{"yq in a process substitution", run("echo <(yq .)"), `"yq"`},
 		{"yq in a heredoc substitution", run("cat <<EOF\n$(yq .)\nEOF"), `"yq"`},
 		{"yq in a redirect target", run("echo > $(yq .)"), `"yq"`},
 		{"docker-adjacent tool", run("docker-compose up"), `"docker-compose"`},
@@ -335,6 +345,15 @@ func TestPRWorkflowRunCommandsAllowListed(t *testing.T) {
 			wfPath:                         prFixture("pull_request", "", "      - if: false\n        uses: ./.github/actions/x\n"),
 			".github/actions/x/action.yml": "runs:\n  using: composite\n  steps:\n    - run: yq .\n      shell: bash\n",
 		}, `"yq"`},
+		{"node in a failure() step after a setup-node that failure skips", pr(setupNode + "      - if: failure()\n        run: node a.js\n"), "node runs before a setup-node step"},
+		{"go in an always() step after setup-go", pr(setupGo + "      - if: ${{ always() }}\n        run: go test\n"), "go runs before a setup-go step"},
+		{"go in a cancelled() step after setup-go", pr(setupGo + "      - if: cancelled()\n        run: go test\n"), "go runs before a setup-go step"},
+		{"go in a step whose if mixes in Failure()", pr(setupGo + "      - if: github.ref == 'x' || Failure ()\n        run: go test\n"), "go runs before a setup-go step"},
+		{"yq in a failure() step is still refused", pr("      - if: failure()\n        run: yq .\n"), `"yq"`},
+		{"container job with no shell", map[string]string{wfPath: withContainer(prFixture("pull_request", "", prRunStep("read -r v <<< hello", "")), "")}, "runs in a container and sets no shell"},
+		{"container job with a mapping and no shell", map[string]string{wfPath: withContainer(prFixture("pull_request", "", prRunStep("echo hi", "")), "image: alpine@sha256:x")}, "runs in a container and sets no shell"},
+		{"yq in a bash container job is still refused", map[string]string{wfPath: withContainer(prFixture("pull_request", "", prRunStep("yq .", "shell: bash")), "")}, `"yq"`},
+		{"yq in a container job with no shell is refused for the shell too", map[string]string{wfPath: withContainer(prFixture("pull_request", "", prRunStep("yq .", "")), "")}, "runs in a container"},
 	}
 	for _, tc := range fails {
 		t.Run("fails: "+tc.name, func(t *testing.T) {
@@ -398,6 +417,9 @@ func TestPRWorkflowRunCommandsAllowListed(t *testing.T) {
 		{"yq in a push-only job", map[string]string{
 			wfPath: prFixture("pull_request", "github.event_name == 'push' && github.ref == 'refs/heads/main'", prRunStep("yq .", ""))}},
 		{"uses step with no run", pr(prUsesStep("actions/checkout@v7"))},
+		{"container job with an explicit bash shell", map[string]string{wfPath: withContainer(prFixture("pull_request", "", prRunStep("read -r v <<< hello", "shell: bash")), "")}},
+		{"container job with a bash default shell", map[string]string{wfPath: strings.Replace(withContainer(prFixture("pull_request", "", prRunStep("echo hi", "")), ""), "    steps:\n", "    defaults:\n      run:\n        shell: bash\n    steps:\n", 1)}},
+		{"go after setup-go in a step with if: success()", pr(setupGo + "      - if: success()\n        run: go test\n")},
 	}
 	for _, tc := range passes {
 		t.Run("passes: "+tc.name, func(t *testing.T) {

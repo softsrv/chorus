@@ -2,6 +2,7 @@ package archtest
 
 import (
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"sort"
@@ -152,8 +153,17 @@ func parseMakefile(src string) (rules map[string][]makeRule, assigns map[string]
 			continue
 		}
 		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue // blank and comment lines do not end a recipe
+		if trimmed == "" {
+			continue // blank lines do not end a recipe
+		}
+		if strings.HasPrefix(trimmed, "#") {
+			// A comment ending in `\` continues onto the next physical
+			// line, which Make reads as comment text too (a tab-indented
+			// recipe line included): consume every such line.
+			for strings.HasSuffix(lines[i], "\\") && i+1 < len(lines) {
+				i++
+			}
+			continue // comment lines do not end a recipe
 		}
 		if strings.HasPrefix(line, " ") {
 			report(lineNo, line, "a line indented with spaces")
@@ -164,7 +174,11 @@ func parseMakefile(src string) (rules map[string][]makeRule, assigns map[string]
 			i++
 			line = strings.TrimSuffix(line, "\\") + " " + strings.TrimSpace(lines[i])
 		}
-		if first := strings.Fields(line)[0]; makeDirectives[first] {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue // a logical line that folded to nothing (a lone `\` and a blank line): Make reads no rule or assignment from it
+		}
+		if first := fields[0]; makeDirectives[first] {
 			if makeExport.MatchString(line) {
 				current = nil
 				continue
@@ -376,8 +390,81 @@ func prMakeTargets(files map[string]string) (targets, problems []string) {
 	return targets, append(w.problems, w.hookProblems...)
 }
 
+// shadowingMakefiles returns the names in a directory listing that GNU Make
+// reads before `Makefile` (GNUmakefile, then makefile): their presence would
+// make the same `make` command run a file this guard never read. Names are
+// compared exactly, so a case-insensitive filesystem cannot hide one.
+func shadowingMakefiles(names []string) []string {
+	var out []string
+	for _, n := range names {
+		if n == "GNUmakefile" || n == "makefile" {
+			out = append(out, fmt.Sprintf("%s exists at the repository root: GNU Make reads it instead of the Makefile this guard checks", n))
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 func TestPRMakeTargetsPinned(t *testing.T) {
 	root, _ := moduleRoot(t)
+
+	t.Run("no Makefile shadows the checked one", func(t *testing.T) {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		if ps := shadowingMakefiles(names); len(ps) > 0 {
+			t.Fatal(strings.Join(ps, "\n"))
+		}
+	})
+
+	t.Run("fails: GNUmakefile or makefile beside the Makefile", func(t *testing.T) {
+		for _, name := range []string{"GNUmakefile", "makefile"} {
+			ps := shadowingMakefiles([]string{"Makefile", "README.md", name})
+			if len(ps) != 1 || !strings.Contains(ps[0], name+" exists at the repository root") {
+				t.Errorf("%s: problems %q", name, ps)
+			}
+		}
+		if ps := shadowingMakefiles([]string{"Makefile", "go.mod"}); len(ps) != 0 {
+			t.Errorf("a lone Makefile reported %q", ps)
+		}
+	})
+
+	t.Run("fails: a comment continued by a backslash hides the recipe from Make", func(t *testing.T) {
+		src := "test-ci-scripts:\n# note \\\n\tnode --test .github/scripts/*.test.mjs\n"
+		ps := makefileProblems(src, []string{"test-ci-scripts"})
+		if !strings.Contains(strings.Join(ps, "\n"), `"test-ci-scripts" recipe drifted`) {
+			t.Fatalf("problems %q do not mention the recipe drift", ps)
+		}
+	})
+
+	t.Run("passes: a plain comment above a recipe line", func(t *testing.T) {
+		src := "test-ci-scripts:\n# note\n\tnode --test .github/scripts/*.test.mjs\n"
+		if ps := makefileProblems(src, []string{"test-ci-scripts"}); len(ps) != 0 {
+			t.Fatalf("problems %q", ps)
+		}
+	})
+
+	t.Run("a lone backslash line does not panic and is reported when it hides a line", func(t *testing.T) {
+		for _, src := range []string{"\\\n\nX = 1\n", "\\\n", "\\\n\tyq --version\n"} {
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("parseMakefile(%q) panicked: %v", src, r)
+					}
+				}()
+				parseMakefile(src)
+			}()
+		}
+		_, _, un := parseMakefile("\\\n\tyq --version\n")
+		if len(un) == 0 {
+			t.Fatal("a recipe-looking line folded into a continuation was accepted")
+		}
+	})
 
 	t.Run("realMk tree", func(t *testing.T) {
 		targets, problems := prMakeTargets(trackedWorkflowFiles(t, root))

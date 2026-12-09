@@ -132,6 +132,14 @@ func unitRunsScriptTests(job any) bool {
 	if !ok {
 		return false
 	}
+	// Job-level keys that can skip, mask or misplace the suite: an `if` or
+	// `continue-on-error` on the job, and job `defaults` (a run
+	// working-directory runs make away from the root Makefile).
+	for _, key := range []string{"if", "continue-on-error", "defaults"} {
+		if _, has := m[key]; has {
+			return false
+		}
+	}
 	steps, ok := m["steps"].([]any)
 	if !ok {
 		return false
@@ -143,7 +151,8 @@ func unitRunsScriptTests(job any) bool {
 		}
 		_, hasIf := step["if"]
 		_, hasCOE := step["continue-on-error"]
-		if !hasIf && !hasCOE {
+		_, hasDir := step["working-directory"]
+		if !hasIf && !hasCOE && !hasDir {
 			return true
 		}
 	}
@@ -259,6 +268,22 @@ func TestCIWorkflowShape(t *testing.T) {
 		}, "docker-build-push dependencies"},
 		{"deploy changes dependency", func(t *testing.T, w map[string]any) { jobOf(t, w, "deploy")["needs"] = "ci" }, "deploy dependencies"},
 		{"missing CI test invocation", func(t *testing.T, w map[string]any) { jobOf(t, w, "unit")["steps"] = []any{} }, "unit runs the offline script tests"},
+		{"unit job error masking", func(t *testing.T, w map[string]any) { jobOf(t, w, "unit")["continue-on-error"] = true }, "unit runs the offline script tests"},
+		{"unit job condition", func(t *testing.T, w map[string]any) { jobOf(t, w, "unit")["if"] = "false" }, "unit runs the offline script tests"},
+		{"unit step working directory", func(t *testing.T, w map[string]any) {
+			steps := yamlAs[[]any](t, jobOf(t, w, "unit")["steps"], "unit steps")
+			for _, s := range steps {
+				if step, ok := s.(map[string]any); ok && step["run"] == "make test-ci-scripts" {
+					step["working-directory"] = "web"
+				}
+			}
+		}, "unit runs the offline script tests"},
+		{"unit job default working directory", func(t *testing.T, w map[string]any) {
+			jobOf(t, w, "unit")["defaults"] = map[string]any{"run": map[string]any{"working-directory": "web"}}
+		}, "unit runs the offline script tests"},
+		{"workflow default working directory", func(t *testing.T, w map[string]any) {
+			yamlAs[map[string]any](t, yamlAs[map[string]any](t, w["defaults"], "defaults")["run"], "defaults run")["working-directory"] = "web"
+		}, "CI shell defaults"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			variant := yamlAs[map[string]any](t, cloneYAML(workflow), "clone")

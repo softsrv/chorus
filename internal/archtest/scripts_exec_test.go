@@ -124,12 +124,18 @@ func scriptsExecProblems(name, src string) []string {
 		case word == "import":
 			next := strings.TrimLeft(rest, " \t\r\n")
 			switch {
+			case strings.HasPrefix(next, "/"):
+				bad("a comment after `import` can hide its specifier: write the specifier directly after `import`")
 			case strings.HasPrefix(next, "("):
 				bad("dynamic import() is not allowed")
 			case strings.HasPrefix(next, "."):
 				if scriptsIdent.FindString(next[1:]) != "meta" || !strings.HasPrefix(next[1:], "meta") {
 					bad("only import.meta may follow `import.`")
 				}
+			}
+		case word == "from":
+			if strings.HasPrefix(strings.TrimLeft(rest, " \t\r\n"), "/") {
+				bad("a comment after `from` can hide its specifier: write the specifier directly after `from`")
 			}
 		}
 	}
@@ -281,6 +287,10 @@ func TestCIScriptsExecGuardFixtures(t *testing.T) {
 		{"literal naming child_process", "x.mjs", "const m = 'node:child_process';", `"child_process" outside pinned text`},
 		{"comment naming a launch", "x.mjs", "// spawn yq here\n", `"spawn" outside pinned text`},
 		{"unterminated specifier", "x.mjs", "import x from 'node:url", "unterminated import specifier"},
+		{"block comment between import and the specifier", "x.mjs", "import /* x */ 'node:net';", "a comment after `import`"},
+		{"line comment between import and the specifier", "x.mjs", "import // x\n'node:net';", "a comment after `import`"},
+		{"block comment between from and the specifier", "x.mjs", "import { connect } from /* x */ 'node:net';", "a comment after `from`"},
+		{"comment between from and the specifier of a re-export", "x.mjs", "export * from // x\n'node:net';", "a comment after `from`"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
