@@ -434,7 +434,7 @@ func overlapUniqueIndex(s sqlTokens, start, current sqlSchema) string {
 	if tail.starts("tablespace") && tail.ident(1) != "" {
 		tail = tail[2:]
 	}
-	if len(tail) != 0 && !(tail.starts("where") && len(tail) > 1) {
+	if len(tail) != 0 && (!tail.starts("where") || len(tail) <= 1) {
 		return "unrecognized CREATE UNIQUE INDEX clauses"
 	}
 	return ""
