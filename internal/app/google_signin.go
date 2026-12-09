@@ -90,9 +90,10 @@ func (u googleUserInfo) verified() bool {
 // resolveUser finds or creates the QuestParty user for a Google identity: by
 // Google subject first, then by Google-verified email (linking the subject to
 // that account and keeping its password), else a new passwordless account.
-// An identity without a subject, without an email, or whose email Google has
+// A new account records signupTZ (CreateGoogleUser); an existing one keeps
+// its own. An identity without a subject, without an email, or whose email Google has
 // not verified is refused: it is never linked and never creates an account.
-func (g *GoogleSignIn) resolveUser(ctx context.Context, info googleUserInfo) (db.User, error) {
+func (g *GoogleSignIn) resolveUser(ctx context.Context, info googleUserInfo, signupTZ pgtype.Text) (db.User, error) {
 	subject := strings.TrimSpace(info.Subject)
 	email := users.NormalizeEmail(info.Email)
 	if subject == "" || email == "" {
@@ -141,10 +142,11 @@ func (g *GoogleSignIn) resolveUser(ctx context.Context, info googleUserInfo) (db
 		return db.User{}, fmt.Errorf("generate user id: %w", err)
 	}
 	user, err = g.q.CreateGoogleUser(ctx, db.CreateGoogleUserParams{
-		ID:            id,
-		Email:         email,
-		DisplayName:   googleDisplayName(info.Name, email),
-		GoogleSubject: sub,
+		ID:             id,
+		Email:          email,
+		DisplayName:    googleDisplayName(info.Name, email),
+		GoogleSubject:  sub,
+		SignupTimezone: signupTZ,
 	})
 	if err != nil {
 		return db.User{}, fmt.Errorf("create google user: %w", err)

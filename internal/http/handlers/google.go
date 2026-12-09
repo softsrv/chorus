@@ -12,7 +12,7 @@ import (
 
 // googleSignInServicer is the subset of app.GoogleSignIn the handler needs.
 type googleSignInServicer interface {
-	SignIn(ctx context.Context, idToken string, meta app.DeviceMeta) (app.TokenResult, error)
+	SignIn(ctx context.Context, idToken, timezone string, meta app.DeviceMeta) (app.TokenResult, error)
 	WebClientID() string
 }
 
@@ -67,6 +67,7 @@ func (h *GoogleHandler) GoogleSignIn(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		IDToken    string `json:"id_token"`
 		DeviceName string `json:"device_name"`
+		Timezone   string `json:"timezone"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -76,7 +77,7 @@ func (h *GoogleHandler) GoogleSignIn(w http.ResponseWriter, r *http.Request) {
 		respond.ValidationError(r.Context(), w, map[string]string{"id_token": "is required"})
 		return
 	}
-	result, err := h.svc.SignIn(r.Context(), idToken, h.meta.deviceMeta(r, req.DeviceName))
+	result, err := h.svc.SignIn(r.Context(), idToken, req.Timezone, h.meta.deviceMeta(r, req.DeviceName))
 	if err != nil {
 		if errors.Is(err, app.ErrGoogleSignInFailed) {
 			respond.Error(r.Context(), w, http.StatusUnauthorized, "google_sign_in_failed", "Google sign-in could not be completed. Try again.")

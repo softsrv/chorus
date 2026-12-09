@@ -7,6 +7,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // validator accumulates field errors so a single response can report every
@@ -60,6 +62,32 @@ func (v *validator) text(field, s string, minLen, maxLen int, multiline bool) st
 		}
 	}
 	return s
+}
+
+// timezoneMessage is the field error for a time zone name the server does
+// not know.
+const timezoneMessage = "must be an IANA time zone name such as \"America/Chicago\""
+
+// validTimezone reports whether tz names an IANA time zone. "Local" (the
+// server's own zone) is refused; "UTC" is accepted.
+func validTimezone(tz string) bool {
+	if tz == "" || tz == "Local" || len(tz) > 64 {
+		return false
+	}
+	_, err := time.LoadLocation(tz)
+	return err == nil
+}
+
+// signupTimezone is the optional time zone a client sends at sign-up, as
+// stored: NULL when it is empty or not a zone the server knows, and the
+// household is then provisioned on UTC. It is only a hint (a browser can
+// report a zone such as "Etc/Unknown"), so it never refuses the sign-up.
+func signupTimezone(tz string) pgtype.Text {
+	tz = strings.TrimSpace(tz)
+	if !validTimezone(tz) {
+		return pgtype.Text{}
+	}
+	return pgtype.Text{String: tz, Valid: true}
 }
 
 // displayName validates and normalizes a user's display name.

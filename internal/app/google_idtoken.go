@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/softsrv/chorus/internal/db"
 )
@@ -247,9 +248,11 @@ func (v *idTokenVerifier) fetch(ctx context.Context) (map[string]*rsa.PublicKey,
 // SignIn verifies a Google ID token from any of the configured apps (web,
 // iOS, Android) and returns the same token pair as password login. Every
 // refusal (bad token, unverified or conflicting identity) is
-// ErrGoogleSignInFailed; the cause is only logged.
-func (g *GoogleSignIn) SignIn(ctx context.Context, idToken string, meta DeviceMeta) (TokenResult, error) {
-	user, err := g.signInUser(ctx, strings.TrimSpace(idToken))
+// ErrGoogleSignInFailed; the cause is only logged. timezone is the client's
+// IANA time zone (optional), used only when the sign-in creates the account:
+// its household is made in that zone, else UTC (signupTimezone).
+func (g *GoogleSignIn) SignIn(ctx context.Context, idToken, timezone string, meta DeviceMeta) (TokenResult, error) {
+	user, err := g.signInUser(ctx, strings.TrimSpace(idToken), signupTimezone(timezone))
 	if err != nil {
 		slog.LogAttrs(ctx, slog.LevelWarn, "google sign-in refused", slog.Any("error", err))
 		return TokenResult{}, ErrGoogleSignInFailed
@@ -257,7 +260,7 @@ func (g *GoogleSignIn) SignIn(ctx context.Context, idToken string, meta DeviceMe
 	return g.authSvc.issueTokenPair(ctx, user, meta)
 }
 
-func (g *GoogleSignIn) signInUser(ctx context.Context, idToken string) (db.User, error) {
+func (g *GoogleSignIn) signInUser(ctx context.Context, idToken string, signupTZ pgtype.Text) (db.User, error) {
 	if idToken == "" {
 		return db.User{}, errors.New("empty id token")
 	}
@@ -265,11 +268,11 @@ func (g *GoogleSignIn) signInUser(ctx context.Context, idToken string) (db.User,
 	if err != nil {
 		return db.User{}, err
 	}
-	user, err := g.resolveUser(ctx, info)
+	user, err := g.resolveUser(ctx, info, signupTZ)
 	if isUniqueViolation(err) {
 		// A concurrent first sign-in for the same identity created the
 		// account between our lookup and insert; resolve again to find it.
-		user, err = g.resolveUser(ctx, info)
+		user, err = g.resolveUser(ctx, info, signupTZ)
 	}
 	return user, err
 }

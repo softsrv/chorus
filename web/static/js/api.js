@@ -108,7 +108,7 @@ export async function authConfig() {
 // googleSignIn exchanges a Google ID token (the credential Google's sign-in
 // button hands back) for a QuestParty session. Tokens are stored only on success.
 export async function googleSignIn(idToken, deviceName = DEVICE_NAME) {
-  const t = await publicApi('POST', '/auth/google', { id_token: idToken, device_name: deviceName });
+  const t = await publicApi('POST', '/auth/google', { id_token: idToken, device_name: deviceName, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '' });
   setTokens(t);
   return t;
 }

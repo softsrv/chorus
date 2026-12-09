@@ -55,7 +55,7 @@ export function authView(root, mode) {
     if (bad) return;
     try {
       if (isSignup) {
-        await publicApi('POST', '/auth/register', { email: val(email).trim(), password: val(password), display_name: val(name).trim() });
+        await publicApi('POST', '/auth/register', { email: val(email).trim(), password: val(password), display_name: val(name).trim(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '' });
         checkInboxView(root, val(email).trim());
         return;
       }

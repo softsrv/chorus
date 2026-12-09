@@ -127,7 +127,7 @@ type Querier interface {
 	CountRecentVerificationCodesByUserID(ctx context.Context, userID uuid.UUID) (int64, error)
 	CreateFamilyMember(ctx context.Context, arg CreateFamilyMemberParams) (FamilyMember, error)
 	// Creates a passwordless account for a Google sign-in. Google has verified the
-	// email, so the account starts verified.
+	// email, so the account starts verified. signup_timezone as for CreateUser.
 	CreateGoogleUser(ctx context.Context, arg CreateGoogleUserParams) (User, error)
 	CreateHousehold(ctx context.Context, arg CreateHouseholdParams) (Household, error)
 	CreateHouseholdCombo(ctx context.Context, arg CreateHouseholdComboParams) (Combo, error)
@@ -154,6 +154,8 @@ type Querier interface {
 	// member already has pending writes nothing and returns no row (the partial
 	// unique index); the caller then reads the existing request.
 	CreateRewardRedemption(ctx context.Context, arg CreateRewardRedemptionParams) (RewardRedemption, error)
+	// signup_timezone is the client's time zone, or NULL when it sent none; the
+	// first household is created in it (provisionFirstHousehold).
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
 	// Vacations: the admin's household-local date ranges and the members on each.
 	// A vacation extends the streak of the members it names (the function

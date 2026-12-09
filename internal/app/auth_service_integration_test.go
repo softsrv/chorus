@@ -118,7 +118,7 @@ func registerVerified(t *testing.T, pool *pgxpool.Pool, svc *app.AuthService, ma
 	t.Helper()
 	ctx := context.Background()
 	email := uniqueEmail(prefix)
-	if err := svc.Register(ctx, email, "correct-password-123", prefix); err != nil {
+	if err := svc.Register(ctx, email, "correct-password-123", prefix, ""); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	t.Cleanup(func() {
@@ -140,7 +140,7 @@ func TestIntegration_LoginFlow(t *testing.T) {
 	email := uniqueEmail("login")
 	const password = "correct-password-123"
 
-	if err := svc.Register(ctx, email, password, "Login Test"); err != nil {
+	if err := svc.Register(ctx, email, password, "Login Test", ""); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email) })
@@ -168,7 +168,7 @@ func TestIntegration_RegisterValidation(t *testing.T) {
 	pool := testDB(t)
 	svc := testAuthService(t, pool, &captureMailer{})
 
-	err := svc.Register(context.Background(), "not-an-email", "short", "  ")
+	err := svc.Register(context.Background(), "not-an-email", "short", "  ", "")
 	var vErr *app.ValidationError
 	if !errors.As(err, &vErr) {
 		t.Fatalf("expected ValidationError, got %v", err)
@@ -189,12 +189,12 @@ func TestIntegration_RegisterDuplicateEmail(t *testing.T) {
 	ctx := context.Background()
 
 	email := uniqueEmail("dup")
-	if err := svc.Register(ctx, email, "first-password-123", "First"); err != nil {
+	if err := svc.Register(ctx, email, "first-password-123", "First", ""); err != nil {
 		t.Fatalf("first Register: %v", err)
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email) })
 
-	if err := svc.Register(ctx, email, "second-password-123", "Second"); err != nil {
+	if err := svc.Register(ctx, email, "second-password-123", "Second", ""); err != nil {
 		t.Fatalf("duplicate Register should return nil, got %v", err)
 	}
 	svc.Shutdown() // flush background sends
@@ -214,7 +214,7 @@ func TestIntegration_VerifyEmailTokenSingleUse(t *testing.T) {
 	ctx := context.Background()
 
 	email := uniqueEmail("verify")
-	if err := svc.Register(ctx, email, "correct-password-123", "Verify"); err != nil {
+	if err := svc.Register(ctx, email, "correct-password-123", "Verify", ""); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email) })
@@ -229,6 +229,42 @@ func TestIntegration_VerifyEmailTokenSingleUse(t *testing.T) {
 	}
 	if _, err := svc.VerifyEmail(ctx, token, app.DeviceMeta{}); !errors.Is(err, app.ErrTokenUsed) {
 		t.Errorf("second use: expected ErrTokenUsed, got %v", err)
+	}
+}
+
+// The time zone sent at sign-up is the zone of the household the first
+// verified sign-in creates. Without one, or with one the server does not know
+// (a hint never refuses a sign-up), the household is on UTC.
+func TestIntegration_RegisterTimezoneSetsTheFirstHouseholdsZone(t *testing.T) {
+	pool := testDB(t)
+	mailer := &captureMailer{}
+	svc := testAuthService(t, pool, mailer)
+	ctx := context.Background()
+
+	for _, tc := range []struct{ name, sent, want string }{
+		{"tz-chicago", " America/Chicago ", "America/Chicago"},
+		{"tz-none", "", "UTC"},
+		{"tz-unknown", "Etc/Unknown", "UTC"},
+		{"tz-local", "Local", "UTC"},
+	} {
+		email := uniqueEmail(tc.name)
+		if err := svc.Register(ctx, email, "correct-password-123", "Zone", tc.sent); err != nil {
+			t.Fatalf("%s: Register: %v", tc.name, err)
+		}
+		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email) })
+
+		res, err := svc.VerifyEmail(ctx, mailer.waitForToken(t, email, "Verify"), app.DeviceMeta{})
+		if err != nil {
+			t.Fatalf("%s: VerifyEmail: %v", tc.name, err)
+		}
+		var got string
+		if err := pool.QueryRow(ctx, `SELECT h.timezone FROM households h
+			JOIN household_members hm ON hm.household_id = h.id WHERE hm.user_id = $1`, res.User.ID).Scan(&got); err != nil {
+			t.Fatalf("%s: read household zone: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s: household timezone = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }
 
@@ -425,7 +461,7 @@ func TestIntegration_FirstSignInProvisionsHousehold(t *testing.T) {
 	t.Run("VerifyEmail yields exactly one admin household, later login adds none", func(t *testing.T) {
 		email := uniqueEmail("provision")
 		const password = "correct-password-123"
-		if err := svc.Register(ctx, email, password, "Alice"); err != nil {
+		if err := svc.Register(ctx, email, password, "Alice", ""); err != nil {
 			t.Fatalf("Register: %v", err)
 		}
 		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email) })
@@ -477,7 +513,7 @@ func TestIntegration_FirstSignInProvisionsHousehold(t *testing.T) {
 	t.Run("unverified Login adds none", func(t *testing.T) {
 		email := uniqueEmail("unverified")
 		const password = "correct-password-123"
-		if err := svc.Register(ctx, email, password, "Bob"); err != nil {
+		if err := svc.Register(ctx, email, password, "Bob", ""); err != nil {
 			t.Fatalf("Register: %v", err)
 		}
 		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email) })
@@ -498,7 +534,7 @@ func TestIntegration_FirstSignInProvisionsHousehold(t *testing.T) {
 	t.Run("N concurrent Logins give exactly one", func(t *testing.T) {
 		email := uniqueEmail("concurrent")
 		const password = "correct-password-123"
-		if err := svc.Register(ctx, email, password, "Charlie"); err != nil {
+		if err := svc.Register(ctx, email, password, "Charlie", ""); err != nil {
 			t.Fatalf("Register: %v", err)
 		}
 		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email) })
@@ -702,7 +738,7 @@ func TestIntegration_FirstSignInProvisionsHousehold(t *testing.T) {
 			t.Fatalf("test setup: display name is %d runes, want 50", n)
 		}
 		const password = "correct-password-123"
-		if err := svc.Register(ctx, email, password, longName); err != nil {
+		if err := svc.Register(ctx, email, password, longName, ""); err != nil {
 			t.Fatalf("Register: %v", err)
 		}
 		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email) })
@@ -767,7 +803,7 @@ func TestIntegration_FirstSignInProvisionsHousehold(t *testing.T) {
 
 		email := uniqueEmail("fault")
 		const password = "correct-password-123"
-		if err := svc.Register(ctx, email, password, "FAULT_USER"); err != nil {
+		if err := svc.Register(ctx, email, password, "FAULT_USER", ""); err != nil {
 			t.Fatalf("Register: %v", err)
 		}
 		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email) })
@@ -805,7 +841,7 @@ func TestIntegration_FirstSignInProvisionsHousehold(t *testing.T) {
 	t.Run("backfill prevents auto-provisioning existing members", func(t *testing.T) {
 		email := uniqueEmail("backfill")
 		const password = "correct-password-123"
-		if err := svc.Register(ctx, email, password, "BackfillUser"); err != nil {
+		if err := svc.Register(ctx, email, password, "BackfillUser", ""); err != nil {
 			t.Fatalf("Register: %v", err)
 		}
 		t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email) })

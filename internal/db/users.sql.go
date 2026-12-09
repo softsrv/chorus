@@ -26,26 +26,28 @@ func (q *Queries) ClaimHouseholdProvisioning(ctx context.Context, id uuid.UUID) 
 }
 
 const createGoogleUser = `-- name: CreateGoogleUser :one
-INSERT INTO users (id, email, display_name, password_hash, google_subject, email_verified, created_at, updated_at)
-VALUES ($1, $2, $3, NULL, $4, true, NOW(), NOW())
-RETURNING id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at
+INSERT INTO users (id, email, display_name, password_hash, google_subject, email_verified, signup_timezone, created_at, updated_at)
+VALUES ($1, $2, $3, NULL, $4, true, $5, NOW(), NOW())
+RETURNING id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at, signup_timezone
 `
 
 type CreateGoogleUserParams struct {
-	ID            uuid.UUID   `json:"id"`
-	Email         string      `json:"email"`
-	DisplayName   string      `json:"display_name"`
-	GoogleSubject pgtype.Text `json:"google_subject"`
+	ID             uuid.UUID   `json:"id"`
+	Email          string      `json:"email"`
+	DisplayName    string      `json:"display_name"`
+	GoogleSubject  pgtype.Text `json:"google_subject"`
+	SignupTimezone pgtype.Text `json:"signup_timezone"`
 }
 
 // Creates a passwordless account for a Google sign-in. Google has verified the
-// email, so the account starts verified.
+// email, so the account starts verified. signup_timezone as for CreateUser.
 func (q *Queries) CreateGoogleUser(ctx context.Context, arg CreateGoogleUserParams) (User, error) {
 	row := q.db.QueryRow(ctx, createGoogleUser,
 		arg.ID,
 		arg.Email,
 		arg.DisplayName,
 		arg.GoogleSubject,
+		arg.SignupTimezone,
 	)
 	var i User
 	err := row.Scan(
@@ -60,29 +62,34 @@ func (q *Queries) CreateGoogleUser(ctx context.Context, arg CreateGoogleUserPara
 		&i.UpdatedAt,
 		&i.GoogleSubject,
 		&i.HouseholdProvisionedAt,
+		&i.SignupTimezone,
 	)
 	return i, err
 }
 
 const createUser = `-- name: CreateUser :one
-INSERT INTO users (id, email, display_name, password_hash, email_verified, created_at, updated_at)
-VALUES ($1, $2, $3, $4, false, NOW(), NOW())
-RETURNING id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at
+INSERT INTO users (id, email, display_name, password_hash, email_verified, signup_timezone, created_at, updated_at)
+VALUES ($1, $2, $3, $4, false, $5, NOW(), NOW())
+RETURNING id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at, signup_timezone
 `
 
 type CreateUserParams struct {
-	ID           uuid.UUID   `json:"id"`
-	Email        string      `json:"email"`
-	DisplayName  string      `json:"display_name"`
-	PasswordHash pgtype.Text `json:"password_hash"`
+	ID             uuid.UUID   `json:"id"`
+	Email          string      `json:"email"`
+	DisplayName    string      `json:"display_name"`
+	PasswordHash   pgtype.Text `json:"password_hash"`
+	SignupTimezone pgtype.Text `json:"signup_timezone"`
 }
 
+// signup_timezone is the client's time zone, or NULL when it sent none; the
+// first household is created in it (provisionFirstHousehold).
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, error) {
 	row := q.db.QueryRow(ctx, createUser,
 		arg.ID,
 		arg.Email,
 		arg.DisplayName,
 		arg.PasswordHash,
+		arg.SignupTimezone,
 	)
 	var i User
 	err := row.Scan(
@@ -97,6 +104,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.UpdatedAt,
 		&i.GoogleSubject,
 		&i.HouseholdProvisionedAt,
+		&i.SignupTimezone,
 	)
 	return i, err
 }
@@ -111,7 +119,7 @@ func (q *Queries) DeleteUserByID(ctx context.Context, id uuid.UUID) error {
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at FROM users WHERE email = $1 LIMIT 1
+SELECT id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at, signup_timezone FROM users WHERE email = $1 LIMIT 1
 `
 
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error) {
@@ -129,12 +137,13 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.UpdatedAt,
 		&i.GoogleSubject,
 		&i.HouseholdProvisionedAt,
+		&i.SignupTimezone,
 	)
 	return i, err
 }
 
 const getUserByGoogleSubject = `-- name: GetUserByGoogleSubject :one
-SELECT id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at FROM users WHERE google_subject = $1 LIMIT 1
+SELECT id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at, signup_timezone FROM users WHERE google_subject = $1 LIMIT 1
 `
 
 func (q *Queries) GetUserByGoogleSubject(ctx context.Context, googleSubject pgtype.Text) (User, error) {
@@ -152,12 +161,13 @@ func (q *Queries) GetUserByGoogleSubject(ctx context.Context, googleSubject pgty
 		&i.UpdatedAt,
 		&i.GoogleSubject,
 		&i.HouseholdProvisionedAt,
+		&i.SignupTimezone,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at FROM users WHERE id = $1 LIMIT 1
+SELECT id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at, signup_timezone FROM users WHERE id = $1 LIMIT 1
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
@@ -175,12 +185,13 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.UpdatedAt,
 		&i.GoogleSubject,
 		&i.HouseholdProvisionedAt,
+		&i.SignupTimezone,
 	)
 	return i, err
 }
 
 const getUserForSession = `-- name: GetUserForSession :one
-SELECT u.id, u.email, u.display_name, u.password_hash, u.email_verified, u.failed_login_attempts, u.locked_until, u.created_at, u.updated_at, u.google_subject, u.household_provisioned_at FROM users u
+SELECT u.id, u.email, u.display_name, u.password_hash, u.email_verified, u.failed_login_attempts, u.locked_until, u.created_at, u.updated_at, u.google_subject, u.household_provisioned_at, u.signup_timezone FROM users u
 JOIN refresh_tokens rt ON rt.user_id = u.id
 WHERE rt.id = $1
   AND u.id = $2
@@ -211,6 +222,7 @@ func (q *Queries) GetUserForSession(ctx context.Context, arg GetUserForSessionPa
 		&i.UpdatedAt,
 		&i.GoogleSubject,
 		&i.HouseholdProvisionedAt,
+		&i.SignupTimezone,
 	)
 	return i, err
 }
@@ -301,7 +313,7 @@ func (q *Queries) SetGoogleSubject(ctx context.Context, arg SetGoogleSubjectPara
 
 const updateDisplayName = `-- name: UpdateDisplayName :one
 UPDATE users SET display_name = $2, updated_at = NOW() WHERE id = $1
-RETURNING id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at
+RETURNING id, email, display_name, password_hash, email_verified, failed_login_attempts, locked_until, created_at, updated_at, google_subject, household_provisioned_at, signup_timezone
 `
 
 type UpdateDisplayNameParams struct {
@@ -324,6 +336,7 @@ func (q *Queries) UpdateDisplayName(ctx context.Context, arg UpdateDisplayNamePa
 		&i.UpdatedAt,
 		&i.GoogleSubject,
 		&i.HouseholdProvisionedAt,
+		&i.SignupTimezone,
 	)
 	return i, err
 }

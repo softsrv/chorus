@@ -142,7 +142,7 @@ export async function authView(tab, alertMsg = null) {
       ],
       submit: 'Create account',
       onSubmit: async (v, $form) => {
-        const res = await publicApi('POST', '/auth/register', v);
+        const res = await publicApi('POST', '/auth/register', { ...v, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '' });
         $form.replaceWith(alertBox('success', `${res.message} (Local dev: open smtp4dev at http://localhost:5080.)`));
       },
     }));
