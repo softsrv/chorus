@@ -80,98 +80,22 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// prShellFunctions is the closed list of shell functions a run step may
+// prAllowedFuncs is the closed list of shell functions a run step may
 // define: the diff-base twin of .github/workflows/qb-starting-eleven.yml. Any
 // other function definition fails, so a definition can never stand in for a
-// tool. Every command is still checked wherever the parser finds it, function
-// bodies included.
-//
-// Bash knows a function only once its definition has run, so a listed
-// function is held to one fixed layout rather than a model of run order (see
-// listedLayout): it is defined as a top-level statement of a block (the
-// script, or the { } or ( ) body of a listed function defined that way), and
-// called only in a statement of a block after that block's last listed
-// definition, or inside a listed function's body, by a name a block on the
-// way out defines. Anything else fails.
-var prShellFunctions = []string{
+// tool, wherever it sits; a listed name counts as a command only in a script
+// that defines it. There is no order or scope rule: a call is judged by its
+// name alone, and every command is checked wherever the parser finds it,
+// function bodies included. Call order is not this guard's class: a listed
+// function called before Bash defines it fails the same way on GitHub's runner.
+var prAllowedFuncs = []string{
 	"qb_diff_base", "qb_err", "qb_shallow", "qb_commit", "qb_anc",
 	"qb_parents", "qb_deepen_to", "qb_have", "qb_default",
 }
 
-// listedScope is one block of the layout: the listed functions it defines,
-// and the block it sits in.
-type listedScope struct {
-	parent *listedScope
-	defs   map[string]bool
-}
-
-func (s *listedScope) defines(name string) bool {
-	for ; s != nil; s = s.parent {
-		if s.defs[name] {
-			return true
-		}
-	}
-	return false
-}
-
-// listedLayout reads one block of statements against the layout rule. It
-// records in decls each listed definition that is a top-level statement of
-// the block, and in calls each call of a listed name the layout makes safe:
-// one in a statement after the block's last listed definition whose name this
-// block, or one it sits in, defines. A listed function's body is read as a
-// block of its own, inside this one.
-func listedLayout(stmts []*syntax.Stmt, parent *listedScope, decls map[*syntax.FuncDecl]bool, calls map[*syntax.CallExpr]bool) {
-	scope := &listedScope{parent: parent, defs: map[string]bool{}}
-	last := -1
-	for i, st := range stmts {
-		if fd, ok := listedDecl(st); ok {
-			scope.defs[fd.Name.Value] = true
-			last = i
-		}
-	}
-	for i, st := range stmts {
-		if fd, ok := listedDecl(st); ok {
-			decls[fd] = true
-			switch body := fd.Body.Cmd.(type) {
-			case *syntax.Block:
-				listedLayout(body.Stmts, scope, decls, calls)
-			case *syntax.Subshell:
-				listedLayout(body.Stmts, scope, decls, calls)
-			}
-			continue
-		}
-		if i <= last {
-			continue
-		}
-		syntax.Walk(st, func(n syntax.Node) bool {
-			if c, ok := n.(*syntax.CallExpr); ok && len(c.Args) > 0 {
-				if name := c.Args[0].Lit(); contains(prShellFunctions, name) && scope.defines(name) {
-					calls[c] = true
-				}
-			}
-			return true
-		})
-	}
-}
-
-// listedDecl reports whether a statement is, by itself, a definition of a
-// listed function whose body is a { } or ( ) group: not negated, backgrounded
-// or a coprocess, which would run it apart from the block.
-func listedDecl(st *syntax.Stmt) (*syntax.FuncDecl, bool) {
-	fd, ok := st.Cmd.(*syntax.FuncDecl)
-	if !ok || st.Negated || st.Background || st.Coprocess || !contains(prShellFunctions, fd.Name.Value) || fd.Body == nil {
-		return nil, false
-	}
-	switch fd.Body.Cmd.(type) {
-	case *syntax.Block, *syntax.Subshell:
-		return fd, true
-	}
-	return nil, false
-}
-
 // scriptCommandProblems parses a run script as bash and returns a problem for
 // each command that is not allow-listed and each function definition not on
-// prShellFunctions. tools holds the tools (go, node) the job's earlier steps
+// prAllowedFuncs. tools holds the tools (go, node) the job's earlier steps
 // installed.
 func scriptCommandProblems(script string, tools map[string]bool) []string {
 	src := prExpr.ReplaceAllString(script, prExprWord)
@@ -181,24 +105,18 @@ func scriptCommandProblems(script string, tools map[string]bool) []string {
 	}
 	defined := map[string]bool{}
 	syntax.Walk(file, func(n syntax.Node) bool {
-		if fn, ok := n.(*syntax.FuncDecl); ok && contains(prShellFunctions, fn.Name.Value) {
+		if fn, ok := n.(*syntax.FuncDecl); ok && contains(prAllowedFuncs, fn.Name.Value) {
 			defined[fn.Name.Value] = true
 		}
 		return true
 	})
-	layoutDecls := map[*syntax.FuncDecl]bool{}
-	layoutCalls := map[*syntax.CallExpr]bool{}
-	listedLayout(file.Stmts, nil, layoutDecls, layoutCalls)
 	found := map[string]bool{}
 	problem := func(format string, args ...any) { found[fmt.Sprintf(format, args...)] = true }
-	call := func(pos syntax.Pos, name string, safe bool) {
+	call := func(pos syntax.Pos, name string) {
 		switch {
 		case name == "":
 			problem("line %d: a command whose name is not a plain word", pos.Line())
-		case defined[name] && safe:
-		case defined[name]:
-			problem("line %d: %q is called where it may not be defined yet: a listed function is called only after the last listed definition of its block, or inside a listed function's body", pos.Line(), name)
-		case contains(prShellBuiltins, name), contains(prBaseTools, name):
+		case defined[name], contains(prShellBuiltins, name), contains(prBaseTools, name):
 		case (name == "go" || name == "node") && tools[name]:
 		case name == "go" || name == "node":
 			problem("line %d: %s runs before a setup-%s step", pos.Line(), name, name)
@@ -209,20 +127,17 @@ func scriptCommandProblems(script string, tools map[string]bool) []string {
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.FuncDecl:
-			switch {
-			case !contains(prShellFunctions, x.Name.Value):
-				problem("line %d: function %q is defined, but only the listed functions may be", x.Pos().Line(), x.Name.Value)
-			case !layoutDecls[x]:
-				problem("line %d: listed function %q is not defined as a top-level { } or ( ) statement of the script or of a listed function's body", x.Pos().Line(), x.Name.Value)
+			if !contains(prAllowedFuncs, x.Name.Value) {
+				problem("line %d: function %q is not on the allow-list of shell functions", x.Pos().Line(), x.Name.Value)
 			}
 		case *syntax.CallExpr:
 			if len(x.Args) > 0 {
-				call(x.Pos(), x.Args[0].Lit(), layoutCalls[x])
+				call(x.Pos(), x.Args[0].Lit())
 			}
 		case *syntax.DeclClause:
 			// local, export and the like parse apart from a call; the walk
 			// still reaches any $(...) in their arguments.
-			call(x.Pos(), x.Variant.Value, false)
+			call(x.Pos(), x.Variant.Value)
 		}
 		return true
 	})
@@ -376,32 +291,28 @@ func TestPRWorkflowRunCommandsAllowListed(t *testing.T) {
 		{"yq in a job whose if is not push only", map[string]string{
 			wfPath: prFixture("pull_request", "github.event_name != 'push'", prRunStep("yq .", ""))}, `"yq"`},
 		{"unknown command among known ones", run("git x\nmake y\nnotatool z\necho done"), `"notatool"`},
-		{"function not on the list", run("f() { git x; }\nf"), `function "f" is defined`},
-		{"uncalled function not on the list", run("f() { :; }"), `function "f" is defined`},
-		{"function named after a tool", run("yq() { :; }\nyq ."), `function "yq" is defined`},
+		{"function not on the list", run("f() { git x; }\nf"), `function "f" is not on the allow-list`},
+		{"uncalled function not on the list", run("f() { :; }"), `function "f" is not on the allow-list`},
+		{"function named after a tool", run("yq() { :; }\nyq ."), `function "yq" is not on the allow-list`},
 		{"call of a function named after a tool", run("yq() { :; }\nyq ."), `command "yq" is not in the allow-list`},
 		{"function in a subshell body", run("f() ( yq . )\nf"), `"yq"`},
-		{"function nested in a listed one", run("qb_err() { f() { :; }; }"), `function "f" is defined`},
+		{"function nested in a listed one", run("qb_err() { f() { :; }; }"), `function "f" is not on the allow-list`},
 		{"tool in a function redirect", run("f() { yq() { :; }; } > \"$(yq --version)\"; f"), `command "yq" is not in the allow-list`},
-		{"tool defined in a function redirect body", run("f() { yq() { :; }; } > \"$(yq --version)\"; f"), `function "yq" is defined`},
+		{"tool defined in a function redirect body", run("f() { yq() { :; }; } > \"$(yq --version)\"; f"), `function "yq" is not on the allow-list`},
 		{"listed name the script does not define", run("qb_err x"), `command "qb_err" is not in the allow-list`},
-		{"listed function called before its definition", run("qb_have x\nqb_have() { git x; }"), `"qb_have" is called where it may not be defined yet`},
-		{"listed function called before its definition in a substitution", run("b=$(qb_have x)\nqb_have() { git x; }"), `"qb_have" is called where it may not be defined yet`},
-		{"call between two top-level definitions", run("qb_err() { echo x; }\nqb_err a\nqb_anc() { git x; }\nqb_anc"), `"qb_err" is called where it may not be defined yet`},
-		{"call on the same line as a later definition", run("qb_err() { echo x; }; qb_err a; qb_anc() { git x; }"), `"qb_err" is called where it may not be defined yet`},
-		{"call before a nested definition in a listed body", run("qb_diff_base() {\n  qb_err a\n  qb_err() { echo x; }\n}\nqb_diff_base"), `"qb_err" is called where it may not be defined yet`},
-		{"call of a nested helper from top level", run("qb_diff_base() {\n  qb_err() { echo x; }\n}\nqb_diff_base\nqb_err a"), `"qb_err" is called where it may not be defined yet`},
-		{"call of a helper nested in a sibling", run("qb_diff_base() {\n  qb_err() { echo x; }\n}\nqb_default() { qb_err a; }\nqb_diff_base\nqb_default"), `"qb_err" is called where it may not be defined yet`},
-		{"listed definition in an if", run("if true; then qb_err() { echo x; }; fi\nqb_err a"), `listed function "qb_err" is not defined as a top-level`},
-		{"call of a listed definition in an if", run("if true; then qb_err() { echo x; }; fi\nqb_err a"), `"qb_err" is called where it may not be defined yet`},
-		{"listed definition in a subshell", run("( qb_err() { echo x; } )\nqb_err a"), `listed function "qb_err" is not defined as a top-level`},
-		{"listed definition in a loop", run("for i in 1; do qb_err() { echo x; }; done\nqb_err a"), `listed function "qb_err" is not defined as a top-level`},
-		{"listed definition in an and list", run("true && qb_err() { echo x; }\nqb_err a"), `listed function "qb_err" is not defined as a top-level`},
-		{"listed definition in a substitution", run("x=$(qb_err() { echo x; })\nqb_err a"), `listed function "qb_err" is not defined as a top-level`},
-		{"listed definition backgrounded", run("qb_err() { echo x; } &\nqb_err a"), `listed function "qb_err" is not defined as a top-level`},
-		{"listed definition in an unlisted function", run("f() { qb_err() { echo x; }; }\nf\nqb_err a"), `listed function "qb_err" is not defined as a top-level`},
-		{"listed definition nested in a branch of a listed body", run("qb_diff_base() {\n  if true; then qb_err() { echo x; }; fi\n  qb_err a\n}\nqb_diff_base"), `listed function "qb_err" is not defined as a top-level`},
-		{"listed definition whose body is not a group", run("qb_err() if true; then echo x; fi\nqb_err a"), `listed function "qb_err" is not defined as a top-level`},
+		{"function named after a tool defined after use", run("yq .\nyq() { :; }"), `function "yq" is not on the allow-list`},
+		{"function named after a tool in an if branch", run("if true; then yq() { :; }; fi\nyq ."), `function "yq" is not on the allow-list`},
+		{"function named after a tool in an else branch", run("if false; then :; else yq() { :; }; fi"), `function "yq" is not on the allow-list`},
+		{"function named after a tool in a case arm", run("case x in x) yq() { :; } ;; esac"), `function "yq" is not on the allow-list`},
+		{"function in a loop", run("for i in 1; do f() { :; }; done"), `function "f" is not on the allow-list`},
+		{"function in a subshell", run("( f() { :; } )"), `function "f" is not on the allow-list`},
+		{"function in a substitution", run("x=$(f() { :; })"), `function "f" is not on the allow-list`},
+		{"function in a pipeline", run("f() { :; } | git x"), `function "f" is not on the allow-list`},
+		{"function with a redirect", run("f() { :; } > out"), `function "f" is not on the allow-list`},
+		{"function in an and list", run("true && f() { :; }"), `function "f" is not on the allow-list`},
+		{"function nested in a branch of a listed one", run("qb_diff_base() { if true; then f() { :; }; fi; }"), `function "f" is not on the allow-list`},
+		{"function named after a base tool", run("git() { yq .; }\ngit x"), `function "git" is not on the allow-list`},
+		{"tool in a function named after a base tool", run("git() { yq .; }\ngit x"), `command "yq" is not in the allow-list`},
 		{"tool in a listed function", run("qb_err() { yq .; }\nqb_err"), `"yq"`},
 		{"uncalled function calling an undefined name", run("qb_err() { notatool; }"), `"notatool"`},
 		{"go after setup-go in a composite whose step has if: false", map[string]string{
@@ -456,10 +367,11 @@ func TestPRWorkflowRunCommandsAllowListed(t *testing.T) {
 		{"path prefix assignment", run("PATH=\"$RUNNER_TEMP:$PATH\" make tailwind")},
 		{"builtins", run("set -euo pipefail\ncd \"$RUNNER_TEMP\"\nexport A=1\nlocal_x=1\nprintf '%s' x\ntest -f a\n[ -f a ]\n:\ntrue\nfalse")},
 		{"listed function and local", run("qb_diff_base() {\n  local a=$(git rev-parse HEAD) b\n  read -r b <<<\"$a\"\n  shift || true\n  return 0\n}\nqb_diff_base")},
+		{"listed function called before its definition", run("qb_have x\nqb_have() { git x; }")},
+		{"listed function defined at top level", run("qb_err() { echo x >&2; }\nqb_err")},
+		{"listed function defined in an if branch", run("if true; then qb_err() { echo x; }; fi\nqb_err")},
+		{"listed function defined in a branch of a listed body", run("qb_diff_base() {\n  if true; then qb_have() { git x; }; fi\n  qb_have a\n}\nqb_diff_base")},
 		{"listed functions defined in a listed body", run("qb_diff_base() {\n  qb_err() { echo \"$1\" >&2; }\n  qb_anc() { git merge-base --is-ancestor \"$1\" \"$2\"; }\n  qb_anc a b || qb_err no\n}\nqb_diff_base")},
-		{"nested helper layout of the diff-base twin", run("set -euo pipefail\nqb_diff_base() {\n  local head sha=\"\"\n  head=$(git rev-parse HEAD) || return 1\n  qb_err() { echo \"$1\" >&2; }\n  qb_commit() { git rev-parse --verify -q \"$1\"; }\n  qb_anc() { git merge-base --is-ancestor \"$1\" \"$2\"; }\n  qb_have() {\n    qb_commit \"$1\" >/dev/null \\\n      || { git fetch -q origin \"$1\" && qb_commit \"$1\" >/dev/null; }\n  }\n  qb_default() { git merge-base x \"$head\" || { qb_err no; return 1; }; }\n  case \"$E\" in\n    push) if ! qb_have a; then qb_err x; return 1; fi; sha=$(qb_default) ;;\n    *) sha=$(qb_default) || return 1 ;;\n  esac\n  if ! qb_anc \"$sha\" \"$head\"; then qb_err y; return 1; fi\n  qb_commit \"$sha\"\n}\nBASE=$(qb_diff_base)\nif [ -n \"$BASE\" ] && qb_diff_base >/dev/null | git x; then echo \"sha=$BASE\"; fi")},
-		{"top-level definitions block then calls", run("qb_err() { echo x; }\nqb_anc() ( git x; qb_err y )\nqb_anc a || qb_err b")},
-		{"helper calling a sibling defined after it", run("qb_have() { qb_commit a; }\nqb_commit() { git x; }\nqb_have")},
 		{"setup-go whose failure stops the job", pr(strings.Replace(setupGo, "- uses", "- continue-on-error: false\n        uses", 1) + prRunStep("go test", ""))},
 		{"runner tools", run("git x\nmake y\ncurl -fsSL u\ntar xzf a\nsha256sum -c s\nchmod +x a\ncp a b\ndocker login")},
 		{"pipeline and groups", run("git a | make b && { cp a b; } || (git c)")},
