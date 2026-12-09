@@ -39,14 +39,10 @@ var (
 	// be a plain runtime service account email, whose domain names the project.
 	saKeyRE   = regexp.MustCompile(`^\s*serviceAccountName:(.*)$`)
 	saValueRE = regexp.MustCompile(`^ [a-z0-9-]+@([a-z0-9-]+)\.iam\.gserviceaccount\.com$`)
-	// regionOwnerRE is the one accepted form of the DEPLOY_REGION value.
+	// regionOwnerRE is the one accepted form of the CLOUDSDK_RUN_REGION value.
 	regionOwnerRE = regexp.MustCompile(`^[a-z]+-[a-z]+[0-9]+$`)
-	// gcloudWordRE finds each gcloud command in a run script.
+	// gcloudWordRE finds a gcloud command in a run script.
 	gcloudWordRE = regexp.MustCompile(`\bgcloud\b`)
-	// certWordRE is the one accepted form of a word of a gcloud line: plain
-	// characters, or one double-quoted word whose only expansion is a
-	// parameter (no command substitution, backtick, comment or operator).
-	certWordRE = regexp.MustCompile(`^([A-Za-z0-9_./:=@%+,-]+|"[A-Za-z0-9_./:=@%+,${}-]*")$`)
 	// unitLabelRE finds every mention of a Cloud Run unit label.
 	unitLabelRE = regexp.MustCompile(`service_name|job_name`)
 )
@@ -175,22 +171,24 @@ func collectDeployUnits(files map[string]string) ([]deployUnit, []string) {
 // ciPath is the workflow whose deploy job owns the Cloud Run region.
 const ciPath = ".github/workflows/ci.yml"
 
-// regionFlag is the one form a gcloud command in a ci.yml run step may give
-// its region in: the flag word, then the value of the single DEPLOY_REGION
-// declaration as one double-quoted word.
-const (
-	regionFlagWord  = "--region"
-	regionFlagValue = `"$DEPLOY_REGION"`
-	regionFlag      = regionFlagWord + " " + regionFlagValue
-)
-
-// ciOwnerPath is the one place DEPLOY_REGION may be declared: the deploy
-// job's env, which every step of that job (migrate and service) reads.
+// ciOwnerKey is the one declaration of the Cloud Run region: gcloud reads the
+// run/region property from it, so the deploy job's gcloud run commands carry
+// no --region flag. ciOwnerPath is the one place it may be declared, the
+// deploy job's env, which every step of that job (migrate and service) reads.
 // ciDeployStepsPath is the steps list of that job; only its steps see it.
 const (
+	ciOwnerKey        = "CLOUDSDK_RUN_REGION"
 	ciOwnerPath       = "jobs.deploy.env"
 	ciDeployStepsPath = "jobs.deploy.steps"
 )
+
+// ciRegionSetters are the texts that set or re-point the Cloud Run region: the
+// flag, the gcloud property and the prefix of every gcloud property variable.
+// No decoded scalar or mapping key of ci.yml may contain one, except the one
+// ciOwnerKey key at ciOwnerPath. The check is a substring check over the
+// decoded YAML, so it needs no knowledge of shell comments, continuations or
+// quoting: a setter anywhere in a script fails, even one bash would ignore.
+var ciRegionSetters = []string{"--region", "run/region", "CLOUDSDK_"}
 
 // ciYAMLDepthLimit bounds the walk of the decoded ci.yml (aliases included);
 // a deeper document fails rather than being half read.
@@ -205,16 +203,17 @@ type ciRunStep struct {
 	script string
 }
 
-// ciOwner is one DEPLOY_REGION declaration: its value, the ci.yml line of its
-// key and the key path of the mapping that holds it.
+// ciOwner is one CLOUDSDK_RUN_REGION declaration: its value, the ci.yml line
+// of its key and the key path of the mapping that holds it.
 type ciOwner struct {
 	value *yaml.Node
 	line  int
 	path  string
 }
 
-// ciWalk collects, from the decoded ci.yml, the DEPLOY_REGION declarations
-// and the step-level run scripts, failing on anything it cannot read.
+// ciWalk collects, from the decoded ci.yml, the CLOUDSDK_RUN_REGION
+// declarations and the step-level run scripts, failing on anything it cannot
+// read and on any other text that sets the region.
 type ciWalk struct {
 	owners []ciOwner
 	runs   []ciRunStep
@@ -226,6 +225,16 @@ func joinKeyPath(path, key string) string {
 		return key
 	}
 	return path + "." + key
+}
+
+// regionSetter returns the first of ciRegionSetters that s contains, or "".
+func regionSetter(s string) string {
+	for _, f := range ciRegionSetters {
+		if strings.Contains(s, f) {
+			return f
+		}
+	}
+	return ""
 }
 
 // ciContext says what a node is to the walk: a sequence under a steps key,
@@ -251,6 +260,10 @@ func (w *ciWalk) walk(n *yaml.Node, depth int, ctx ciContext, path string) error
 				return err
 			}
 		}
+	case yaml.ScalarNode:
+		if f := regionSetter(n.Value); f != "" {
+			return fmt.Errorf("%s:%d: value at %s contains %q; only the one %s key at %s may set the Cloud Run region", ciPath, n.Line, path, f, ciOwnerKey, ciOwnerPath)
+		}
 	case yaml.SequenceNode:
 		item := ciOther
 		if ctx == ciStepsSeq {
@@ -272,13 +285,13 @@ func (w *ciWalk) walk(n *yaml.Node, depth int, ctx ciContext, path string) error
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
-			switch {
-			case k.Value == "DEPLOY_REGION":
+			switch f := regionSetter(k.Value); {
+			case k.Value == ciOwnerKey:
 				w.owners = append(w.owners, ciOwner{value: v, line: k.Line, path: path})
+			case f != "":
+				return fmt.Errorf("%s:%d: key %s at %s contains %q; only the one %s key at %s may set the Cloud Run region", ciPath, k.Line, k.Value, path, f, ciOwnerKey, ciOwnerPath)
 			case strings.Contains(strings.ToLower(k.Value), "region"):
-				return fmt.Errorf("%s:%d: key %s names a region other than the one DEPLOY_REGION declaration, so the guard cannot prove where Cloud Run deploys", ciPath, k.Line, k.Value)
-			case k.Value == "shell" && (v.Kind != yaml.ScalarNode || v.Value != "bash"):
-				return fmt.Errorf("%s:%d: shell %q: the guard certifies run scripts as bash only", ciPath, k.Line, v.Value)
+				return fmt.Errorf("%s:%d: key %s names a region other than the one %s declaration, so the guard cannot prove where Cloud Run deploys", ciPath, k.Line, k.Value, ciOwnerKey)
 			}
 			if ctx == ciStepItem && k.Value == "run" {
 				if v.Kind != yaml.ScalarNode {
@@ -298,86 +311,16 @@ func (w *ciWalk) walk(n *yaml.Node, depth int, ctx ciContext, path string) error
 	return nil
 }
 
-// logicalLines splits a run script into the lines bash reads, joining a line
-// that ends in a backslash with the next, and returns each with the script
-// line (1-based) it starts on.
-func logicalLines(script string) ([]string, []int) {
-	var lines []string
-	var starts []int
-	cur, start := "", 0
-	for i, raw := range strings.Split(script, "\n") {
-		if cur == "" {
-			start = i + 1
-		}
-		if strings.HasSuffix(raw, "\\") {
-			cur += strings.TrimSuffix(raw, "\\") + " "
-			continue
-		}
-		lines = append(lines, cur+raw)
-		starts = append(starts, start)
-		cur = ""
-	}
-	if cur != "" {
-		lines = append(lines, cur)
-		starts = append(starts, start)
-	}
-	return lines, starts
-}
-
-// checkRunStep certifies one run script and returns how many gcloud commands
-// it runs. A logical line holding the word gcloud must be one simple command:
-// gcloud first, then only plain words or double-quoted words without command
-// substitution, so no comment, operator, redirection, substitution or
-// unquoted expansion can change what runs. Its one region argument must be
-// exactly regionFlag. Any other line must not mention --region or
-// DEPLOY_REGION at all (comments included), so nothing outside a certified
-// gcloud invocation is read as, or can reassign, the region.
-func checkRunStep(r ciRunStep) (int, error) {
-	lines, starts := logicalLines(r.script)
-	commands := 0
-	for i, line := range lines {
-		where := fmt.Sprintf("%s:%d: step %q, script line %d", ciPath, r.line, r.name, starts[i])
-		if !gcloudWordRE.MatchString(line) {
-			if strings.Contains(line, regionFlagWord) || strings.Contains(line, "DEPLOY_REGION") {
-				return 0, fmt.Errorf("%s names --region or DEPLOY_REGION outside a gcloud command, which the guard cannot certify: %s", where, strings.TrimSpace(line))
-			}
-			continue
-		}
-		words := strings.Fields(line)
-		certified := len(words) > 0 && words[0] == "gcloud"
-		for _, w := range words {
-			certified = certified && certWordRE.MatchString(w)
-		}
-		if !certified {
-			return 0, fmt.Errorf("%s: gcloud line cannot be certified: it must be one plain gcloud command of plain or double-quoted words (no comment, operator, redirection, substitution or unquoted expansion): %s", where, strings.TrimSpace(line))
-		}
-		flags, values := 0, 0
-		for j, w := range words {
-			if strings.Contains(w, regionFlagWord) {
-				flags++
-				if w == regionFlagWord && j+1 < len(words) && words[j+1] == regionFlagValue {
-					values++
-				}
-			}
-		}
-		if flags != 1 || values != 1 || strings.Count(line, "DEPLOY_REGION") != 1 {
-			return 0, fmt.Errorf("%s: gcloud command must pass %s exactly once and no other --region: %s", where, regionFlag, strings.TrimSpace(line))
-		}
-		commands++
-	}
-	return commands, nil
-}
-
 // ciDeployRegion decodes ci.yml with a YAML parser and returns the Cloud Run
-// region its deploy job declares as DEPLOY_REGION. It fails when the file
-// does not parse; when DEPLOY_REGION is declared other than exactly once, or
-// anywhere but jobs.deploy.env, or is not a plain literal region; when any
-// other key names a region or a shell other than bash is set; when a
-// step-level run value is not a scalar; when a run script fails checkRunStep;
-// when a gcloud command runs in a step outside the deploy job, which does not
-// see DEPLOY_REGION; and when no run step runs gcloud. Comments are not part
-// of the decoded YAML, and folded or literal scripts are read as the strings
-// the shell runs.
+// region its deploy job declares as CLOUDSDK_RUN_REGION. It fails when the
+// file does not parse; when any decoded scalar or mapping key other than the
+// owner key contains --region, run/region or CLOUDSDK_, or any other key names
+// a region; when CLOUDSDK_RUN_REGION is declared other than exactly once, or
+// anywhere but jobs.deploy.env, or is not a plain literal region; when a
+// step-level run value is not a scalar; when a step that runs gcloud lies
+// outside the deploy job, which alone sees the owner; and when no run step
+// runs gcloud. Comments are not part of the decoded YAML, and folded or
+// literal scripts are read as the strings the shell runs.
 func ciDeployRegion(ci string) (string, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(ci), &doc); err != nil {
@@ -387,29 +330,30 @@ func ciDeployRegion(ci string) (string, error) {
 	if err := w.walk(&doc, 0, ciOther, ""); err != nil {
 		return "", err
 	}
+	for _, o := range w.owners {
+		if o.path != ciOwnerPath {
+			return "", fmt.Errorf("%s:%d: %s is declared at %s.%s; it must be declared only at %s.%s, which every deploy step reads", ciPath, o.line, ciOwnerKey, o.path, ciOwnerKey, ciOwnerPath, ciOwnerKey)
+		}
+	}
 	if len(w.owners) != 1 {
-		return "", fmt.Errorf("%s declares DEPLOY_REGION %d times; it must be declared exactly once, at %s.DEPLOY_REGION", ciPath, len(w.owners), ciOwnerPath)
+		return "", fmt.Errorf("%s declares %s %d times; it must be declared exactly once, at %s.%s", ciPath, ciOwnerKey, len(w.owners), ciOwnerPath, ciOwnerKey)
 	}
 	owner := w.owners[0]
-	if owner.path != ciOwnerPath {
-		return "", fmt.Errorf("%s:%d: DEPLOY_REGION is declared at %s.DEPLOY_REGION; it must be at %s.DEPLOY_REGION, which every deploy step reads", ciPath, owner.line, owner.path, ciOwnerPath)
-	}
 	v := owner.value
 	if v.Kind != yaml.ScalarNode || v.Style != 0 || !regionOwnerRE.MatchString(v.Value) {
-		return "", fmt.Errorf("%s:%d: DEPLOY_REGION value %q is not a plain literal region", ciPath, owner.line, v.Value)
+		return "", fmt.Errorf("%s:%d: %s value %q is not a plain literal region", ciPath, owner.line, ciOwnerKey, v.Value)
 	}
-	commands := 0
+	gcloudSteps := 0
 	for _, r := range w.runs {
-		n, err := checkRunStep(r)
-		if err != nil {
-			return "", err
+		if !gcloudWordRE.MatchString(r.script) {
+			continue
 		}
-		if n > 0 && !strings.HasPrefix(r.path, ciDeployStepsPath+"[") {
-			return "", fmt.Errorf("%s:%d: step %q at %s runs gcloud outside the deploy job, where DEPLOY_REGION is not set", ciPath, r.line, r.name, r.path)
+		if !strings.HasPrefix(r.path, ciDeployStepsPath+"[") {
+			return "", fmt.Errorf("%s:%d: step %q at %s runs gcloud outside the deploy job, where %s is not set", ciPath, r.line, r.name, r.path, ciOwnerKey)
 		}
-		commands += n
+		gcloudSteps++
 	}
-	if commands == 0 {
+	if gcloudSteps == 0 {
 		return "", fmt.Errorf("%s runs no gcloud command, so the deploy region cannot be checked", ciPath)
 	}
 	return v.Value, nil
@@ -706,17 +650,17 @@ const fixtureLogsSection = "## Deploying (Cloud Run)\n\nHow it deploys.\n\n### L
 // fixtureDeployStep is the service deploy step of fixtureCI; region fixtures
 // replace it.
 const fixtureDeployStep = "      - name: Deploy to Cloud Run\n" +
-	"        run: gcloud run services replace f --region \"$DEPLOY_REGION\"\n"
+	"        run: gcloud run services replace f\n"
 
 // fixtureCI has the live shape of ci.yml: a workflow-level defaults.run
-// settings mapping, the deploy job's one DEPLOY_REGION and run steps whose
-// gcloud commands all pass --region "$DEPLOY_REGION".
+// settings mapping, the deploy job's one CLOUDSDK_RUN_REGION and run steps
+// whose gcloud run commands carry no --region flag.
 const fixtureCI = "defaults:\n  run:\n    shell: bash\n\njobs:\n  deploy:\n" +
-	"    env:\n      IMAGE: us-central1-docker.pkg.dev/p/r/i:sha\n      DEPLOY_REGION: us-central1\n" +
+	"    env:\n      IMAGE: us-central1-docker.pkg.dev/p/r/i:sha\n      CLOUDSDK_RUN_REGION: us-central1\n" +
 	"    steps:\n      - uses: actions/checkout@v7\n" +
 	"      - name: Migrate the database\n        run: |\n" +
-	"          gcloud run jobs replace f --region \"$DEPLOY_REGION\"\n" +
-	"          gcloud run jobs execute chorus-migrate --region \"$DEPLOY_REGION\" --wait\n" +
+	"          gcloud run jobs replace f\n" +
+	"          gcloud run jobs execute chorus-migrate --wait\n" +
 	fixtureDeployStep
 
 const fixtureMain = "package main\n\nfunc main() {\n" +
@@ -789,7 +733,6 @@ func TestLogPlaceDeclared(t *testing.T) {
 		units := fixtureUnits(t)
 		const svcFilter = `resource.type="cloud_run_revision" AND resource.labels.service_name="chorus"`
 		const outside = "is mentioned outside an exact declared filter block"
-		const badFlag = `gcloud command must pass --region "$DEPLOY_REGION" exactly once and no other --region`
 		deployStep := func(step string) string {
 			return mutate(t, fixtureCI, fixtureDeployStep, "      - name: Deploy to Cloud Run\n"+step)
 		}
@@ -845,10 +788,11 @@ func TestLogPlaceDeclared(t *testing.T) {
 				mutate(t, fixtureLogsSection, "Read access comes from project IAM, for example `roles/logging.viewer`.\n\n", ""),
 				fixtureMain, "does not say how to get read access"},
 
-			// Region: ci.yml is decoded as YAML; DEPLOY_REGION is the one owner and
-			// every gcloud command in a run step must pass it.
-			{"region differs from the DEPLOY_REGION owner fails", units,
-				mutate(t, fixtureCI, "DEPLOY_REGION: us-central1", "DEPLOY_REGION: europe-west1"),
+			// Region (1.6, 1.8, 1.9): ci.yml is decoded as YAML; CLOUDSDK_RUN_REGION
+			// at jobs.deploy.env is the one owner, and no other decoded scalar or
+			// key may contain --region, run/region or CLOUDSDK_.
+			{"region differs from the CLOUDSDK_RUN_REGION owner fails", units,
+				mutate(t, fixtureCI, "CLOUDSDK_RUN_REGION: us-central1", "CLOUDSDK_RUN_REGION: europe-west1"),
 				fixtureLogsSection, fixtureMain, "does not name region europe-west1"},
 			{"region absent from README fails", units, fixtureCI,
 				mutate(t, fixtureLogsSection, "us-central1", "elsewhere"),
@@ -857,95 +801,101 @@ func TestLogPlaceDeclared(t *testing.T) {
 				mutate(t, fixtureCI, "  deploy:\n", "  deploy:\n    defaults:\n      run:\n        shell: bash\n"),
 				fixtureLogsSection, fixtureMain, ""},
 			{"folded command across YAML lines passes", units,
-				deployStep("        run: >-\n          gcloud\n          run services replace f --region \"$DEPLOY_REGION\"\n"),
-				fixtureLogsSection, fixtureMain, ""},
-			{"backslash-continued literal command passes", units,
-				deployStep("        run: |\n          gcloud run services replace f \\\n            --region \"$DEPLOY_REGION\"\n"),
+				deployStep("        run: >-\n          gcloud\n          run services replace f\n"),
 				fixtureLogsSection, fixtureMain, ""},
 			{"YAML comments are not evidence", units,
-				mutate(t, mutate(t, fixtureCI, "      DEPLOY_REGION: us-central1\n", "      # DEPLOY_REGION: europe-west1\n      DEPLOY_REGION: us-central1\n"),
+				mutate(t, mutate(t, fixtureCI, "      CLOUDSDK_RUN_REGION: us-central1\n", "      # CLOUDSDK_RUN_REGION: europe-west1\n      CLOUDSDK_RUN_REGION: us-central1\n"),
 					fixtureDeployStep, "      # - run: gcloud run services replace f --region europe-west1\n"+fixtureDeployStep),
 				fixtureLogsSection, fixtureMain, ""},
-			{"folded command with another region fails", units,
-				deployStep("        run: >-\n          gcloud\n          run services replace f --region europe-west1\n"),
-				fixtureLogsSection, fixtureMain, badFlag},
-			{"backslash-continued literal command with another region fails", units,
-				deployStep("        run: |\n          gcloud run services replace f \\\n            --region europe-west1\n"),
-				fixtureLogsSection, fixtureMain, badFlag},
-			{"service step with a literal other region fails", units,
+
+			// 1.9: a region setter anywhere in a decoded value fails, whatever
+			// bash would make of it.
+			{"region flag on a deploy command fails", units,
 				deployStep("        run: gcloud run services replace f --region europe-west1\n"),
-				fixtureLogsSection, fixtureMain, badFlag},
-			{"gcloud command with no region fails", units,
-				deployStep("        run: gcloud run services replace f\n"),
-				fixtureLogsSection, fixtureMain, badFlag},
-			{"gcloud alone on one literal line fails", units,
-				deployStep("        run: |\n          gcloud\n          run services replace f --region \"$DEPLOY_REGION\"\n"),
-				fixtureLogsSection, fixtureMain, badFlag},
-			{"second gcloud command after a semicolon with no region fails", units,
-				deployStep("        run: gcloud run services replace f --region \"$DEPLOY_REGION\"; gcloud run jobs execute j\n"),
-				fixtureLogsSection, fixtureMain, "gcloud line cannot be certified"},
-			{"two region flags on one command fail", units,
-				deployStep("        run: gcloud run services replace f --region \"$DEPLOY_REGION\" --region europe-west1\n"),
-				fixtureLogsSection, fixtureMain, badFlag},
-			{"shell comment naming --region in a script fails", units,
-				mutate(t, fixtureCI, "          gcloud run jobs replace f", "          # was: --region europe-west1\n          gcloud run jobs replace f"),
-				fixtureLogsSection, fixtureMain, `step "Migrate the database", script line 1 names --region or DEPLOY_REGION outside a gcloud command`},
-			{"script reassigning DEPLOY_REGION fails", units,
-				mutate(t, fixtureCI, "          gcloud run jobs replace f", "          DEPLOY_REGION=europe-west1\n          gcloud run jobs replace f"),
-				fixtureLogsSection, fixtureMain, "names --region or DEPLOY_REGION outside a gcloud command"},
-			{"script exporting DEPLOY_REGION to GITHUB_ENV fails", units,
-				mutate(t, fixtureCI, "          gcloud run jobs replace f", "          echo DEPLOY_REGION=europe-west1 >> \"$GITHUB_ENV\"\n          gcloud run jobs replace f"),
-				fixtureLogsSection, fixtureMain, "names --region or DEPLOY_REGION outside a gcloud command"},
-			{"region flag only in a trailing shell comment fails", units,
-				deployStep("        run: |\n          gcloud run services replace f # --region \"$DEPLOY_REGION\"\n"),
-				fixtureLogsSection, fixtureMain, `step "Deploy to Cloud Run", script line 1: gcloud line cannot be certified`},
-			{"region flag only in a comment on a continuation line fails", units,
-				deployStep("        run: |\n          gcloud run services replace f \\\n            # --region \"$DEPLOY_REGION\"\n"),
-				fixtureLogsSection, fixtureMain, `step "Deploy to Cloud Run", script line 1: gcloud line cannot be certified`},
+				fixtureLogsSection, fixtureMain, `value at jobs.deploy.steps[2].run contains "--region"`},
+			{"region flag passing the owner fails", units,
+				deployStep("        run: gcloud run services replace f --region \"$CLOUDSDK_RUN_REGION\"\n"),
+				fixtureLogsSection, fixtureMain, `contains "--region"`},
 			{"region flag in the = form fails", units,
 				deployStep("        run: gcloud run services replace f --region=europe-west1\n"),
-				fixtureLogsSection, fixtureMain, badFlag},
-			{"region flag with a quoted literal value fails", units,
-				deployStep("        run: gcloud run services replace f --region \"europe-west1\"\n"),
-				fixtureLogsSection, fixtureMain, badFlag},
-			{"second DEPLOY_REGION at step level fails", units,
-				deployStep("        env:\n          DEPLOY_REGION: europe-west1\n        run: gcloud run services replace f --region \"$DEPLOY_REGION\"\n"),
-				fixtureLogsSection, fixtureMain, "declares DEPLOY_REGION 2 times"},
+				fixtureLogsSection, fixtureMain, `contains "--region"`},
+			{"region flag in a commented line of a run block fails", units,
+				deployStep("        run: |\n          # gcloud run services replace f --region \"$DEPLOY_REGION\"\n          gcloud run services replace f\n"),
+				fixtureLogsSection, fixtureMain, `contains "--region"`},
+			{"region flag in a trailing shell comment fails", units,
+				deployStep("        run: |\n          gcloud run services replace f # --region europe-west1\n"),
+				fixtureLogsSection, fixtureMain, `contains "--region"`},
+			{"region flag on a continuation line fails", units,
+				deployStep("        run: |\n          gcloud run services replace f \\\n            --region europe-west1\n"),
+				fixtureLogsSection, fixtureMain, `contains "--region"`},
+			{"region flag in a folded command fails", units,
+				deployStep("        run: >-\n          gcloud\n          run services replace f --region europe-west1\n"),
+				fixtureLogsSection, fixtureMain, `contains "--region"`},
+			{"gcloud config set run/region fails", units,
+				mutate(t, fixtureCI, "          gcloud run jobs replace f\n", "          gcloud config set run/region europe-west1\n          gcloud run jobs replace f\n"),
+				fixtureLogsSection, fixtureMain, `value at jobs.deploy.steps[1].run contains "run/region"`},
+			{"script exporting CLOUDSDK_RUN_REGION to GITHUB_ENV fails", units,
+				mutate(t, fixtureCI, "          gcloud run jobs replace f\n", "          echo CLOUDSDK_RUN_REGION=europe-west1 >> \"$GITHUB_ENV\"\n          gcloud run jobs replace f\n"),
+				fixtureLogsSection, fixtureMain, `contains "CLOUDSDK_"`},
+			{"region flag in an action input value fails", units,
+				mutate(t, fixtureCI, "      - uses: actions/checkout@v7\n", "      - uses: some/deploy@v1\n        with:\n          flags: --region europe-west1\n"),
+				fixtureLogsSection, fixtureMain, `value at jobs.deploy.steps[0].with.flags contains "--region"`},
+			{"region flag in an env value fails", units,
+				mutate(t, fixtureCI, "      IMAGE: us-central1-docker.pkg.dev/p/r/i:sha\n", "      IMAGE: us-central1-docker.pkg.dev/p/r/i:sha\n      FLAGS: --region europe-west1\n"),
+				fixtureLogsSection, fixtureMain, `value at jobs.deploy.env.FLAGS contains "--region"`},
+			{"another CLOUDSDK_ env key fails", units,
+				mutate(t, fixtureCI, "      CLOUDSDK_RUN_REGION: us-central1\n", "      CLOUDSDK_RUN_REGION: us-central1\n      CLOUDSDK_CORE_PROJECT: other\n"),
+				fixtureLogsSection, fixtureMain, `ci.yml:10: key CLOUDSDK_CORE_PROJECT at jobs.deploy.env contains "CLOUDSDK_"`},
+			{"region flag as a mapping key fails", units,
+				mutate(t, fixtureCI, "      - uses: actions/checkout@v7\n", "      - uses: some/deploy@v1\n        with:\n          --region: europe-west1\n"),
+				fixtureLogsSection, fixtureMain, `key --region at jobs.deploy.steps[0].with contains "--region"`},
+			{"aliased step with a region flag is read", units,
+				"x-step: &s\n  run: gcloud run services replace f --region europe-west1\n" +
+					mutate(t, fixtureCI, fixtureDeployStep, "      - *s\n"),
+				fixtureLogsSection, fixtureMain, `contains "--region"`},
+
+			// 1.8 and 1.9: the owner is declared once, only at jobs.deploy.env.
+			{"second CLOUDSDK_RUN_REGION at step level fails", units,
+				deployStep("        env:\n          CLOUDSDK_RUN_REGION: europe-west1\n        run: gcloud run services replace f\n"),
+				fixtureLogsSection, fixtureMain, "CLOUDSDK_RUN_REGION is declared at jobs.deploy.steps[2].env.CLOUDSDK_RUN_REGION; it must be declared only at jobs.deploy.env.CLOUDSDK_RUN_REGION"},
 			{"owner moved into the service step env fails", units,
-				mutate(t, deployStep("        env:\n          DEPLOY_REGION: us-central1\n        run: gcloud run services replace f --region \"$DEPLOY_REGION\"\n"),
-					"    env:\n      IMAGE: us-central1-docker.pkg.dev/p/r/i:sha\n      DEPLOY_REGION: us-central1\n",
-					"    env:\n      IMAGE: us-central1-docker.pkg.dev/p/r/i:sha\n"),
-				fixtureLogsSection, fixtureMain, "DEPLOY_REGION is declared at jobs.deploy.steps[2].env.DEPLOY_REGION; it must be at jobs.deploy.env.DEPLOY_REGION"},
+				mutate(t, deployStep("        env:\n          CLOUDSDK_RUN_REGION: us-central1\n        run: gcloud run services replace f\n"),
+					"      CLOUDSDK_RUN_REGION: us-central1\n    steps:", "    steps:"),
+				fixtureLogsSection, fixtureMain, "CLOUDSDK_RUN_REGION is declared at jobs.deploy.steps[2].env.CLOUDSDK_RUN_REGION"},
 			{"owner moved to the workflow env fails", units,
-				"env:\n  DEPLOY_REGION: us-central1\n" + mutate(t, fixtureCI, "      DEPLOY_REGION: us-central1\n", ""),
-				fixtureLogsSection, fixtureMain, "DEPLOY_REGION is declared at env.DEPLOY_REGION"},
+				"env:\n  CLOUDSDK_RUN_REGION: us-central1\n" + mutate(t, fixtureCI, "      CLOUDSDK_RUN_REGION: us-central1\n", ""),
+				fixtureLogsSection, fixtureMain, "CLOUDSDK_RUN_REGION is declared at env.CLOUDSDK_RUN_REGION"},
 			{"owner moved to another job's env fails", units,
-				mutate(t, mutate(t, fixtureCI, "      DEPLOY_REGION: us-central1\n", ""), "jobs:\n", "jobs:\n  other:\n    env:\n      DEPLOY_REGION: us-central1\n"),
-				fixtureLogsSection, fixtureMain, "DEPLOY_REGION is declared at jobs.other.env.DEPLOY_REGION"},
+				mutate(t, mutate(t, fixtureCI, "      CLOUDSDK_RUN_REGION: us-central1\n", ""), "jobs:\n", "jobs:\n  other:\n    env:\n      CLOUDSDK_RUN_REGION: us-central1\n"),
+				fixtureLogsSection, fixtureMain, "CLOUDSDK_RUN_REGION is declared at jobs.other.env.CLOUDSDK_RUN_REGION"},
+			{"owner declared twice in the deploy env fails", units,
+				mutate(t, fixtureCI, "      CLOUDSDK_RUN_REGION: us-central1\n", "      CLOUDSDK_RUN_REGION: us-central1\n      CLOUDSDK_RUN_REGION: europe-west1\n"),
+				fixtureLogsSection, fixtureMain, "declares CLOUDSDK_RUN_REGION 2 times"},
+			{"missing CLOUDSDK_RUN_REGION fails", units,
+				mutate(t, fixtureCI, "      CLOUDSDK_RUN_REGION: us-central1\n", ""),
+				fixtureLogsSection, fixtureMain, "declares CLOUDSDK_RUN_REGION 0 times"},
+			{"expression CLOUDSDK_RUN_REGION value fails", units,
+				mutate(t, fixtureCI, "CLOUDSDK_RUN_REGION: us-central1", "CLOUDSDK_RUN_REGION: ${{ vars.REGION }}"),
+				fixtureLogsSection, fixtureMain, "is not a plain literal region"},
+			{"quoted CLOUDSDK_RUN_REGION value fails", units,
+				mutate(t, fixtureCI, "CLOUDSDK_RUN_REGION: us-central1", `CLOUDSDK_RUN_REGION: "us-central1"`),
+				fixtureLogsSection, fixtureMain, "is not a plain literal region"},
+			{"mapping CLOUDSDK_RUN_REGION value fails", units,
+				mutate(t, fixtureCI, "CLOUDSDK_RUN_REGION: us-central1", "CLOUDSDK_RUN_REGION: {a: b}"),
+				fixtureLogsSection, fixtureMain, "is not a plain literal region"},
+
+			// 1.8: every step that runs gcloud lies in jobs.deploy.steps.
 			{"gcloud in a job that does not see the owner fails", units,
-				mutate(t, fixtureCI, "jobs:\n", "jobs:\n  other:\n    steps:\n      - name: Stray\n        run: gcloud run services replace f --region \"$DEPLOY_REGION\"\n"),
+				mutate(t, fixtureCI, "jobs:\n", "jobs:\n  other:\n    steps:\n      - name: Stray\n        run: gcloud run services replace f\n"),
 				fixtureLogsSection, fixtureMain, `step "Stray" at jobs.other.steps[0] runs gcloud outside the deploy job`},
-			{"non-bash step shell fails", units,
-				deployStep("        shell: pwsh\n        run: gcloud run services replace f --region \"$DEPLOY_REGION\"\n"),
-				fixtureLogsSection, fixtureMain, `shell "pwsh": the guard certifies run scripts as bash only`},
-			{"non-bash default shell fails", units,
-				mutate(t, fixtureCI, "    shell: bash\n", "    shell: sh\n"),
-				fixtureLogsSection, fixtureMain, `shell "sh"`},
-			{"missing DEPLOY_REGION fails", units,
-				mutate(t, fixtureCI, "      DEPLOY_REGION: us-central1\n", ""),
-				fixtureLogsSection, fixtureMain, "declares DEPLOY_REGION 0 times"},
-			{"expression DEPLOY_REGION value fails", units,
-				mutate(t, fixtureCI, "DEPLOY_REGION: us-central1", "DEPLOY_REGION: ${{ vars.REGION }}"),
-				fixtureLogsSection, fixtureMain, "is not a plain literal region"},
-			{"quoted DEPLOY_REGION value fails", units,
-				mutate(t, fixtureCI, "DEPLOY_REGION: us-central1", `DEPLOY_REGION: "us-central1"`),
-				fixtureLogsSection, fixtureMain, "is not a plain literal region"},
-			{"mapping DEPLOY_REGION value fails", units,
-				mutate(t, fixtureCI, "DEPLOY_REGION: us-central1", "DEPLOY_REGION: {a: b}"),
-				fixtureLogsSection, fixtureMain, "is not a plain literal region"},
-			{"CLOUDSDK_RUN_REGION env key fails", units,
-				mutate(t, fixtureCI, "      DEPLOY_REGION: us-central1\n", "      DEPLOY_REGION: us-central1\n      CLOUDSDK_RUN_REGION: europe-west1\n"),
-				fixtureLogsSection, fixtureMain, "ci.yml:10: key CLOUDSDK_RUN_REGION names a region"},
+			{"no gcloud command in ci fails", units,
+				"jobs:\n  deploy:\n    env:\n      CLOUDSDK_RUN_REGION: us-central1\n    steps:\n      - run: echo deploy\n",
+				fixtureLogsSection, fixtureMain, "runs no gcloud command"},
+			{"gcloud outside a step run key is not a command", units,
+				"jobs:\n  deploy:\n    env:\n      CLOUDSDK_RUN_REGION: us-central1\n      CMD: gcloud run services replace f\n    steps:\n      - run: echo deploy\n",
+				fixtureLogsSection, fixtureMain, "runs no gcloud command"},
+
+			// Other region keys and unreadable input still fail.
 			{"action region input fails", units,
 				mutate(t, fixtureCI, "      - uses: actions/checkout@v7\n", "      - uses: some/deploy@v1\n        with:\n          region: europe-west1\n"),
 				fixtureLogsSection, fixtureMain, "key region names a region"},
@@ -953,26 +903,16 @@ func TestLogPlaceDeclared(t *testing.T) {
 				mutate(t, fixtureCI, "    shell: bash\n", "    shell: bash\n    Region: europe-west1\n"),
 				fixtureLogsSection, fixtureMain, "key Region names a region"},
 			{"mapping step run value fails", units,
-				deployStep("        run:\n          script: gcloud run services replace f --region europe-west1\n"),
+				deployStep("        run:\n          script: gcloud run services replace f\n"),
 				fixtureLogsSection, fixtureMain, "run value is not a scalar"},
 			{"sequence step run value fails", units,
-				deployStep("        run:\n          - gcloud run services replace f --region europe-west1\n"),
+				deployStep("        run:\n          - gcloud run services replace f\n"),
 				fixtureLogsSection, fixtureMain, "run value is not a scalar"},
-			{"aliased step is read as a step", units,
-				"x-step: &s\n  run: gcloud run services replace f --region europe-west1\n" +
-					mutate(t, fixtureCI, fixtureDeployStep, "      - *s\n"),
-				fixtureLogsSection, fixtureMain, badFlag},
 			{"YAML deeper than the walk limit fails", units,
 				fixtureCI + "deep: " + strings.Repeat("[", ciYAMLDepthLimit+2) + strings.Repeat("]", ciYAMLDepthLimit+2) + "\n",
 				fixtureLogsSection, fixtureMain, "nests deeper than"},
 			{"ci.yml that is not YAML fails", units, "jobs: [unclosed\n",
 				fixtureLogsSection, fixtureMain, "does not parse as YAML"},
-			{"no gcloud command in ci fails", units,
-				"jobs:\n  deploy:\n    env:\n      DEPLOY_REGION: us-central1\n    steps:\n      - run: echo deploy\n",
-				fixtureLogsSection, fixtureMain, "runs no gcloud command"},
-			{"gcloud outside a step run key is not a command", units,
-				"jobs:\n  deploy:\n    env:\n      DEPLOY_REGION: us-central1\n      CMD: gcloud run services replace f --region \"$DEPLOY_REGION\"\n    steps:\n      - run: echo deploy\n",
-				fixtureLogsSection, fixtureMain, "runs no gcloud command"},
 		}
 		// Stale names: any mention of a unit label outside an exact filter
 		// block fails, in any spacing, quoting or place in the README.
