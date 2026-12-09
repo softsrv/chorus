@@ -10,6 +10,8 @@
 # The deploy job substitutes __IMAGE__ with the image it is about to deploy,
 # so the migrations applied are exactly the ones that image's code expects.
 #
+# Logs go to Cloud Logging: see the Logs section of README.md for the filter.
+#
 # Reference: https://cloud.google.com/run/docs/reference/yaml/v1#job
 apiVersion: run.googleapis.com/v1
 kind: Job
