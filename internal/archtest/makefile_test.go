@@ -22,11 +22,11 @@ import (
 // prerequisite target, a redefinition) fails until a person edits the pin here,
 // where review sees it and can check the new command runs in QB's environment.
 //
-// Limits: the Makefile is read as text in the subset this repo uses (rules,
-// tab-indented recipes, `;` recipes, `\` continuations of rule lines and simple
-// assignments); include, conditionals, define, pattern rules and SHELL are not
-// modelled. The scripts a pinned recipe calls are read by their own guards
-// (scripts_exec_test.go for .github/scripts) or not at all
+// The Makefile is read as text, and the reader fails closed: it accepts only
+// the line forms it models (makeLineForms below) and reports every other line,
+// so an include, a conditional or any directive Make would act on fails the
+// test instead of passing unread. The scripts a pinned recipe calls are read
+// by their own guards (scripts_exec_test.go for .github/scripts) or not at all
 // (scripts/test-go-error-lint.sh).
 
 // makeRule is one target's prerequisites and recipe lines, verbatim.
@@ -81,39 +81,116 @@ var makeVarPinned = map[string]string{
 var (
 	makeAssign = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*(\?|:|::|\+|!)?=`)
 	makeVarRef = regexp.MustCompile(`\$[({]([A-Za-z_][A-Za-z0-9_]*)[)}]`)
+	// makeTarget is the only target or prerequisite form the reader models:
+	// a plain file or phony name. Pattern (`%`), expanded (`$`), order-only
+	// (`|`), archive and special (leading `.`) forms are not.
+	makeTarget = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_./-]*$`)
+	makeExport = regexp.MustCompile(`^export\s+[A-Za-z_][A-Za-z0-9_]*$`)
+	// makeValueRef is what an assignment's value may expand: `$$` and plain
+	// variable references. A function call such as $(shell ...) or
+	// $(eval ...) can run a command or define a rule while Make reads the
+	// file, so it is not modelled.
+	makeValueRef = regexp.MustCompile(`\$\$|\$\([A-Za-z_][A-Za-z0-9_]*\)|\$\{[A-Za-z_][A-Za-z0-9_]*\}`)
 )
 
+// makeDirectives is GNU Make's set of directive keywords: a line whose first
+// word is one of them is a directive, not a rule or an assignment. Only the
+// form `export NAME` is modelled; every other directive line fails.
+var makeDirectives = map[string]bool{
+	"include": true, "-include": true, "sinclude": true,
+	"ifeq": true, "ifneq": true, "ifdef": true, "ifndef": true, "else": true, "endif": true,
+	"define": true, "endef": true, "undefine": true,
+	"override": true, "export": true, "unexport": true, "private": true,
+	"vpath": true, "load": true, "-load": true,
+}
+
+// makeSpecialVar reports whether assigning name changes how Make reads the
+// Makefile or runs every recipe (SHELL, VPATH, MAKEFLAGS, MAKEFILES, ...);
+// such an assignment is not modelled.
+func makeSpecialVar(name string) bool {
+	switch name {
+	case "SHELL", "VPATH", "GPATH", "SUFFIXES", "CURDIR":
+		return true
+	}
+	return strings.HasPrefix(name, "MAKE") || strings.HasPrefix(name, "GNUMAKE") || strings.HasPrefix(name, "MFLAGS")
+}
+
+// The line forms parseMakefile models, a closed list: blank lines, comment
+// lines, `export NAME`, variable assignments (not to a special variable, not
+// `!=`, expanding only `$$` and plain variable references), rule lines whose
+// targets and prerequisites are plain names (`.PHONY` the one special target),
+// with an optional `;` recipe, and tab-indented recipe lines (with their `\`
+// continuations) inside a rule. Every other line is reported as unmodelled.
+
 // parseMakefile returns every rule line's targets with its prerequisites and
-// recipe (a target named on two rule lines is reported, not merged), and every
-// variable's assignment lines.
-func parseMakefile(src string) (rules map[string][]makeRule, assigns map[string][]string) {
+// recipe (a target named on two rule lines is reported, not merged), every
+// variable's assignment lines, and a problem for every line whose form it
+// does not model.
+func parseMakefile(src string) (rules map[string][]makeRule, assigns map[string][]string, unmodelled []string) {
 	rules, assigns = map[string][]makeRule{}, map[string][]string{}
+	report := func(lineNo int, line, why string) {
+		unmodelled = append(unmodelled, fmt.Sprintf("Makefile line %d: %q is %s, a form this guard does not model", lineNo, line, why))
+	}
 	lines := strings.Split(src, "\n")
 	var current []string // targets of the rule whose recipe is being read
+	recipeCont := false  // the previous recipe line ended in `\`
 	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		if strings.HasPrefix(line, "\t") {
+		line, lineNo := lines[i], i+1
+		if recipeCont || strings.HasPrefix(line, "\t") {
+			if len(current) == 0 {
+				report(lineNo, line, "a recipe line outside any rule")
+				continue
+			}
+			// Make strips one leading tab from a recipe line and from
+			// each of its `\` continuation lines.
+			text := strings.TrimPrefix(line, "\t")
 			for _, t := range current {
 				r := rules[t]
-				r[len(r)-1].recipe = append(r[len(r)-1].recipe, strings.TrimPrefix(line, "\t"))
+				r[len(r)-1].recipe = append(r[len(r)-1].recipe, text)
 			}
+			recipeCont = strings.HasSuffix(line, "\\")
 			continue
 		}
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue // blank and comment lines do not end a recipe
 		}
+		if strings.HasPrefix(line, " ") {
+			report(lineNo, line, "a line indented with spaces")
+			current = nil
+			continue
+		}
 		for strings.HasSuffix(line, "\\") && i+1 < len(lines) {
 			i++
 			line = strings.TrimSuffix(line, "\\") + " " + strings.TrimSpace(lines[i])
 		}
+		if first := strings.Fields(line)[0]; makeDirectives[first] {
+			if makeExport.MatchString(line) {
+				current = nil
+				continue
+			}
+			// A conditional may sit among recipe lines, so the rule
+			// context is kept; the line fails either way.
+			report(lineNo, line, fmt.Sprintf("a Make directive (%q)", first))
+			continue
+		}
 		current = nil
 		if m := makeAssign.FindStringSubmatch(line); m != nil {
 			assigns[m[1]] = append(assigns[m[1]], line)
+			value := line[len(m[0]):]
+			switch {
+			case makeSpecialVar(m[1]):
+				report(lineNo, line, fmt.Sprintf("an assignment to Make's special variable %q", m[1]))
+			case m[2] == "!":
+				report(lineNo, line, "a shell assignment (!=)")
+			case strings.Contains(makeValueRef.ReplaceAllString(value, ""), "$"):
+				report(lineNo, line, "an assignment whose value expands more than plain variable references")
+			}
 			continue
 		}
 		head, rest, ok := strings.Cut(line, ":")
 		if !ok {
+			report(lineNo, line, "neither a rule, an assignment nor `export NAME`")
 			continue
 		}
 		rest = strings.TrimPrefix(rest, ":") // double-colon rule
@@ -121,27 +198,50 @@ func parseMakefile(src string) (rules map[string][]makeRule, assigns map[string]
 		if pre, cmd, semi := strings.Cut(rest, ";"); semi {
 			rest, recipe = pre, []string{strings.TrimSpace(cmd)}
 		}
+		targets := strings.Fields(head)
+		if len(targets) == 0 {
+			report(lineNo, line, "a rule with no target")
+		}
+		for _, t := range targets {
+			if t != ".PHONY" && !makeTarget.MatchString(t) {
+				report(lineNo, line, fmt.Sprintf("a rule whose target %q is not a plain name (special, pattern and expanded targets)", t))
+			}
+		}
 		prereqs := strings.Fields(rest)
 		if strings.Contains(rest, "=") {
-			// A target-specific variable: kept as a rule line, so it reads
-			// as drift on a pinned target.
+			// A target-specific variable: reported, and kept as a rule
+			// line so it also reads as drift on a pinned target.
+			report(lineNo, line, "a target-specific variable")
 			prereqs = []string{strings.TrimSpace(rest)}
+		} else {
+			for _, p := range prereqs {
+				if !makeTarget.MatchString(p) {
+					report(lineNo, line, fmt.Sprintf("a rule whose prerequisite %q is not a plain name", p))
+				}
+			}
 		}
-		for _, t := range strings.Fields(head) {
+		for _, t := range targets {
 			rules[t] = append(rules[t], makeRule{prereqs: prereqs, recipe: slices.Clone(recipe)})
 			current = append(current, t)
 		}
+		recipeCont = len(recipe) == 1 && strings.HasSuffix(recipe[0], "\\")
 	}
-	return rules, assigns
+	return rules, assigns, unmodelled
 }
 
 // makefileProblems checks that each target in targets, and each prerequisite
 // it reaches, has exactly its pinned form, and that each variable a pinned
 // recipe expands has exactly its pinned assignment.
 func makefileProblems(src string, targets []string) []string {
-	rules, assigns := parseMakefile(src)
+	rules, assigns, unmodelled := parseMakefile(src)
 	found := map[string]bool{}
 	problem := func(format string, args ...any) { found[fmt.Sprintf(format, args...)] = true }
+	// A line the reader does not model could add a rule, a prerequisite or
+	// a command Make runs (an included file, a conditional block), so any
+	// such line fails the guard whatever the pinned targets read as.
+	for _, u := range unmodelled {
+		found[u] = true
+	}
 	vars := map[string]bool{}
 	seen := map[string]bool{}
 	var visit func(target string)
@@ -319,6 +419,32 @@ func TestPRMakeTargetsPinned(t *testing.T) {
 		{"image chain prerequisite recipe drifts", strings.Replace(realMk, "require-test-db:\n\t@test", "require-test-db:\n\tyq --version\n\t@test", 1), "test-system-image", `"require-test-db" recipe drifted`},
 		{"expanded variable redefined", realMk + "\nSYSTEST_IMAGE_TAG = $(shell yq .tag x.yml)\n", "test-system-image", `"SYSTEST_IMAGE_TAG" assignment drifted`},
 		{"nested variable redefined", strings.Replace(realMk, "SQLC_VERSION ?= 1.31.1", "SQLC_VERSION ?= 1.31.1$(shell yq --version)", 1), "sqlc-check", `"SQLC_VERSION" assignment drifted`},
+		// Lines the reader does not model fail closed, each naming its line.
+		{"include of another Makefile", realMk + "\ninclude extra.mk\n", "test-ci-scripts", `"include extra.mk" is a Make directive ("include")`},
+		{"-include of another Makefile", realMk + "\n-include local.mk\n", "test-ci-scripts", `"-include local.mk" is a Make directive ("-include")`},
+		{"sinclude of another Makefile", realMk + "\nsinclude local.mk\n", "test-ci-scripts", `"sinclude local.mk" is a Make directive ("sinclude")`},
+		{"ifeq block wrapping a recipe line", edit("test-ci-scripts:\nifeq ($(CI),true)\n\tyq --version\nendif\n\tnode --test .github/scripts/*.test.mjs\n"), "test-ci-scripts", `"ifeq ($(CI),true)" is a Make directive ("ifeq")`},
+		{"endif of a conditional", edit("test-ci-scripts:\nifdef CI\n\tyq --version\nelse\nendif\n\tnode --test .github/scripts/*.test.mjs\n"), "test-ci-scripts", `"endif" is a Make directive ("endif")`},
+		{"ifneq conditional", realMk + "\nifneq ($(X),)\nendif\n", "test-ci-scripts", `is a Make directive ("ifneq")`},
+		{"ifndef conditional", realMk + "\nifndef X\nendif\n", "test-ci-scripts", `is a Make directive ("ifndef")`},
+		{"define block", realMk + "\ndefine RULE\ntest-ci-scripts: check-yq\nendef\n", "test-ci-scripts", `"define RULE" is a Make directive ("define")`},
+		{"override assignment", realMk + "\noverride SYSTEST_IMAGE_TAG = x\n", "test-ci-scripts", `is a Make directive ("override")`},
+		{"vpath directive", realMk + "\nvpath %.mjs extra\n", "test-ci-scripts", `is a Make directive ("vpath")`},
+		{"unexport directive", realMk + "\nunexport PATH\n", "test-ci-scripts", `is a Make directive ("unexport")`},
+		{"export with an assignment", realMk + "\nexport PATH = /opt/yq:$(PATH)\n", "test-ci-scripts", `is a Make directive ("export")`},
+		{"eval call defining a rule", realMk + "\n$(eval test-ci-scripts: check-yq)\n", "test-ci-scripts", `target "$(eval" is not a plain name`},
+		{".SUFFIXES special target", realMk + "\n.SUFFIXES: .mk\n", "test-ci-scripts", `target ".SUFFIXES" is not a plain name`},
+		{".DEFAULT special target", realMk + "\n.DEFAULT:\n\tyq --version\n", "test-ci-scripts", `target ".DEFAULT" is not a plain name`},
+		{"pattern rule", realMk + "\n%.mjs: check-yq\n", "test-ci-scripts", `target "%.mjs" is not a plain name`},
+		{"order-only prerequisite", realMk + "\nother: | check-yq\n", "test-ci-scripts", `prerequisite "|" is not a plain name`},
+		{"SHELL assignment", realMk + "\nSHELL = /opt/yq-shell\n", "test-ci-scripts", `special variable "SHELL"`},
+		{"MAKEFLAGS assignment", realMk + "\nMAKEFLAGS += -f extra.mk\n", "test-ci-scripts", `special variable "MAKEFLAGS"`},
+		{"shell assignment", realMk + "\nX != yq --version\n", "test-ci-scripts", "a shell assignment (!=)"},
+		{"function call in a value", realMk + "\nX := $(shell yq --version)\n", "test-ci-scripts", "expands more than plain variable references"},
+		{"line indented with spaces", realMk + "\n  include extra.mk\n", "test-ci-scripts", "indented with spaces"},
+		{"recipe line outside any rule", realMk + "\nX = 1\n\tyq --version\n", "test-ci-scripts", "a recipe line outside any rule"},
+		{"unknown line form", realMk + "\nfrobnicate extra.mk\n", "test-ci-scripts", `"frobnicate extra.mk" is neither a rule, an assignment nor`},
+		{"target-specific variable on another target", realMk + "\nother: X = 1\n", "test-ci-scripts", "a target-specific variable"},
 	}
 	for _, tc := range fails {
 		t.Run("fails: "+tc.name, func(t *testing.T) {
