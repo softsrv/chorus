@@ -157,7 +157,7 @@ const (
 
 var topologyLiteralCount = regexp.MustCompile(`(?i)\b(?:` +
 	`(?:` + topologyNumber + `|single|multiple|` + topologyMultiplier + `)` + topologySeparator + `(?:` + topologyModifier + topologySeparator + `)*` + topologyUnit + `\b|` +
-	topologyMultiplier + topologySeparator + `(?:(?:the|its|configured|per-instance|rate|rate-limit|limiter)` + topologySeparator + `)*budgets?\b|` +
+	topologyMultiplier + topologySeparator + `(?:(?:the|its|configured|per-instance|rate(?:[- ]limit)?|limiter)` + topologySeparator + `)*budgets?\b|` +
 	`budgets?(?:\s+(?:is|are)\s+|\s*[:=]\s*)` + topologyMultiplier + `(?:\b|$|[[:punct:]\s])|` +
 	`(?:minScale|maxScale)\s*[:=]\s*[0-9]+\b|cpu-throttling\s*[:=]\s*(?:true|false)\b)`)
 
@@ -198,10 +198,14 @@ func (section docTopologySection) check(src []byte, want string) error {
 			return fmt.Errorf("%s: duplicate %s declaration", where, topologyLabel)
 		}
 		paragraph, ok := block.(*mdast.Paragraph)
-		if !ok || paragraph.Lines().Len() != 1 || strings.TrimSpace(string(paragraph.Lines().At(0).Value(src))) != want {
-			return fmt.Errorf("%s: want standalone declaration %q (from %s)", where, want, topologyManifest)
+		if ok && paragraph.Lines().Len() == 1 {
+			line := paragraph.Lines().At(0)
+			if strings.TrimSpace(string(line.Value(src))) == want {
+				found = true
+				continue
+			}
 		}
-		found = true
+		return fmt.Errorf("%s: want standalone declaration %q (from %s)", where, want, topologyManifest)
 	}
 	if !found {
 		return fmt.Errorf("%s: missing %s declaration", where, topologyLabel)
@@ -263,14 +267,16 @@ func TestDocTopologyDeclared(t *testing.T) {
 		}
 		for _, tt := range []struct {
 			name, file, from, to string
+			input                int // 0: manifest, 1: README, 2: CLAUDE
 		}{
-			{"manifest maxScale", "README.md", `maxScale: "3"`, `maxScale: "4"`},
-			{"README minScale", "README.md", "minScale=1", "minScale=0"},
-			{"CLAUDE CPU", "CLAUDE.md", "cpu-throttling=false", "cpu-throttling=true"},
+			{"manifest maxScale", "README.md", `maxScale: "3"`, `maxScale: "4"`, 0},
+			{"README minScale", "README.md", "minScale=1", "minScale=0", 1},
+			{"CLAUDE CPU", "CLAUDE.md", "cpu-throttling=false", "cpu-throttling=true", 2},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				old, newValue := []byte(tt.from), []byte(tt.to)
-				err := checkDocTopology(bytes.Replace(manifest, old, newValue, 1), bytes.Replace(readme, old, newValue, 1), bytes.Replace(claude, old, newValue, 1))
+				inputs := [3][]byte{manifest, readme, claude}
+				inputs[tt.input] = bytes.Replace(inputs[tt.input], []byte(tt.from), []byte(tt.to), 1)
+				err := checkDocTopology(inputs[0], inputs[1], inputs[2])
 				if err == nil || !strings.Contains(err.Error(), tt.file) {
 					t.Fatalf("want drift in %s, got %v", tt.file, err)
 				}
