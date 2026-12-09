@@ -40,7 +40,10 @@ func comboQuestIDsJSONName(src []byte) (string, error) {
 			continue
 		}
 		for _, spec := range group.Specs {
-			typ := spec.(*ast.TypeSpec)
+			typ, ok := spec.(*ast.TypeSpec)
+			if !ok {
+				continue
+			}
 			st, ok := typ.Type.(*ast.StructType)
 			if typ.Name.Name != "comboRequest" || !ok {
 				continue
