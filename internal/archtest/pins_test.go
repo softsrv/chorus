@@ -166,7 +166,7 @@ func pinWorkflow(root, path string, data []byte, postgres pinImage) error {
 			}
 		case call != nil && runner == nil:
 			ref := pinString(call)
-			if !pinReusable.MatchString(ref) || !(pinLocalAction.MatchString(ref) || pinRemoteAction.MatchString(ref)) {
+			if !pinReusable.MatchString(ref) || (!pinLocalAction.MatchString(ref) && !pinRemoteAction.MatchString(ref)) {
 				return pinError(path, call, "expected local or SHA-pinned reusable workflow")
 			}
 			for _, key := range []string{"steps", "services", "container"} {
