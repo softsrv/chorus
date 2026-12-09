@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/yuin/goldmark"
 	mdast "github.com/yuin/goldmark/ast"
@@ -47,36 +48,73 @@ var (
 	unitLabelRE = regexp.MustCompile(`service_name|job_name`)
 )
 
-// readAccessRole is the IAM role the README Logs section must name as the way
-// to get read access to the logs.
-const readAccessRole = "roles/logging.viewer"
-
-// logBucket is the log bucket the README Logs section must name, as a code
-// span, as where the records are stored (the repo declares no other bucket).
-const logBucket = "_Default"
-
 // logFact is one fact the README Logs section must state, and what a single
 // sentence of it has to hold for the fact to count as stated: whole code
-// spans, words in its prose (outside code spans and blocks, case-insensitive)
-// and, for retention, a concrete period. Requiring them in one sentence ties
-// each word to the value it is about, so a word left behind after its fact is
-// deleted ("retention is managed elsewhere") does not pass.
+// spans and words in its prose (outside code spans and blocks,
+// case-insensitive). Requiring them in one sentence ties each word to the
+// value it is about, so a word left behind after its fact is deleted does not
+// pass.
 type logFact struct {
-	what   string
-	spans  []string
-	words  []string
-	period bool // the sentence must state a duration (logPeriodRE)
+	what  string
+	spans []string
+	words []string
 }
-
-// logPeriodRE is a concrete duration, such as "30 days" or "4 weeks".
-var logPeriodRE = regexp.MustCompile(`(?i)\b\d+[ -]?(day|week|month|year)s?\b`)
 
 // logFacts are the facts the README Logs section states whatever the deploy
 // units are; the destination fact names each unit's project (destinationFact).
+// Retention and read access are set in Google Cloud, not in this repo, so the
+// section points there and states no value of its own (forbiddenLogTokens).
 var logFacts = []logFact{
 	{what: "that the units write to stdout", words: []string{"stdout", "JSON"}},
-	{what: "the retention of the logs", spans: []string{logBucket}, words: []string{"retention"}, period: true},
-	{what: "how to get read access", spans: []string{readAccessRole}, words: []string{"read access"}},
+	{what: "that retention and read access are set in Google Cloud and where to look them up",
+		words: []string{"retention", "read access", "Google Cloud", "Logs Storage", "IAM"}},
+}
+
+// forbiddenLogTokens are the tokens of a retention period, a log bucket name
+// or an IAM role (with any token beginning roles/): values the repo does not
+// set, which the README Logs section must not state (see forbiddenTokens).
+var forbiddenLogTokens = map[string]bool{
+	"day": true, "days": true, "week": true, "weeks": true,
+	"month": true, "months": true, "year": true, "years": true,
+	"hour": true, "hours": true, "minute": true, "minutes": true,
+	"second": true, "seconds": true,
+	"_default": true, "_required": true,
+}
+
+// htmlCommentRE matches an HTML comment, across lines; an unclosed one runs
+// to the end, as it does in Markdown.
+var htmlCommentRE = regexp.MustCompile(`(?s)<!--.*?(-->|$)`)
+
+// stripHTMLComments blanks every HTML comment of s, keeping its newlines so
+// line numbers stay true.
+func stripHTMLComments(s string) string {
+	return htmlCommentRE.ReplaceAllStringFunc(s, func(c string) string {
+		return strings.Repeat("\n", strings.Count(c, "\n"))
+	})
+}
+
+// forbiddenTokens returns, for each line of text (comments already removed),
+// each token in forbiddenLogTokens or beginning roles/, with its 1-based line.
+// A line is split on whitespace; each piece is trimmed of surrounding
+// punctuation and symbols (backticks included) other than '_' and '/', then
+// split on '-', so "30-day" yields "day" and `roles/logging.viewer` stays
+// whole. Tokens compare case-insensitively.
+func forbiddenTokens(text string) (lines []int, tokens []string) {
+	trim := func(r rune) bool {
+		return (unicode.IsPunct(r) || unicode.IsSymbol(r)) && r != '_' && r != '/'
+	}
+	for i, line := range strings.Split(text, "\n") {
+		for _, piece := range strings.Fields(line) {
+			for _, tok := range strings.Split(strings.TrimFunc(piece, trim), "-") {
+				low := strings.ToLower(tok)
+				if forbiddenLogTokens[low] || strings.HasPrefix(low, "roles/") {
+					lines = append(lines, i+1)
+					tokens = append(tokens, tok)
+				}
+			}
+		}
+	}
+	return lines, tokens
 }
 
 // destinationFact is the fact that the logs land in Cloud Logging in project.
@@ -93,16 +131,12 @@ func (f logFact) needs() string {
 	for _, s := range f.spans {
 		parts = append(parts, fmt.Sprintf("the code span `%s`", s))
 	}
-	if f.period {
-		parts = append(parts, `a retention period such as "30 days"`)
-	}
 	return strings.Join(parts, ", ")
 }
 
 // sentence is one sentence of a paragraph of the Logs section.
 type sentence struct {
 	prose string          // its text outside code spans
-	text  string          // its text with code span contents included
 	spans map[string]bool // its whole code spans
 }
 
@@ -118,7 +152,7 @@ func (s sentence) holds(f logFact) bool {
 			return false
 		}
 	}
-	return !f.period || logPeriodRE.MatchString(s.text)
+	return true
 }
 
 // sentenceEndRE ends a sentence inside a paragraph's text.
@@ -137,7 +171,7 @@ func splitSentences(tokens []paragraphToken) []sentence {
 	var out []sentence
 	cur := sentence{spans: map[string]bool{}}
 	flush := func() {
-		if strings.TrimSpace(cur.text) != "" {
+		if strings.TrimSpace(cur.prose) != "" || len(cur.spans) > 0 {
 			out = append(out, cur)
 		}
 		cur = sentence{spans: map[string]bool{}}
@@ -145,18 +179,15 @@ func splitSentences(tokens []paragraphToken) []sentence {
 	for _, tok := range tokens {
 		if tok.span {
 			cur.spans[tok.value] = true
-			cur.text += tok.value
 			continue
 		}
 		start := 0
 		for _, loc := range sentenceEndRE.FindAllStringIndex(tok.value, -1) {
 			cur.prose += tok.value[start:loc[1]]
-			cur.text += tok.value[start:loc[1]]
 			start = loc[1]
 			flush()
 		}
 		cur.prose += tok.value[start:]
-		cur.text += tok.value[start:]
 	}
 	flush()
 	return out
@@ -620,19 +651,50 @@ type logsSection struct {
 	spans     map[string]bool
 	blocks    []codeBlock
 	sentences []sentence // the sentences of its paragraphs, outside code blocks
+	// raw is the section's Markdown source, from the line after its heading
+	// up to the next heading of level 3 or less (or the end), with HTML
+	// comments blanked; rawLine is the README line raw starts on.
+	raw     string
+	rawLine int
+}
+
+// lineStart returns the offset of the start of the line holding offset i.
+func lineStart(src []byte, i int) int {
+	return bytes.LastIndexByte(src[:i], '\n') + 1
+}
+
+// lastStop returns the largest end offset of any line segment of n or its
+// descendants, or -1 when none has one.
+func lastStop(n mdast.Node) int {
+	stop := -1
+	_ = mdast.Walk(n, func(c mdast.Node, entering bool) (mdast.WalkStatus, error) {
+		if !entering || c.Type() == mdast.TypeInline {
+			return mdast.WalkContinue, nil
+		}
+		if l := c.Lines(); l.Len() > 0 && l.At(l.Len()-1).Stop > stop {
+			stop = l.At(l.Len() - 1).Stop
+		}
+		return mdast.WalkContinue, nil
+	})
+	return stop
 }
 
 // parseLogsSection parses the README as Markdown and returns the content of
 // the one "### Logs" heading under "## Deploying (Cloud Run)", up to the next
 // heading of level 3 or less. A heading inside an HTML comment or a code
-// block is not a heading, so a hidden section is absent.
+// block is not a heading, so a hidden section is absent, and a '#' line in a
+// code block never ends the section.
 func parseLogsSection(src []byte) (logsSection, error) {
 	doc := goldmark.New().Parser().Parse(text.NewReader(src))
 	var section []mdast.Node
+	var logsHeading, nextHeading *mdast.Heading
 	h2, found, in := "", 0, false
 	for n := doc.FirstChild(); n != nil; n = n.NextSibling() {
 		if h, ok := n.(*mdast.Heading); ok {
 			if h.Level <= 3 {
+				if in && nextHeading == nil {
+					nextHeading = h
+				}
 				in = false
 			}
 			if h.Level <= 2 {
@@ -641,6 +703,7 @@ func parseLogsSection(src []byte) (logsSection, error) {
 			if h.Level == 3 && h2 == "Deploying (Cloud Run)" && strings.TrimSpace(inlineText(h, src)) == "Logs" {
 				found++
 				in = true
+				logsHeading = h
 				continue
 			}
 		}
@@ -655,7 +718,31 @@ func parseLogsSection(src []byte) (logsSection, error) {
 	default:
 		return logsSection{}, fmt.Errorf("README.md has %d \"### Logs\" headings under \"## Deploying (Cloud Run)\"; the guard needs one", found)
 	}
-	out := logsSection{spans: map[string]bool{}}
+	// The raw range runs from the line after the Logs heading to the start of
+	// the next heading's line. An empty heading has no line segment, so the
+	// range then ends after the section's last block.
+	start := len(src)
+	if i := bytes.IndexByte(src[logsHeading.Lines().At(0).Stop:], '\n'); i >= 0 {
+		start = logsHeading.Lines().At(0).Stop + i + 1
+	}
+	stop := len(src)
+	if nextHeading != nil {
+		if nextHeading.Lines().Len() > 0 {
+			stop = lineStart(src, nextHeading.Lines().At(0).Start)
+		} else {
+			stop = start
+			for _, n := range section {
+				if s := lastStop(n); s > stop {
+					stop = s
+				}
+			}
+		}
+	}
+	out := logsSection{
+		spans:   map[string]bool{},
+		raw:     stripHTMLComments(string(src[start:stop])),
+		rawLine: bytes.Count(src[:start], []byte("\n")) + 1,
+	}
 	for _, top := range section {
 		err := mdast.Walk(top, func(n mdast.Node, entering bool) (mdast.WalkStatus, error) {
 			if !entering {
@@ -706,10 +793,12 @@ func parseLogsSection(src []byte) (logsSection, error) {
 // checkLogPlace returns one problem per way the README Logs section, the
 // deploy units, ci.yml's region and the logger call sites disagree. An empty
 // result means the declaration holds. Each unit's filter must be a fenced
-// code block whose whole content is the exact filter; the project, region and
-// read-access role must each be a whole code span; and every mention of a
-// unit label anywhere in the README must sit inside one of those exact filter
-// blocks.
+// code block whose whole content is the exact filter; the project and region
+// must each be a whole code span, and the project must appear in the
+// section's source once; every mention of a unit label anywhere in the README
+// must sit inside one of those exact filter blocks; and no line of the
+// section's source may hold a retention period, log bucket or IAM role token
+// (forbiddenTokens).
 func checkLogPlace(units []deployUnit, ciYAML, readme, mainGo string) []string {
 	if len(units) == 0 {
 		return []string{"no Cloud Run Service or Job deploy unit found: the guard is vacuous"}
@@ -721,6 +810,7 @@ func checkLogPlace(units []deployUnit, ciYAML, readme, mainGo string) []string {
 	}
 	var problems []string
 	var exact []codeBlock
+	reported := map[string]bool{}
 	for _, u := range units {
 		found := false
 		for _, b := range sec.blocks {
@@ -750,11 +840,16 @@ func checkLogPlace(units []deployUnit, ciYAML, readme, mainGo string) []string {
 			problems = append(problems, fmt.Sprintf("README.md:%d: %s is mentioned outside an exact declared filter block (stale or unchecked): %s", line, readme[loc[0]:loc[1]], strings.TrimSpace(lineText)))
 		}
 	}
-	if !sec.spans[readAccessRole] {
-		problems = append(problems, fmt.Sprintf("README Logs section does not say how to get read access (IAM role %s on the project, as a code span)", readAccessRole))
+	for _, u := range units {
+		if n := strings.Count(sec.raw, u.project); n > 1 && !reported[u.project] {
+			reported[u.project] = true
+			problems = append(problems, fmt.Sprintf("README Logs section names project %s %d times; state it once, in the destination sentence, so no copy can go stale", u.project, n))
+		}
 	}
-	if !sec.spans[logBucket] {
-		problems = append(problems, fmt.Sprintf("README Logs section does not name the log bucket %s that holds the records (as a code span)", logBucket))
+	lines, tokens := forbiddenTokens(sec.raw)
+	for i, tok := range tokens {
+		line := sec.rawLine + lines[i] - 1
+		problems = append(problems, fmt.Sprintf("README.md:%d: Logs section holds %q, a retention period, log bucket or IAM role; retention and read access are set in Google Cloud, not in this repo, so the section must not state them: %s", line, tok, strings.TrimSpace(strings.Split(sec.raw, "\n")[lines[i]-1])))
 	}
 	region, err := ciDeployRegion(ciYAML)
 	if err != nil {
@@ -916,10 +1011,12 @@ const fixtureServiceBlock = "Service `chorus`:\n\n" + fence + "\nresource.type=\
 
 const fixtureJobBlock = "Job `chorus-migrate`:\n\n" + fence + "\nresource.type=\"cloud_run_job\" AND resource.labels.job_name=\"chorus-migrate\"\n" + fence + "\n\n"
 
+const fixtureGoogleCloudSentence = "Retention and read access are set in Google Cloud, not in this repo: look up retention on the Logs Storage page of Cloud Logging, and who can read the logs on the project's IAM page."
+
 const fixtureLogsSection = "## Deploying (Cloud Run)\n\nHow it deploys.\n\n### Logs\n\n" +
 	"Both units write JSON to stdout, which lands in Cloud Logging in project `softsrv-206519` (region `us-central1`).\n\n" +
-	"Records stay in the `_Default` log bucket with its default retention (30 days).\n\n" +
-	"Read access comes from project IAM, for example `roles/logging.viewer`.\n\n" +
+	fixtureGoogleCloudSentence + "\n\n" +
+	"Read them in the Logs Explorer of that project, or run `gcloud logging read '<filter>' --project <project>`.\n\n" +
 	fixtureServiceBlock + fixtureJobBlock +
 	"## Review\n\nReview text.\n"
 
@@ -1067,61 +1164,82 @@ func TestLogPlaceDeclared(t *testing.T) {
 			{"two logs sections fail", units, fixtureCI,
 				mutate(t, fixtureLogsSection, "## Review", "### Logs\n\nMore.\n\n## Review"),
 				fixtureMain, "2 \"### Logs\" headings"},
-			{"read access removed fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "Read access comes from project IAM, for example `roles/logging.viewer`.\n\n", ""),
-				fixtureMain, "does not say how to get read access"},
-			{"retention sentence removed fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "Records stay in the `_Default` log bucket with its default retention (30 days).\n\n", ""),
-				fixtureMain, "does not name the log bucket _Default"},
-			{"retention word removed fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "default retention (30 days)", "default period"),
-				fixtureMain, "does not say the retention of the logs"},
-			{"log bucket not a code span fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "`_Default`", "_Default"),
-				fixtureMain, "does not name the log bucket _Default"},
 			{"destination word removed fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "Cloud Logging", "a log store"),
+				mutate(t, fixtureLogsSection, "which lands in Cloud Logging", "which lands in a log store"),
 				fixtureMain, "does not say where the logs land"},
 			{"stdout word removed fails", units, fixtureCI,
 				mutate(t, fixtureLogsSection, "to stdout, which", "somewhere, which"),
 				fixtureMain, "does not say that the units write to stdout"},
-			{"required words only in a code block fail", units, fixtureCI,
-				mutate(t, mutate(t, fixtureLogsSection, "retention (30 days)", "period (30 days)"), "## Review", fence+"\nretention\n"+fence+"\n\n## Review"),
-				fixtureMain, "does not say the retention of the logs"},
 
-			// Facts, not words (retention-policy-marker-false-pass): each fact's
-			// word must share one sentence with the value it names, and
-			// retention needs a concrete period.
-			{"retention period removed fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "with its default retention (30 days).", "(retention is managed outside this repo)."),
-				fixtureMain, `does not say the retention of the logs: no one sentence of its prose holds the word "retention", the code span ` + "`_Default`" + `, a retention period such as "30 days"`},
-			{"retention period without a unit fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "(30 days)", "(30)"),
-				fixtureMain, "does not say the retention of the logs"},
-			{"retention period in another sentence fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "with its default retention (30 days).", "with its default retention. Builds take 30 days."),
-				fixtureMain, "does not say the retention of the logs"},
-			{"retention period in another paragraph fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "with its default retention (30 days).", "with its default retention.\n\nSee 30 days."),
-				fixtureMain, "does not say the retention of the logs"},
-			{"bucket in another sentence than retention fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "Records stay in the `_Default` log bucket with its default retention (30 days).", "Records stay in the `_Default` log bucket. Default retention is 30 days."),
-				fixtureMain, "does not say the retention of the logs"},
-			{"retention period only in a code block fails", units, fixtureCI,
-				mutate(t, mutate(t, fixtureLogsSection, "(30 days)", "(see below)"), "## Review", fence+"\n30 days\n"+fence+"\n\n## Review"),
-				fixtureMain, "does not say the retention of the logs"},
+			// 1.10: retention and read access are pointed to in Google Cloud,
+			// and no line of the section's source (prose, headings, code
+			// spans, fenced or indented code) states a period, bucket or role.
+			{"Google Cloud sentence removed fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, fixtureGoogleCloudSentence+"\n\n", ""),
+				fixtureMain, "does not say that retention and read access are set in Google Cloud"},
+			{"Logs Storage pointer dropped fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "on the Logs Storage page of Cloud Logging", "somewhere"),
+				fixtureMain, "does not say that retention and read access are set in Google Cloud"},
+			{"IAM pointer dropped fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "on the project's IAM page", "elsewhere"),
+				fixtureMain, "does not say that retention and read access are set in Google Cloud"},
+			{"retention period in prose fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Records are kept 30 days.\n\n## Review"),
+				fixtureMain, `Logs section holds "days"`},
+			{"hyphenated period in prose fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "It has a 30-day window.\n\n## Review"),
+				fixtureMain, `Logs section holds "day"`},
+			{"period in a sub-heading fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "#### Retention: 30 days\n\n## Review"),
+				fixtureMain, `Logs section holds "days"`},
+			{"bucket in a code span fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Records stay in the `_Default` bucket.\n\n## Review"),
+				fixtureMain, `Logs section holds "_Default"`},
+			{"_Required bucket fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Audit logs go to _Required.\n\n## Review"),
+				fixtureMain, `Logs section holds "_Required"`},
+			{"role in an indented code block fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Grant:\n\n    roles/logging.viewer\n\n## Review"),
+				fixtureMain, `Logs section holds "roles/logging.viewer"`},
+			{"week in a sentence fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Check them every Week.\n\n## Review"),
+				fixtureMain, `Logs section holds "Week"`},
+			{"second in a fenced block fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", fence+"\nwait one second\n"+fence+"\n\n## Review"),
+				fixtureMain, `Logs section holds "second"`},
+			{"fenced comment line does not end the section", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", fence+"\n# a shell comment\n"+fence+"\n\nRecords are kept 30 days.\n\n## Review"),
+				fixtureMain, `Logs section holds "days"`},
+			{"forbidden token on the last line of a section that ends the file fails", units, fixtureCI,
+				strings.TrimSuffix(mutate(t, fixtureLogsSection, "## Review\n\nReview text.\n", ""), "\n") + "\n\nKept 30 days.",
+				fixtureMain, `Logs section holds "days"`},
+			{"forbidden token reports its README line", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Records are kept 30 days.\n\n## Review"),
+				fixtureMain, "README.md:25: Logs section holds"},
+			{"forbidden token inside an HTML comment passes", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "<!-- kept 30 days in _Default,\nroles/logging.viewer -->\n\n## Review"),
+				fixtureMain, ""},
+			{"forbidden token after the section passes", units, fixtureCI,
+				fixtureLogsSection + "\nReviews take two days.\n",
+				fixtureMain, ""},
+			{"forbidden token after an empty heading that ends the section passes", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "###\n\nReviews take two days.\n\n## Review"),
+				fixtureMain, ""},
+			{"setext heading ends the section", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Review\n------\n\nReviews take two days.\n\n## Other"),
+				fixtureMain, ""},
+			{"project repeated in the section fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "--project <project>", "--project softsrv-206519"),
+				fixtureMain, "names project softsrv-206519 2 times"},
+			{"stdout without the JSON format fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "write JSON to stdout", "write text to stdout"),
+				fixtureMain, "does not say that the units write to stdout"},
 			{"destination without the project in its sentence fails", units, fixtureCI,
 				mutate(t, fixtureLogsSection, "which lands in Cloud Logging in project", "which lands in Cloud Logging. Our project is"),
 				fixtureMain, "does not say where the logs land"},
 			{"destination without the region in its sentence fails", units, fixtureCI,
 				mutate(t, fixtureLogsSection, "(region `us-central1`).\n\n", ".\n\nWe deploy to `us-central1`.\n\n"),
 				fixtureMain, "does not say where the logs land"},
-			{"stdout without the JSON format fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "write JSON to stdout", "write text to stdout"),
-				fixtureMain, "does not say that the units write to stdout"},
-			{"read access role without saying it grants read access fails", units, fixtureCI,
-				mutate(t, fixtureLogsSection, "Read access comes from project IAM, for example `roles/logging.viewer`.", "Read access is managed elsewhere. The role `roles/logging.viewer` exists."),
-				fixtureMain, "does not say how to get read access: no one sentence"},
 
 			// Region (1.6, 1.8, 1.9): ci.yml is decoded as YAML; CLOUDSDK_RUN_REGION
 			// at jobs.deploy.env is the one owner, and no other decoded scalar or
