@@ -9,9 +9,7 @@ import (
 	"testing/fstest"
 )
 
-type destructiveMigrationApproval struct {
-	path, statement, reason string
-}
+type destructiveMigrationApproval = migrationApproval
 
 // Keep the full top-level SQL here for review. Matching uses its normalized
 // token fingerprint, not its line number or a range of migration versions.
@@ -66,10 +64,16 @@ func TestNewUpMigrationsAreNotDestructive(t *testing.T) {
 	}
 }
 
-func destructiveMigrationScan(tree fs.FS, approvals []destructiveMigrationApproval) ([]string, error) {
-	type approvalKey struct{ path, fingerprint string }
+type migrationApproval struct {
+	path, statement, reason string
+}
+
+type migrationApprovalKey struct{ path, fingerprint string }
+
+func migrationApprovalIndex(approvals []migrationApproval) (map[migrationApprovalKey]int, map[migrationApprovalKey]bool, []int, []string) {
 	var issues []string
-	entries := make(map[approvalKey]int, len(approvals))
+	entries := make(map[migrationApprovalKey]int, len(approvals))
+	duplicates := make(map[migrationApprovalKey]bool)
 	matches := make([]int, len(approvals))
 	for i, approval := range approvals {
 		matches[i] = -1 // An invalid entry isn't eligible for stale checking.
@@ -84,32 +88,49 @@ func destructiveMigrationScan(tree fs.FS, approvals []destructiveMigrationApprov
 			issues = append(issues, fmt.Sprintf("%s: approval must name one statement", approval.path))
 			continue
 		}
-		key := approvalKey{approval.path, parts[0].fingerprint()}
+		key := migrationApprovalKey{approval.path, parts[0].fingerprint()}
 		if _, exists := entries[key]; exists {
+			duplicates[key] = true
 			issues = append(issues, fmt.Sprintf("%s: duplicate approval for %s", approval.path, approval.statement))
 			continue
 		}
 		entries[key] = i
 		matches[i] = 0
-		if strings.TrimSpace(approval.reason) == "" {
+		if !approval.hasReason() {
 			issues = append(issues, fmt.Sprintf("%s: blank reason for approval of %s", approval.path, approval.statement))
 		}
 	}
+	return entries, duplicates, matches, issues
+}
 
+func (a migrationApproval) hasReason() bool { return strings.TrimSpace(a.reason) != "" }
+
+func staleMigrationApprovals(approvals []migrationApproval, matches []int) []string {
+	var issues []string
+	for i, approval := range approvals {
+		if matches[i] == 0 {
+			issues = append(issues, fmt.Sprintf("%s: stale approval for %s", approval.path, approval.statement))
+		}
+	}
+	return issues
+}
+
+func destructiveMigrationScan(tree fs.FS, approvals []destructiveMigrationApproval) ([]string, error) {
+	entries, _, matches, issues := migrationApprovalIndex(approvals)
 	err := sqlMigrations(tree, func(path string, stmt sqlTokens) error {
 		findings, unsupported := destructiveMigrationStatements(path, stmt)
 		issues = append(issues, unsupported...)
 		if len(findings) == 0 {
 			return nil
 		}
-		i, approved := entries[approvalKey{path, stmt.fingerprint()}]
+		i, approved := entries[migrationApprovalKey{path, stmt.fingerprint()}]
 		if approved {
 			matches[i]++
 			if matches[i] > 1 {
 				issues = append(issues, sqlIssue(path, stmt[0].line, "approval matches more than one statement"))
 			}
 		}
-		if !approved || matches[i] > 1 || strings.TrimSpace(approvals[i].reason) == "" {
+		if !approved || matches[i] > 1 || !approvals[i].hasReason() {
 			issues = append(issues, findings...)
 		}
 		return nil
@@ -117,12 +138,7 @@ func destructiveMigrationScan(tree fs.FS, approvals []destructiveMigrationApprov
 	if err != nil {
 		return issues, err
 	}
-	for i, approval := range approvals {
-		if matches[i] == 0 {
-			issues = append(issues, fmt.Sprintf("%s: stale approval for %s", approval.path, approval.statement))
-		}
-	}
-	return issues, nil
+	return append(issues, staleMigrationApprovals(approvals, matches)...), nil
 }
 
 func destructiveMigrationStatements(path string, stmt sqlTokens) (findings, unsupported []string) {

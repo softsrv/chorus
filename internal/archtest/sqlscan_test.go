@@ -530,6 +530,12 @@ func sqlColumnClause(s sqlTokens) bool {
 }
 
 func (schema sqlSchema) alterTable(path string, s sqlTokens) bool {
+	return schema.walkAlterTable(path, s, nil)
+}
+
+// walkAlterTable optionally visits each action before applying it. The visitor
+// sees earlier actions in this statement, not just the pre-statement inventory.
+func (schema sqlSchema) walkAlterTable(path string, s sqlTokens, before func(sqlTokens, sqlColumns)) bool {
 	conditional := s.starts("if", "exists")
 	name, rest := s.skip("if", "exists").skip("only").table()
 	cols := schema[name]
@@ -537,6 +543,9 @@ func (schema sqlSchema) alterTable(path string, s sqlTokens) bool {
 		return name.name != "" && conditional
 	}
 	for _, part := range rest.split(',') {
+		if before != nil {
+			before(part, cols)
+		}
 		switch {
 		case part.starts("add"):
 			def := part[1:]
