@@ -1,6 +1,8 @@
 package archtest
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -8,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -146,13 +149,61 @@ func checkComboQuestDocs(doc mdast.Node, src []byte, name string) error {
 	return nil
 }
 
-func checkAPIDocQuestTerms(src, handler []byte) error {
-	name, err := comboQuestIDsJSONName(handler)
+const apiTermsRetiredRoute = "/households/{id}/chores"
+
+var apiTermsRetiredStem = regexp.MustCompile(`(?i)chore`)
+
+func apiTermsRetirementParagraph(doc mdast.Node, src []byte) (*mdast.Paragraph, error) {
+	quests, err := apiTermsSection(doc, src, "Quests")
 	if err != nil {
-		return err
+		return nil, err
 	}
+	if p, ok := quests.NextSibling().(*mdast.Paragraph); ok {
+		for c := p.FirstChild(); c != nil; c = c.NextSibling() {
+			if apiTermsCodeSpan(c, src) == apiTermsRetiredRoute {
+				return p, nil
+			}
+		}
+	}
+	return nil, fmt.Errorf("%s: Quests must open with the retirement paragraph declaring `%s`", apiTermsDoc, apiTermsRetiredRoute)
+}
+
+func apiTermsSourceLine(src []byte, offset int) int {
+	return 1 + bytes.Count(src[:offset], []byte("\n"))
+}
+
+// Scan the raw file, including tables, examples and comments. Only source
+// segments belonging to the parsed retirement paragraph are exempt.
+func checkRetiredAPITerm(src []byte, retirement *mdast.Paragraph) error {
+	var problems []error
+	var allowed []text.Segment
+	if retirement != nil {
+		allowed = retirement.Lines().Sliced(0, retirement.Lines().Len())
+	}
+	for _, match := range apiTermsRetiredStem.FindAllIndex(src, -1) {
+		exempt := false
+		for _, segment := range allowed {
+			if segment.Start <= match[0] && match[1] <= segment.Stop {
+				exempt = true
+				break
+			}
+		}
+		if !exempt {
+			problems = append(problems, fmt.Errorf("%s:%d: retired term %q outside the Quests retirement paragraph", apiTermsDoc, apiTermsSourceLine(src, match[0]), src[match[0]:match[1]]))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func checkAPIDocQuestTerms(src, handler []byte) error {
 	doc := goldmark.New(goldmark.WithExtensions(extension.Table)).Parser().Parse(text.NewReader(src))
-	return checkComboQuestDocs(doc, src, name)
+	retirement, retirementErr := apiTermsRetirementParagraph(doc, src)
+	name, nameErr := comboQuestIDsJSONName(handler)
+	var comboErr error
+	if nameErr == nil {
+		comboErr = checkComboQuestDocs(doc, src, name)
+	}
+	return errors.Join(retirementErr, checkRetiredAPITerm(src, retirement), nameErr, comboErr)
 }
 
 func TestAPIDocQuestTerms(t *testing.T) {
@@ -183,6 +234,30 @@ func TestAPIDocQuestTerms(t *testing.T) {
 		syncedDoc := strings.ReplaceAll(string(src), "quest_ids", newName)
 		if err := checkAPIDocQuestTerms([]byte(syncedDoc), []byte(driftedHandler)); err != nil {
 			t.Fatalf("docs and handler should agree after updating both: %v", err)
+		}
+	})
+	t.Run("RetiredTermOutsideNote", func(t *testing.T) {
+		for _, tc := range []struct{ name, addition string }{
+			{"uppercase prose", "Chores are available."},
+			{"code span", "Use `chore_id`."},
+			{"table cell", "| Resource |\n|---|\n| Chores |"},
+			{"fenced code", "```json\n{\"chore_id\": 1}\n```"},
+			{"comment", "<!-- chore -->"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				const prefix = "\n\n### Fixture\n\n"
+				fixture := string(src) + prefix + tc.addition + "\n"
+				line := 1 + strings.Count(string(src)+prefix, "\n")
+				if tc.name == "table cell" {
+					line += 2
+				} else if tc.name == "fenced code" {
+					line++
+				}
+				want := fmt.Sprintf("%s:%d: retired term", apiTermsDoc, line)
+				if err := checkAPIDocQuestTerms([]byte(fixture), handler); err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("expected %q, got %v", want, err)
+				}
+			})
 		}
 	})
 }
