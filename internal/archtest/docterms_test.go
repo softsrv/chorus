@@ -128,14 +128,21 @@ func checkComboQuestDocs(doc mdast.Node, src []byte, name string) error {
 		}
 		switch block := n.(type) {
 		case *mdast.Paragraph:
-			if !strings.HasPrefix(inlineText(block, src), "Validation is per field:") {
-				continue
-			}
-			for c := block.FirstChild(); c != nil; c = c.NextSibling() {
-				if apiTermsCodeSpan(c, src) == name {
-					description, ok := c.NextSibling().(*mdast.Text)
-					validation = validation || (ok && strings.HasPrefix(string(description.Segment.Value(src)), " (array of at least 2 distinct existing household quest IDs)"))
+			if strings.HasPrefix(inlineText(block, src), "Validation is per field:") {
+				var fieldCount, notFoundCodeSpans int
+				text := inlineText(block, src)
+				for c := block.FirstChild(); c != nil; c = c.NextSibling() {
+					span := apiTermsCodeSpan(c, src)
+					if span == name {
+						fieldCount++
+						description, ok := c.NextSibling().(*mdast.Text)
+						validation = ok && strings.HasPrefix(string(description.Segment.Value(src)), " (array of at least 2 distinct household quest IDs)")
+					}
+					if span == "404 not_found" {
+						notFoundCodeSpans++
+					}
 				}
+				validation = validation && fieldCount == 1 && notFoundCodeSpans == 1 && strings.Contains(text, "For POST and PUT, a quest ID that does not exist in this household returns")
 			}
 		case *tableast.Table:
 			for child := block.FirstChild(); child != nil; child = child.NextSibling() {
@@ -232,6 +239,12 @@ func TestAPIDocQuestTerms(t *testing.T) {
 	t.Run("RealFiles", func(t *testing.T) {
 		if err := checkAPIDocQuestTerms(src, handler); err != nil {
 			t.Fatal(err)
+		}
+	})
+	t.Run("UnknownQuestIsNot422", func(t *testing.T) {
+		contradictoryDoc := mutate(t, string(src), "distinct household quest IDs", "distinct existing household quest IDs")
+		if err := checkAPIDocQuestTerms([]byte(contradictoryDoc), handler); err == nil {
+			t.Fatal("expected guard to reject documenting quest existence as a 422 validation rule")
 		}
 	})
 	t.Run("HandlerTagDrift", func(t *testing.T) {

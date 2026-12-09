@@ -211,7 +211,7 @@ Combo: `id, name, bonus_points, quest_ids`.
 | `PUT /households/{id}/combos/{comboId}` | `name, bonus_points, quest_ids` | admin; `X-Admin-PIN` header if set. Full replacement. `200` combo |
 | `DELETE /households/{id}/combos/{comboId}` | none | admin; `X-Admin-PIN` header if set. `204` |
 
-Validation is per field: a `422` lists bad fields in `fields` — `name` (1–200 characters after trimming), `bonus_points` (required whole number ≥ 0 that fits int32; non-numeric or fractional values rejected), `quest_ids` (array of at least 2 distinct existing household quest IDs). Nothing is saved on a `422`.
+Validation is per field: a `422` lists bad fields in `fields` — `name` (1–200 characters after trimming), `bonus_points` (required whole number ≥ 0 that fits int32; non-numeric or fractional values rejected), `quest_ids` (array of at least 2 distinct household quest IDs). Nothing is saved on a `422`. For POST and PUT, a quest ID that does not exist in this household returns `404 not_found`.
 
 Every household combo operation checks household membership first: non-members or a combo id from another household return `404 not_found`. While an admin PIN is set, write endpoints require `X-Admin-PIN` (`403 admin_pin_required` if missing, `403 wrong_pin` if wrong). Combo writes share the PIN rate limit.
 
