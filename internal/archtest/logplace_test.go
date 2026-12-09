@@ -190,6 +190,86 @@ const (
 // quoting: a setter anywhere in a script fails, even one bash would ignore.
 var ciRegionSetters = []string{"--region", "run/region", "CLOUDSDK_"}
 
+// gcloudRunSpec is what one allowed gcloud run command may carry: the exact
+// flags it uses today, none of which sets a region or loads settings from
+// elsewhere, and how many positional arguments it takes.
+type gcloudRunSpec struct {
+	flags []string
+	args  int
+}
+
+// gcloudRunAllowed is the allow-list of the gcloud commands the deploy job may
+// run, keyed by the two words after "gcloud run". Any other gcloud command,
+// and any flag not listed for its command (--flags-file, --configuration,
+// --region in any spelling, a global flag, a short flag), fails: a flag the
+// guard has not reviewed can set the region or load it from a file.
+var gcloudRunAllowed = map[string]gcloudRunSpec{
+	"jobs replace":     {args: 1},
+	"jobs execute":     {flags: []string{"--wait"}, args: 1},
+	"services replace": {args: 1},
+}
+
+// gcloudArgRE is the one accepted form of a positional argument: a plain
+// lower-case word, or a double-quoted path under $RUNNER_TEMP (an absolute
+// path, so it cannot expand to a flag). Any other word, such as an unquoted
+// or other variable, a shell operator or a comment, fails.
+var gcloudArgRE = regexp.MustCompile(`^([a-z][a-z0-9-]*|"\$RUNNER_TEMP/[A-Za-z0-9._-]+")$`)
+
+// gcloudLogicalLines splits a run script into the lines bash runs, joining a
+// line that ends in a backslash with the next.
+func gcloudLogicalLines(script string) []string {
+	var lines []string
+	cur := ""
+	for _, l := range strings.Split(script, "\n") {
+		if strings.HasSuffix(l, `\`) {
+			cur += strings.TrimSuffix(l, `\`) + " "
+			continue
+		}
+		lines = append(lines, cur+l)
+		cur = ""
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return lines
+}
+
+// checkGcloudRun checks one logical script line that mentions gcloud against
+// gcloudRunAllowed: it must be exactly an allowed gcloud run command, with
+// only its listed flags and its count of plain positional arguments.
+func checkGcloudRun(line string) error {
+	f := strings.Fields(line)
+	if len(f) < 4 || f[0] != "gcloud" || f[1] != "run" {
+		return fmt.Errorf("line %q is not one of the allowed gcloud run commands (jobs replace, jobs execute, services replace)", strings.TrimSpace(line))
+	}
+	cmd := f[2] + " " + f[3]
+	spec, ok := gcloudRunAllowed[cmd]
+	if !ok {
+		return fmt.Errorf("gcloud run %s is not one of the allowed gcloud run commands (jobs replace, jobs execute, services replace)", cmd)
+	}
+	args := 0
+	for _, w := range f[4:] {
+		if strings.HasPrefix(w, "-") {
+			allowed := false
+			for _, a := range spec.flags {
+				allowed = allowed || w == a
+			}
+			if !allowed {
+				return fmt.Errorf("gcloud run %s carries flag %q, which is not in its allow-list %q", cmd, w, spec.flags)
+			}
+			continue
+		}
+		if !gcloudArgRE.MatchString(w) {
+			return fmt.Errorf("gcloud run %s carries argument %q, which is not a plain word or a quoted $RUNNER_TEMP path", cmd, w)
+		}
+		args++
+	}
+	if args != spec.args {
+		return fmt.Errorf("gcloud run %s takes %d positional argument(s), found %d", cmd, spec.args, args)
+	}
+	return nil
+}
+
 // ciYAMLDepthLimit bounds the walk of the decoded ci.yml (aliases included);
 // a deeper document fails rather than being half read.
 const ciYAMLDepthLimit = 64
@@ -318,7 +398,9 @@ func (w *ciWalk) walk(n *yaml.Node, depth int, ctx ciContext, path string) error
 // a region; when CLOUDSDK_RUN_REGION is declared other than exactly once, or
 // anywhere but jobs.deploy.env, or is not a plain literal region; when a
 // step-level run value is not a scalar; when a step that runs gcloud lies
-// outside the deploy job, which alone sees the owner; and when no run step
+// outside the deploy job, which alone sees the owner; when a script line that
+// mentions gcloud is not an allowed gcloud run command carrying only its
+// allow-listed flags (gcloudRunAllowed); and when no run step
 // runs gcloud. Comments are not part of the decoded YAML, and folded or
 // literal scripts are read as the strings the shell runs.
 func ciDeployRegion(ci string) (string, error) {
@@ -350,6 +432,14 @@ func ciDeployRegion(ci string) (string, error) {
 		}
 		if !strings.HasPrefix(r.path, ciDeployStepsPath+"[") {
 			return "", fmt.Errorf("%s:%d: step %q at %s runs gcloud outside the deploy job, where %s is not set", ciPath, r.line, r.name, r.path, ciOwnerKey)
+		}
+		for _, l := range gcloudLogicalLines(r.script) {
+			if !gcloudWordRE.MatchString(l) {
+				continue
+			}
+			if err := checkGcloudRun(l); err != nil {
+				return "", fmt.Errorf("%s:%d: step %q at %s: %v", ciPath, r.line, r.name, r.path, err)
+			}
 		}
 		gcloudSteps++
 	}
@@ -716,6 +806,13 @@ func TestLogPlaceDeclared(t *testing.T) {
 		t.Errorf("the README Logs section is out of date with the deploy units, ci.yml or the loggers:\n%s", strings.Join(problems, "\n"))
 	}
 
+	t.Run("RealCIPassesAllowList", func(t *testing.T) {
+		region, err := ciDeployRegion(readRepoFile(t, root, ciPath))
+		if err != nil || region == "" {
+			t.Errorf("real %s: region %q, err %v; want its gcloud run commands on the allow-list", ciPath, region, err)
+		}
+	})
+
 	t.Run("ParsesFixtureUnits", func(t *testing.T) {
 		units := fixtureUnits(t)
 		want := map[string]string{"Service": "chorus", "Job": "chorus-migrate"}
@@ -853,6 +950,65 @@ func TestLogPlaceDeclared(t *testing.T) {
 				"x-step: &s\n  run: gcloud run services replace f --region europe-west1\n" +
 					mutate(t, fixtureCI, fixtureDeployStep, "      - *s\n"),
 				fixtureLogsSection, fixtureMain, `contains "--region"`},
+
+			// 1.9: every flag on a gcloud run command in the deploy job is on
+			// that command's allow-list (gcloudRunAllowed); any other flag or
+			// gcloud command fails, naming the command and the flag.
+			{"flags file on the service command fails", units,
+				deployStep("        run: gcloud run services replace f --flags-file=deploy/run-flags.yaml\n"),
+				fixtureLogsSection, fixtureMain, `step "Deploy to Cloud Run" at jobs.deploy.steps[2]: gcloud run services replace carries flag "--flags-file=deploy/run-flags.yaml"`},
+			{"flags file as a separate word fails", units,
+				deployStep("        run: gcloud run services replace f --flags-file deploy/run-flags.yaml\n"),
+				fixtureLogsSection, fixtureMain, `gcloud run services replace carries flag "--flags-file"`},
+			{"flags file on a continuation line fails", units,
+				deployStep("        run: |\n          gcloud run services replace f \\\n            --flags-file=deploy/run-flags.yaml\n"),
+				fixtureLogsSection, fixtureMain, `carries flag "--flags-file=deploy/run-flags.yaml"`},
+			{"flags file on the migrate job command fails", units,
+				mutate(t, fixtureCI, "          gcloud run jobs replace f\n", "          gcloud run jobs replace f --flags-file=deploy/run-flags.yaml\n"),
+				fixtureLogsSection, fixtureMain, `gcloud run jobs replace carries flag "--flags-file=deploy/run-flags.yaml"`},
+			{"named configuration on the service command fails", units,
+				deployStep("        run: gcloud run services replace f --configuration=other\n"),
+				fixtureLogsSection, fixtureMain, `gcloud run services replace carries flag "--configuration=other"`},
+			{"unknown flag on the service command fails", units,
+				deployStep("        run: gcloud run services replace f --no-such-flag\n"),
+				fixtureLogsSection, fixtureMain, `gcloud run services replace carries flag "--no-such-flag"`},
+			{"global project flag fails", units,
+				mutate(t, fixtureCI, "chorus-migrate --wait\n", "chorus-migrate --wait --project=other\n"),
+				fixtureLogsSection, fixtureMain, `gcloud run jobs execute carries flag "--project=other"`},
+			{"short flag fails", units,
+				deployStep("        run: gcloud run services replace f -q\n"),
+				fixtureLogsSection, fixtureMain, `carries flag "-q"`},
+			{"flag allowed only on another command fails", units,
+				deployStep("        run: gcloud run services replace f --wait\n"),
+				fixtureLogsSection, fixtureMain, `gcloud run services replace carries flag "--wait"`},
+			{"allowed flag with a value fails", units,
+				mutate(t, fixtureCI, "chorus-migrate --wait\n", "chorus-migrate --wait=false\n"),
+				fixtureLogsSection, fixtureMain, `gcloud run jobs execute carries flag "--wait=false"`},
+			{"flags from a variable fail", units,
+				deployStep("        run: gcloud run services replace f $FLAGS\n"),
+				fixtureLogsSection, fixtureMain, `gcloud run services replace carries argument "$FLAGS"`},
+			{"chained command fails", units,
+				deployStep("        run: gcloud run services replace f && echo done\n"),
+				fixtureLogsSection, fixtureMain, `gcloud run services replace carries argument "&&"`},
+			{"extra positional argument fails", units,
+				deployStep("        run: gcloud run services replace f g\n"),
+				fixtureLogsSection, fixtureMain, "gcloud run services replace takes 1 positional argument(s), found 2"},
+			{"gcloud run command not on the allow-list fails", units,
+				deployStep("        run: gcloud run deploy chorus --source .\n"),
+				fixtureLogsSection, fixtureMain, "gcloud run deploy chorus is not one of the allowed gcloud run commands"},
+			{"gcloud configuration switch fails", units,
+				mutate(t, fixtureCI, "          gcloud run jobs replace f\n", "          gcloud config configurations activate other\n          gcloud run jobs replace f\n"),
+				fixtureLogsSection, fixtureMain, `line "gcloud config configurations activate other" is not one of the allowed gcloud run commands`},
+			{"gcloud in a shell comment fails", units,
+				deployStep("        run: |\n          # gcloud run services replace f --flags-file=x\n          gcloud run services replace f\n"),
+				fixtureLogsSection, fixtureMain, `line "# gcloud run services replace f --flags-file=x" is not one of the allowed`},
+			{"live-shaped quoted RUNNER_TEMP paths pass", units,
+				mutate(t, mutate(t, fixtureCI, "gcloud run jobs replace f\n", "gcloud run jobs replace \"$RUNNER_TEMP/migrate-job.yaml\"\n"),
+					"gcloud run services replace f\n", "gcloud run services replace \"$RUNNER_TEMP/service.yaml\"\n"),
+				fixtureLogsSection, fixtureMain, ""},
+			{"unquoted RUNNER_TEMP path fails", units,
+				deployStep("        run: gcloud run services replace $RUNNER_TEMP/service.yaml\n"),
+				fixtureLogsSection, fixtureMain, `carries argument "$RUNNER_TEMP/service.yaml"`},
 
 			// 1.8 and 1.9: the owner is declared once, only at jobs.deploy.env.
 			{"second CLOUDSDK_RUN_REGION at step level fails", units,
