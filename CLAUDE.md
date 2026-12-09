@@ -18,7 +18,7 @@ make test-js          # Web client unit tests (runs node --test over every web/j
 make test-ci-scripts   # Offline CI script tests (needs Node 22+)
 make test-integration # Migrates chorus_test, runs round-trip test, then runs integration tests
 make test-system      # Migrates chorus_test, builds the stylesheet (make tailwind; needs tailwindcss), runs system tests against the built binary
-make test-system-image # Runs system tests against the built Docker image (Linux-only: host networking)
+make test-system-image # Runs system tests against the built Docker image; the CI image job runs this same command (Linux-only: host networking; needs a Docker daemon)
 make boundaries       # Boundary check (internal/archtest)
 make secret-scan      # Pinned gitleaks full-history scan (--redact) against .gitleaks.toml
 make check            # boundaries + fmt-check + lint + lint-fixtures + sqlc-check + mod-verify + vet + unit + web JS + offline CI script tests + integration + system tests (test-system) + govulncheck + secret-scan (the required CI checks)
