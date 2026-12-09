@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/yuin/goldmark"
 	mdast "github.com/yuin/goldmark/ast"
@@ -70,48 +71,42 @@ var logFacts = []logFact{
 		words: []string{"retention", "read access", "Google Cloud", "Logs Storage", "IAM"}},
 }
 
-// forbiddenLogTokens are the tokens of a retention period, a log bucket name
-// or an IAM role (with any token beginning roles/): values the repo does not
-// set, which the README Logs section must not state (see forbiddenTokens).
-var forbiddenLogTokens = map[string]bool{
-	"day": true, "days": true, "week": true, "weeks": true,
-	"month": true, "months": true, "year": true, "years": true,
-	"hour": true, "hours": true, "minute": true, "minutes": true,
-	"second": true, "seconds": true,
-	"_default": true, "_required": true,
-}
+// forbiddenLogRE finds, case-insensitively, a candidate value of a retention
+// period (a time-unit word), a log bucket name (_Default or _Required) or an
+// IAM role (roles/ and the rest of the role): values the repo does not set,
+// which the README Logs section must not state. A candidate counts only at
+// word boundaries (forbiddenTokens).
+var forbiddenLogRE = regexp.MustCompile(`(?i)roles/[\p{L}\p{N}_.\-/]*|_default|_required|(?:day|week|month|year|hour|minute|second)s?`)
 
 // htmlCommentRE matches an HTML comment, across lines; an unclosed one runs
-// to the end, as it does in Markdown.
+// to the end, as it does in Markdown. It is applied only inside real
+// Markdown HTML nodes (commentRanges), never to code.
 var htmlCommentRE = regexp.MustCompile(`(?s)<!--.*?(-->|$)`)
 
-// stripHTMLComments blanks every HTML comment of s, keeping its newlines so
-// line numbers stay true.
-func stripHTMLComments(s string) string {
-	return htmlCommentRE.ReplaceAllStringFunc(s, func(c string) string {
-		return strings.Repeat("\n", strings.Count(c, "\n"))
-	})
+// isWordRune reports whether r is a letter or a digit; every other rune
+// (spaces, any dash, '=', ':', '/', quotes, backticks, punctuation) is a
+// boundary.
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
-// forbiddenTokens returns, for each line of text (comments already removed),
-// each token in forbiddenLogTokens or beginning roles/, with its 1-based line.
-// A line is split on whitespace; each piece is trimmed of surrounding
-// punctuation and symbols (backticks included) other than '_' and '/', then
-// split on '-', so "30-day" yields "day" and `roles/logging.viewer` stays
-// whole. Tokens compare case-insensitively.
+// forbiddenTokens returns each forbidden value in text (hidden comments
+// already blanked) with its 1-based line: each match of forbiddenLogRE with
+// no letter right before it and no letter or digit right after it
+// (isWordRune); any other rune, or the line's edge, is a boundary. A digit may
+// come before, so "30days" counts. So "30 days—check", "30-day",
+// "bucket=_Default" and "role=roles/logging.viewer" are each found, and
+// "Sunday" or "weekday" is not.
 func forbiddenTokens(text string) (lines []int, tokens []string) {
-	trim := func(r rune) bool {
-		return (unicode.IsPunct(r) || unicode.IsSymbol(r)) && r != '_' && r != '/'
-	}
 	for i, line := range strings.Split(text, "\n") {
-		for _, piece := range strings.Fields(line) {
-			for _, tok := range strings.Split(strings.TrimFunc(piece, trim), "-") {
-				low := strings.ToLower(tok)
-				if forbiddenLogTokens[low] || strings.HasPrefix(low, "roles/") {
-					lines = append(lines, i+1)
-					tokens = append(tokens, tok)
-				}
+		for _, loc := range forbiddenLogRE.FindAllStringIndex(line, -1) {
+			before, _ := utf8.DecodeLastRuneInString(line[:loc[0]])
+			after, _ := utf8.DecodeRuneInString(line[loc[1]:])
+			if (loc[0] > 0 && unicode.IsLetter(before)) || (loc[1] < len(line) && isWordRune(after)) {
+				continue
 			}
+			lines = append(lines, i+1)
+			tokens = append(tokens, line[loc[0]:loc[1]])
 		}
 	}
 	return lines, tokens
@@ -652,8 +647,9 @@ type logsSection struct {
 	blocks    []codeBlock
 	sentences []sentence // the sentences of its paragraphs, outside code blocks
 	// raw is the section's Markdown source, from the line after its heading
-	// up to the next heading of level 3 or less (or the end), with HTML
-	// comments blanked; rawLine is the README line raw starts on.
+	// up to the next heading of level 3 or less (or the end), with the HTML
+	// comments of real HTML nodes blanked (blankHTMLComments); code keeps
+	// its text as displayed. rawLine is the README line raw starts on.
 	raw     string
 	rawLine int
 }
@@ -665,9 +661,9 @@ func lineStart(src []byte, i int) int {
 
 // lastStop returns the largest end offset of any line segment of n or its
 // descendants, or -1 when none has one.
-func lastStop(n mdast.Node) int {
+func lastStop(n mdast.Node) (int, error) {
 	stop := -1
-	_ = mdast.Walk(n, func(c mdast.Node, entering bool) (mdast.WalkStatus, error) {
+	err := mdast.Walk(n, func(c mdast.Node, entering bool) (mdast.WalkStatus, error) {
 		if !entering || c.Type() == mdast.TypeInline {
 			return mdast.WalkContinue, nil
 		}
@@ -676,7 +672,48 @@ func lastStop(n mdast.Node) int {
 		}
 		return mdast.WalkContinue, nil
 	})
-	return stop
+	return stop, err
+}
+
+// blankHTMLComments blanks, in buf (a copy of the source n was parsed from),
+// every HTML comment inside a real Markdown HTML node under n: an HTML block
+// or inline raw HTML. Code blocks and code spans are not HTML nodes, so a
+// comment shown as code stays as displayed. Each blanked byte other than a
+// newline becomes a space, so lines and columns stay true.
+func blankHTMLComments(n mdast.Node, buf []byte) error {
+	blank := func(start, stop int) {
+		for _, loc := range htmlCommentRE.FindAllIndex(buf[start:stop], -1) {
+			for i := start + loc[0]; i < start+loc[1]; i++ {
+				if buf[i] != '\n' {
+					buf[i] = ' '
+				}
+			}
+		}
+	}
+	return mdast.Walk(n, func(c mdast.Node, entering bool) (mdast.WalkStatus, error) {
+		if !entering {
+			return mdast.WalkContinue, nil
+		}
+		switch v := c.(type) {
+		case *mdast.HTMLBlock:
+			lines := v.Lines()
+			if lines.Len() == 0 {
+				return mdast.WalkSkipChildren, nil
+			}
+			stop := lines.At(lines.Len() - 1).Stop
+			if v.HasClosure() {
+				stop = v.ClosureLine.Stop
+			}
+			blank(lines.At(0).Start, stop)
+			return mdast.WalkSkipChildren, nil
+		case *mdast.RawHTML:
+			if v.Segments.Len() > 0 {
+				blank(v.Segments.At(0).Start, v.Segments.At(v.Segments.Len()-1).Stop)
+			}
+			return mdast.WalkSkipChildren, nil
+		}
+		return mdast.WalkContinue, nil
+	})
 }
 
 // parseLogsSection parses the README as Markdown and returns the content of
@@ -732,15 +769,26 @@ func parseLogsSection(src []byte) (logsSection, error) {
 		} else {
 			stop = start
 			for _, n := range section {
-				if s := lastStop(n); s > stop {
+				s, err := lastStop(n)
+				if err != nil {
+					return logsSection{}, fmt.Errorf("README Logs section cannot be walked as markdown: %w", err)
+				}
+				if s > stop {
 					stop = s
 				}
 			}
 		}
 	}
+	// Only real HTML comment nodes are hidden; code shows a comment as text.
+	shown := append([]byte(nil), src...)
+	for _, n := range section {
+		if err := blankHTMLComments(n, shown); err != nil {
+			return logsSection{}, fmt.Errorf("README Logs section cannot be walked as markdown: %w", err)
+		}
+	}
 	out := logsSection{
 		spans:   map[string]bool{},
-		raw:     stripHTMLComments(string(src[start:stop])),
+		raw:     string(shown[start:stop]),
 		rawLine: bytes.Count(src[:start], []byte("\n")) + 1,
 	}
 	for _, top := range section {
@@ -1218,6 +1266,36 @@ func TestLogPlaceDeclared(t *testing.T) {
 				fixtureMain, "README.md:25: Logs section holds"},
 			{"forbidden token inside an HTML comment passes", units, fixtureCI,
 				mutate(t, fixtureLogsSection, "## Review", "<!-- kept 30 days in _Default,\nroles/logging.viewer -->\n\n## Review"),
+				fixtureMain, ""},
+			{"forbidden token in an inline HTML comment passes", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "See Google Cloud. <!-- kept 30 days in _Default --> Done.\n\n## Review"),
+				fixtureMain, ""},
+			{"period before an em dash fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Records are kept 30 days—check Logs Storage for changes.\n\n## Review"),
+				fixtureMain, `Logs section holds "days"`},
+			{"bucket after an equals sign fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Set bucket=_Default there.\n\n## Review"),
+				fixtureMain, `Logs section holds "_Default"`},
+			{"role after an equals sign fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Grant role=roles/logging.viewer there.\n\n## Review"),
+				fixtureMain, `Logs section holds "roles/logging.viewer"`},
+			{"period glued to its number fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Kept (30days).\n\n## Review"),
+				fixtureMain, `Logs section holds "days"`},
+			{"period in quotes after a colon fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "retention:\"30 Months\"\n\n## Review"),
+				fixtureMain, `Logs section holds "Months"`},
+			{"comment shown in a fenced block fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", fence+"html\n<!-- Records are kept 30 days -->\n"+fence+"\n\n## Review"),
+				fixtureMain, `Logs section holds "days"`},
+			{"comment shown in an indented block fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Example:\n\n    <!-- bucket _Default -->\n\n## Review"),
+				fixtureMain, `Logs section holds "_Default"`},
+			{"comment shown in a code span fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "Write `<!-- roles/logging.viewer -->` there.\n\n## Review"),
+				fixtureMain, `Logs section holds "roles/logging.viewer"`},
+			{"words holding a unit inside pass", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "## Review", "On a weekday or Sunday, monthly yearly secondary hourly _Defaults.\n\n## Review"),
 				fixtureMain, ""},
 			{"forbidden token after the section passes", units, fixtureCI,
 				fixtureLogsSection + "\nReviews take two days.\n",
