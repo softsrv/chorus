@@ -19,7 +19,8 @@ import (
 // is read as the shell reads it. Anything not on the list fails: the list says
 // what is accepted, and a new form is refused without being named.
 //
-// Limits: only the run text of the step is read, not the make recipes or
+// Limits: only the run text of the step is read, not the make recipes
+// (makefile_test.go pins those a PR step invokes) or the
 // scripts it calls, and a `${{ ... }}` expression is read as one opaque word
 // (what it expands to is not known until the run).
 

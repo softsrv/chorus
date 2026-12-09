@@ -1,0 +1,358 @@
+package archtest
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// The Make recipe guard. The run-step guard (workflows_shell_test.go) reads
+// only a step's run text, so `make test-ci-scripts` passes it whatever the
+// recipe runs. This guard closes that gap by pinning, not by a deny-list:
+// every Makefile target a PR-reachable run step invokes, and every target in
+// its prerequisite chain, must have exactly the prerequisites and recipe lines
+// written in makePinned, and every variable those recipes expand must have
+// exactly the assignment written in makeVarPinned. Any drift (a `yq --version`
+// preflight, an extra prerequisite, a recipe line moved into a new
+// prerequisite target, a redefinition) fails until a person edits the pin here,
+// where review sees it and can check the new command runs in QB's environment.
+//
+// Limits: the Makefile is read as text in the subset this repo uses (rules,
+// tab-indented recipes, `;` recipes, `\` continuations of rule lines and simple
+// assignments); include, conditionals, define, pattern rules and SHELL are not
+// modelled. The scripts a pinned recipe calls are read by their own guards
+// (scripts_exec_test.go for .github/scripts) or not at all
+// (scripts/test-go-error-lint.sh).
+
+// makeRule is one target's prerequisites and recipe lines, verbatim.
+type makeRule struct {
+	prereqs []string
+	recipe  []string
+}
+
+// makePinned is the exact allowed form of each Makefile target a PR-reachable
+// run step invokes, and of each target those depend on.
+var makePinned = map[string]makeRule{
+	"test-ci-scripts": {recipe: []string{"node --test .github/scripts/*.test.mjs"}},
+	"test-js":         {recipe: []string{"node --test web/jstest/*.test.mjs"}},
+	"test-system-image": {prereqs: []string{"migrate-test"}, recipe: []string{
+		"docker build -t $(SYSTEST_IMAGE_TAG) .",
+		"SYSTEST_IMAGE=$(SYSTEST_IMAGE_TAG) go test -tags systest -p 1 ./systest/...",
+	}},
+	"migrate-test": {prereqs: []string{"require-test-db"}, recipe: []string{
+		`go run -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.20.1 -path db/migrations -database "$(TEST_DATABASE_URL)" up`,
+	}},
+	"require-test-db": {recipe: []string{
+		`@test -n "$(TEST_DATABASE_URL)" || { echo "TEST_DATABASE_URL is empty: unset it to use the local compose default, or set it in the environment" >&2; exit 1; }`,
+	}},
+	"mod-verify":  {recipe: []string{"go mod download && go mod verify"}},
+	"secret-scan": {recipe: []string{"$(GITLEAKS) git --redact --config .gitleaks.toml"}},
+	"sqlc-check":  {recipe: []string{"$(SQLC) generate -f db/sqlc.yaml", "git diff --exit-code internal/db"}},
+	"fmt-check":   {recipe: []string{`@out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "$$out" >&2; exit 1; fi`}},
+	"vulncheck":   {recipe: []string{"go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./..."}},
+	"lint": {recipe: []string{
+		"go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run --config .golangci.yml",
+		`@output=$$(go test -count=1 -v -run '^TestNoUncheckedTypeAssertions$$' ./internal/archtest/) || { printf '%s\n' "$$output"; exit 1; }; \`,
+		`case "$$output" in \`,
+		`  *'--- PASS: TestNoUncheckedTypeAssertions ('*) ;; \`,
+		`  *) printf 'assertion guard did not run\n%s\n' "$$output"; exit 1 ;; \`,
+		"esac",
+	}},
+	"lint-fixtures": {recipe: []string{"bash scripts/test-go-error-lint.sh"}},
+	"tailwind":      {recipe: []string{"tailwindcss -i ./web/static/css/app.css -o ./web/static/css/dist/app.css --minify"}},
+}
+
+// makeVarPinned is the exact assignment line of each variable a pinned recipe
+// expands.
+var makeVarPinned = map[string]string{
+	"SYSTEST_IMAGE_TAG": "SYSTEST_IMAGE_TAG ?= chorus:systest",
+	"TEST_DATABASE_URL": "TEST_DATABASE_URL ?= postgres://chorus:chorus@localhost:5433/chorus_test?sslmode=disable",
+	"GITLEAKS":          "GITLEAKS ?= go run github.com/zricethezav/gitleaks/v8@v$(GITLEAKS_VERSION)",
+	"GITLEAKS_VERSION":  "GITLEAKS_VERSION ?= 8.24.0",
+	"SQLC":              "SQLC ?= go run github.com/sqlc-dev/sqlc/cmd/sqlc@v$(SQLC_VERSION)",
+	"SQLC_VERSION":      "SQLC_VERSION ?= 1.31.1",
+}
+
+var (
+	makeAssign = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*(\?|:|::|\+|!)?=`)
+	makeVarRef = regexp.MustCompile(`\$[({]([A-Za-z_][A-Za-z0-9_]*)[)}]`)
+)
+
+// parseMakefile returns every rule line's targets with its prerequisites and
+// recipe (a target named on two rule lines is reported, not merged), and every
+// variable's assignment lines.
+func parseMakefile(src string) (rules map[string][]makeRule, assigns map[string][]string) {
+	rules, assigns = map[string][]makeRule{}, map[string][]string{}
+	lines := strings.Split(src, "\n")
+	var current []string // targets of the rule whose recipe is being read
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if strings.HasPrefix(line, "\t") {
+			for _, t := range current {
+				r := rules[t]
+				r[len(r)-1].recipe = append(r[len(r)-1].recipe, strings.TrimPrefix(line, "\t"))
+			}
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue // blank and comment lines do not end a recipe
+		}
+		for strings.HasSuffix(line, "\\") && i+1 < len(lines) {
+			i++
+			line = strings.TrimSuffix(line, "\\") + " " + strings.TrimSpace(lines[i])
+		}
+		current = nil
+		if m := makeAssign.FindStringSubmatch(line); m != nil {
+			assigns[m[1]] = append(assigns[m[1]], line)
+			continue
+		}
+		head, rest, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimPrefix(rest, ":") // double-colon rule
+		var recipe []string
+		if pre, cmd, semi := strings.Cut(rest, ";"); semi {
+			rest, recipe = pre, []string{strings.TrimSpace(cmd)}
+		}
+		prereqs := strings.Fields(rest)
+		if strings.Contains(rest, "=") {
+			// A target-specific variable: kept as a rule line, so it reads
+			// as drift on a pinned target.
+			prereqs = []string{strings.TrimSpace(rest)}
+		}
+		for _, t := range strings.Fields(head) {
+			rules[t] = append(rules[t], makeRule{prereqs: prereqs, recipe: slices.Clone(recipe)})
+			current = append(current, t)
+		}
+	}
+	return rules, assigns
+}
+
+// makefileProblems checks that each target in targets, and each prerequisite
+// it reaches, has exactly its pinned form, and that each variable a pinned
+// recipe expands has exactly its pinned assignment.
+func makefileProblems(src string, targets []string) []string {
+	rules, assigns := parseMakefile(src)
+	found := map[string]bool{}
+	problem := func(format string, args ...any) { found[fmt.Sprintf(format, args...)] = true }
+	vars := map[string]bool{}
+	seen := map[string]bool{}
+	var visit func(target string)
+	visit = func(target string) {
+		if seen[target] {
+			return
+		}
+		seen[target] = true
+		pin, pinned := makePinned[target]
+		if !pinned {
+			problem("Makefile target %q is reached from a PR-reachable run step but has no pinned form in makePinned", target)
+			return
+		}
+		got := rules[target]
+		switch {
+		case len(got) == 0:
+			problem("Makefile target %q is pinned but not defined", target)
+			return
+		case len(got) > 1:
+			problem("Makefile target %q is named on %d rule lines; want exactly its pinned rule", target, len(got))
+		}
+		r := got[0]
+		if !slices.Equal(r.prereqs, pin.prereqs) {
+			problem("Makefile target %q prerequisites drifted: got %q, want %q", target, r.prereqs, pin.prereqs)
+		}
+		if !slices.Equal(r.recipe, pin.recipe) {
+			problem("Makefile target %q recipe drifted: got %q, want %q", target, r.recipe, pin.recipe)
+		}
+		for _, line := range pin.recipe {
+			for _, m := range makeVarRef.FindAllStringSubmatch(line, -1) {
+				vars[m[1]] = true
+			}
+		}
+		for _, p := range r.prereqs {
+			visit(p)
+		}
+	}
+	for _, t := range targets {
+		visit(t)
+	}
+	for len(vars) > 0 {
+		var name string
+		for n := range vars {
+			name = n
+			break
+		}
+		delete(vars, name)
+		if seen["$"+name] {
+			continue
+		}
+		seen["$"+name] = true
+		want, pinned := makeVarPinned[name]
+		if !pinned {
+			problem("Makefile variable %q is expanded by a pinned recipe but has no pinned assignment in makeVarPinned", name)
+			continue
+		}
+		if got := assigns[name]; !slices.Equal(got, []string{want}) {
+			problem("Makefile variable %q assignment drifted: got %q, want exactly %q", name, got, want)
+		}
+		for _, m := range makeVarRef.FindAllStringSubmatch(want, -1) {
+			vars[m[1]] = true
+		}
+	}
+	out := make([]string, 0, len(found))
+	for p := range found {
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// makeTargetsOfScript returns the targets each `make` command in a run
+// script names, with a problem for any make whose target cannot be read.
+func makeTargetsOfScript(script string) (targets, problems []string) {
+	src := prExpr.ReplaceAllString(script, prExprWord)
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "run")
+	if err != nil {
+		return nil, []string{fmt.Sprintf("the script does not parse as bash: %v", err)}
+	}
+	syntax.Walk(file, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 || call.Args[0].Lit() != "make" {
+			return true
+		}
+		named := 0
+		for _, arg := range call.Args[1:] {
+			lit := arg.Lit()
+			if lit == "" {
+				// A word with quotes or expansions: only a variable
+				// assignment (NAME=...) is accepted.
+				first, ok := arg.Parts[0].(*syntax.Lit)
+				if ok && makeAssign.MatchString(first.Value) {
+					continue
+				}
+				problems = append(problems, fmt.Sprintf("line %d: a make argument is not a plain word", call.Pos().Line()))
+				continue
+			}
+			if strings.HasPrefix(lit, "-") {
+				problems = append(problems, fmt.Sprintf("line %d: make option %q is not allowed", call.Pos().Line(), lit))
+				continue
+			}
+			if strings.Contains(lit, "=") {
+				continue
+			}
+			targets = append(targets, lit)
+			named++
+		}
+		if named == 0 {
+			problems = append(problems, fmt.Sprintf("line %d: make with no target runs the default goal", call.Pos().Line()))
+		}
+		return true
+	})
+	return targets, problems
+}
+
+// prMakeTargets walks the PR-reachable run steps and returns every make
+// target they name.
+func prMakeTargets(files map[string]string) (targets, problems []string) {
+	w := walkPR(files, func(where string, step map[string]any, _ *prJob) []string {
+		script, ok := step["run"].(string)
+		if !ok {
+			return []string{where + ": run is not a string"}
+		}
+		ts, ps := makeTargetsOfScript(script)
+		targets = append(targets, ts...)
+		out := make([]string, 0, len(ps))
+		for _, p := range ps {
+			out = append(out, where+": "+p)
+		}
+		return out
+	})
+	return targets, append(w.problems, w.hookProblems...)
+}
+
+func TestPRMakeTargetsPinned(t *testing.T) {
+	root, _ := moduleRoot(t)
+
+	t.Run("realMk tree", func(t *testing.T) {
+		targets, problems := prMakeTargets(trackedWorkflowFiles(t, root))
+		if len(problems) > 0 {
+			t.Fatalf("reading make targets of PR-reachable run steps:\n%s", strings.Join(problems, "\n"))
+		}
+		for _, must := range []string{"test-ci-scripts", "test-system-image"} {
+			if !slices.Contains(targets, must) {
+				t.Fatalf("make %s not found in PR-reachable run steps (got %v): the walk is not reading the realMk workflows", must, targets)
+			}
+		}
+		if ps := makefileProblems(readRepoFile(t, root, "Makefile"), targets); len(ps) > 0 {
+			t.Fatalf("Makefile targets run by PR-reachable steps drifted from their pinned form (update the pin in internal/archtest/makefile_test.go only after checking every new command runs in QB's environment):\n%s", strings.Join(ps, "\n"))
+		}
+	})
+
+	realMk := readRepoFile(t, root, "Makefile")
+	const ciRecipe = "test-ci-scripts:\n\tnode --test .github/scripts/*.test.mjs\n"
+	if !strings.Contains(realMk, ciRecipe) {
+		t.Fatalf("the fixtures edit the realMk test-ci-scripts rule, which is not %q", ciRecipe)
+	}
+	edit := func(with string) string { return strings.Replace(realMk, ciRecipe, with, 1) }
+	const imgRule = "test-system-image: migrate-test\n"
+	fails := []struct {
+		name, src, target, want string
+	}{
+		{"yq preflight in the recipe", edit("test-ci-scripts:\n\tyq --version\n\tnode --test .github/scripts/*.test.mjs\n"), "test-ci-scripts", `"test-ci-scripts" recipe drifted`},
+		{"yq preflight after a comment line", edit("test-ci-scripts:\n\tnode --test .github/scripts/*.test.mjs\n# x\n\t@yq --version >/dev/null\n"), "test-ci-scripts", `"test-ci-scripts" recipe drifted`},
+		{"yq in a semicolon recipe", edit("test-ci-scripts: ; yq --version\n\tnode --test .github/scripts/*.test.mjs\n"), "test-ci-scripts", `"test-ci-scripts" recipe drifted`},
+		{"extra prerequisite target", edit("test-ci-scripts: check-yq\n\tnode --test .github/scripts/*.test.mjs\ncheck-yq:\n\tyq --version\n"), "test-ci-scripts", `"test-ci-scripts" prerequisites drifted`},
+		{"recipe line moved into a prerequisite", edit("test-ci-scripts: ci-scripts-run\n\nci-scripts-run:\n\tyq --version\n\tnode --test .github/scripts/*.test.mjs\n"), "test-ci-scripts", `"test-ci-scripts" recipe drifted`},
+		{"prerequisite added on a second rule line", realMk + "\ntest-ci-scripts: check-yq\n", "test-ci-scripts", "named on 2 rule lines"},
+		{"prerequisite added through a multi-target rule", realMk + "\ntest-js test-ci-scripts: check-yq\n", "test-ci-scripts", "named on 2 rule lines"},
+		{"target-specific variable", realMk + "\ntest-ci-scripts: SHELL = /usr/bin/yq\n", "test-ci-scripts", "named on 2 rule lines"},
+		{"recipe line changed", edit("test-ci-scripts:\n\tnode --test .github/scripts/*.test.mjs && yq .\n"), "test-ci-scripts", `"test-ci-scripts" recipe drifted`},
+		{"target removed", edit(""), "test-ci-scripts", `"test-ci-scripts" is pinned but not defined`},
+		{"unpinned target reached", realMk, "check", `"check" is reached from a PR-reachable run step but has no pinned form`},
+		{"image chain gains a prerequisite", strings.Replace(realMk, imgRule, "test-system-image: migrate-test check-yq\n", 1), "test-system-image", `"test-system-image" prerequisites drifted`},
+		{"image chain prerequisite recipe drifts", strings.Replace(realMk, "require-test-db:\n\t@test", "require-test-db:\n\tyq --version\n\t@test", 1), "test-system-image", `"require-test-db" recipe drifted`},
+		{"expanded variable redefined", realMk + "\nSYSTEST_IMAGE_TAG = $(shell yq .tag x.yml)\n", "test-system-image", `"SYSTEST_IMAGE_TAG" assignment drifted`},
+		{"nested variable redefined", strings.Replace(realMk, "SQLC_VERSION ?= 1.31.1", "SQLC_VERSION ?= 1.31.1$(shell yq --version)", 1), "sqlc-check", `"SQLC_VERSION" assignment drifted`},
+	}
+	for _, tc := range fails {
+		t.Run("fails: "+tc.name, func(t *testing.T) {
+			ps := makefileProblems(tc.src, []string{tc.target})
+			if !strings.Contains(strings.Join(ps, "\n"), tc.want) {
+				t.Fatalf("problems %q do not mention %q", ps, tc.want)
+			}
+		})
+	}
+
+	const wfPath = ".github/workflows/pr.yml"
+	run := func(script string) map[string]string {
+		return map[string]string{wfPath: prFixture("pull_request", "", prRunStep(script, ""))}
+	}
+	scriptFails := []struct{ name, script, want string }{
+		{"make with no target", "make", "make with no target"},
+		{"make with only a variable", "make X=1", "make with no target"},
+		{"make with a file option", "make -f other.mk test-ci-scripts", `make option "-f"`},
+		{"make with a directory option", "make -C sub test-ci-scripts", `make option "-C"`},
+		{"make with an expanded target", "make \"$T\"", "not a plain word"},
+	}
+	for _, tc := range scriptFails {
+		t.Run("fails: "+tc.name, func(t *testing.T) {
+			_, ps := prMakeTargets(run(tc.script))
+			if !strings.Contains(strings.Join(ps, "\n"), tc.want) {
+				t.Fatalf("problems %q do not mention %q", ps, tc.want)
+			}
+		})
+	}
+	t.Run("targets read from a run step", func(t *testing.T) {
+		got, ps := prMakeTargets(run("make secret-scan GITLEAKS=\"$RUNNER_TEMP/gitleaks\"\nPATH=\"$RUNNER_TEMP:$PATH\" make tailwind\nx=$(make lint-fixtures)\nmake t TAG=a:${{ github.sha }}"))
+		want := []string{"secret-scan", "tailwind", "lint-fixtures", "t"}
+		if len(ps) > 0 || !slices.Equal(got, want) {
+			t.Fatalf("got targets %v problems %v, want %v and none", got, ps, want)
+		}
+	})
+}
