@@ -10,7 +10,7 @@ TEST_DATABASE_URL ?= postgres://chorus:chorus@localhost:5433/chorus_test?sslmode
 # Exported so integration and system tests (which read TEST_DATABASE_URL) see it.
 export TEST_DATABASE_URL
 
-.PHONY: dev run build test test-js test-integration test-system test-system-image test-cover boundaries fmt fmt-check vet lint lint-fixtures vulncheck secret-scan mod-verify sqlc-check check \
+.PHONY: dev run build test test-js test-ci-scripts test-integration test-system test-system-image test-cover boundaries fmt fmt-check vet lint lint-fixtures vulncheck secret-scan mod-verify sqlc-check check \
         services-up services-down services-reset \
         daisyui-install tailwind tailwind-watch app \
         migrate-up migrate-down migrate-create migrate-status require-test-db migrate-test migrate-roundtrip-test \
@@ -54,6 +54,10 @@ test:
 # Web client unit tests: the client JS modules against a minimal DOM and a stubbed fetch.
 test-js:
 	node --test web/jstest/*.test.mjs
+
+# Offline CI script tests: Node 22+ and Mike Farah yq v4 on PATH (workflow YAML parsing).
+test-ci-scripts:
+	node --test .github/scripts/*.test.mjs
 
 # Integration tests run against TEST_DATABASE_URL (the chorus_test database).
 test-integration: migrate-test migrate-roundtrip-test
@@ -112,8 +116,8 @@ secret-scan:
 mod-verify:
 	go mod download && go mod verify
 
-# Everything CI runs.
-check: boundaries vet test test-js test-integration test-system vulncheck secret-scan fmt-check lint lint-fixtures sqlc-check mod-verify
+# Local equivalent of the required CI checks.
+check: boundaries vet test test-js test-ci-scripts test-integration test-system vulncheck secret-scan fmt-check lint lint-fixtures sqlc-check mod-verify
 
 ## ── CSS ──────────────────────────────────────────────────────────────────────
 

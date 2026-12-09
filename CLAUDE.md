@@ -15,12 +15,13 @@ make app              # Just the app container, foreground, hot reload (Ctrl-C s
 make run              # One-off app container without hot reload
 make test             # Unit tests (-race)
 make test-js          # Web client unit tests (runs node --test over every web/jstest/*.test.mjs; needs Node 22+)
+make test-ci-scripts   # Offline CI script tests (needs Node 22+ and Mike Farah yq v4 on PATH)
 make test-integration # Migrates chorus_test, runs round-trip test, then runs integration tests
 make test-system      # Migrates chorus_test, builds the stylesheet (make tailwind; needs tailwindcss), runs system tests against the built binary
 make test-system-image # Runs system tests against the built Docker image (Linux-only: host networking)
 make boundaries       # Boundary check (internal/archtest)
 make secret-scan      # Pinned gitleaks full-history scan (--redact) against .gitleaks.toml
-make check            # boundaries + fmt-check + lint + lint-fixtures + sqlc-check + mod-verify + vet + unit + JS (web JS unit) + integration + system tests (test-system) + govulncheck + secret-scan (what CI's `ci` job runs)
+make check            # boundaries + fmt-check + lint + lint-fixtures + sqlc-check + mod-verify + vet + unit + web JS + offline CI script tests + integration + system tests (test-system) + govulncheck + secret-scan (the required CI checks)
 make lint             # Pinned golangci-lint + production type-assertion guard
 make lint-fixtures    # Prove the Go lint gate accepts checked code and rejects known violations
 make vet / fmt
@@ -90,6 +91,10 @@ The existing `ci` Go unit step (`go test -race ./...`) runs `TestStateChangesNam
 The sole exception is the historical cancellation in `db/migrations/000015_quest_sharing.up.sql:84–90` (the inner `UPDATE` starts at line 87). It predates `status_by` and cancels pending completions whose marker was already removed, so it does not invent a human actor. The exact normalized inner `UPDATE` and file must match one otherwise failing write, with a nonblank reason; line numbers are not part of the match.
 
 This is a source convention, not a guarantee of actor identity or runtime parameter values. Initial inserts, deletes, lifecycle timestamps, failure flags, and SQL outside these files are not checked by this guard. Nullable actor columns and `ON DELETE SET NULL` remain allowed.
+
+## Destructive up migrations
+
+The CI Go unit job runs `TestNewUpMigrationsAreNotDestructive`. It reports the file and keyword line for covered destructive SQL, including writes under `WITH`, and requires approval for every top-level `DO` block because its body is opaque. To request an exception, add the exact migration path, full top-level statement and nonblank reason to `destructiveMigrationApprovals` in `internal/archtest/destructive_migrations_test.go`. Each approval must match exactly once and does not bypass the other schema archtests. Down migrations and stored function or trigger bodies are outside the guard.
 
 ## Structured Go logs
 

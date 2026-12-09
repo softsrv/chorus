@@ -36,12 +36,14 @@ make migrate-roundtrip-test # round-trip migrations test (down -all then up)
 make test-system        # system tests: build the stylesheet (needs tailwindcss), run the real app binary against Postgres and a capture SMTP server
 make test-system-image  # same tests against the built Docker image (Linux-only: host networking)
 make lint               # pinned golangci-lint with the repo's .golangci.yml
-make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtures, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, JS, integration, system tests, govulncheck and secret-scan (everything CI's check jobs run, gated by its `ci` job; the image workflows also run the system tests against the built image)
+make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtures, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, web JS, offline CI script tests (Node 22+ and Mike Farah yq v4), integration, system tests, govulncheck and secret-scan (the required CI checks; the image workflows also test the built image)
 ```
 
 ## Migrations
 
 Each migration ships a `.down.sql` restoring the schema before it. `TestIntegration_MigrationsRoundTrip` (`make test-integration`) checks this per version and end to end. `make migrate-roundtrip-test` runs the CLI down -all/up. A schema change adds the new structure before removing the old so old and new code both keep running (expand before contract): the deploy migrates while the previous revision is still serving, and Cloud Run briefly runs both revisions during rollout, so each migration must work with the code already running. An applied migration is never edited.
+
+CI's `TestNewUpMigrationsAreNotDestructive` flags destructive statements and opaque `DO` blocks in up migrations; to request an exception, add the exact migration path, full statement and a nonblank reason to `destructiveMigrationApprovals` in `internal/archtest/destructive_migrations_test.go`. Approval clears only this guard: the schema archtests still reject `TRUNCATE`, `DROP SCHEMA`, `DROP MATERIALIZED VIEW` and `DO`. The guard does not inspect stored function or trigger bodies.
 
 Production migrates itself on deploy: the binary's `app migrate` command (`cmd/app/migrate.go`) applies the embedded `db/migrations` up files with golang-migrate, the same library as the pinned CLI, so it shares the `schema_migrations` table and advisory lock with `make migrate-*`. It only ever migrates up. If a migration fails part way, its version is left dirty and every later run (and deploy) stops until you repair the schema by hand and clear the mark with `migrate -path db/migrations -database "$DATABASE_URL" force <version>`.
 
@@ -52,6 +54,8 @@ Migration `000028_google_calendar_failure_metadata` also requires a no-overlap d
 ## CI and images
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the full test suite and system tests against Postgres on pushes to `main` and on every pull request, as parallel jobs (`lint`, `go-lint`, `unit`, `integration`, `systest`) gated by a final `ci` job, which is the required status check. The PR image build runs alongside them; the `main` image build and push waits for `ci`. CI runs gitleaks via `make secret-scan` and `.gitleaks.toml` holds the dev/test allowlist. Fixtures and config must use obviously fake values or be added to `.gitleaks.toml` on purpose. Both image jobs (PR build-only and `main` build-push) run the system tests against the built image beside Postgres and a capture SMTP server. Passing merges to `main` push the tested image (`trriplejay/chorus:latest` and `trriplejay/chorus:sha-<commit>`) to Docker Hub only after they pass. The repo needs the secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD` (a Docker Hub access token).
+
+The separate `main-review-policy` job runs on the same events. It compares the documented approval count, code-owner review requirement, and whether required reviewers are configured with the active pull-request rules returned by GitHub's branch-rules API for `main`. It reports drift or an inability to verify those rules. It does not verify classic branch protection or required status checks, and its result does not gate merges, image pushes, or deploys.
 
 ## Deploying (Cloud Run)
 
@@ -85,4 +89,6 @@ A new Cloud Run service or job needs its own filter here, as a fenced block hold
 
 ## Review
 
-`.github/CODEOWNERS` names the owner of each path (today `@trriplejay` for everything). Every PR needs a passing `ci` and an approval from a CODEOWNER. A PR authored by the quarterback bot (`app/quarterback-ai-dev-environment`) must be approved by a named human CODEOWNER and is never merged by the bot; changes under `db/migrations/` and `.github/` always need that human review. This rule is enforced by GitHub branch protection on `main` (require code-owner review), a setting the tree cannot hold.
+GitHub review policy for `main`: 0 required approving reviews; code-owner review not required; no configured required reviewers.
+
+GitHub requires the `ci` status check on `main`. `.github/CODEOWNERS` names the owner of each path (today `@trriplejay` for everything). As project process, QB reviews the PR and runs the final check; a person decides whether to merge.
