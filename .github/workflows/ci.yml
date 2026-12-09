@@ -210,8 +210,8 @@ jobs:
   # `app migrate` as the Cloud Run job chorus-migrate (deploy/migrate-job.yaml)
   # and rolls out the service only if every pending migration applied (see
   # README "Migrations"). The `production` environment is where the GCP secret
-  # lives and where required reviewers can be added to hold a deploy, e.g. for
-  # a no-overlap migration like 000027.
+  # lives. There is no manual stop or reviewer hold: every migration must be
+  # overlap-safe (docs/adr/0007-overlap-safe-migrations.md).
   deploy:
     name: Deploy to Cloud Run
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
