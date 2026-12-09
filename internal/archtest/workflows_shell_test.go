@@ -80,177 +80,71 @@ func contains(list []string, s string) bool {
 	return false
 }
 
+// prShellFunctions is the closed list of shell functions a run step may
+// define: the diff-base twin of .github/workflows/qb-starting-eleven.yml. Any
+// other function definition fails, so a definition can never stand in for a
+// tool; a listed name counts as a command only in a script that defines it.
+// Where a definition sits, and whether it has run, is not modelled: every
+// command is checked wherever the parser finds it, function bodies included.
+var prShellFunctions = []string{
+	"qb_diff_base", "qb_err", "qb_shallow", "qb_commit", "qb_anc",
+	"qb_parents", "qb_deepen_to", "qb_have", "qb_default",
+}
+
 // scriptCommandProblems parses a run script as bash and returns a problem for
-// each command that is not allow-listed. tools holds the tools (go, node) the
-// job's earlier steps installed.
+// each command that is not allow-listed and each function definition not on
+// prShellFunctions. tools holds the tools (go, node) the job's earlier steps
+// installed.
 func scriptCommandProblems(script string, tools map[string]bool) []string {
 	src := prExpr.ReplaceAllString(script, prExprWord)
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "run")
 	if err != nil {
 		return []string{fmt.Sprintf("the script does not parse as bash: %v", err)}
 	}
-	c := &shellCheck{
-		tools:    tools,
-		problems: map[string]bool{},
-		expanded: map[string]bool{},
-		active:   map[*syntax.FuncDecl]bool{},
-		called:   map[*syntax.FuncDecl]bool{},
-	}
-	c.seq(file.Stmts, fnScope{})
-	// A function nobody calls is still read: its body is checked with the
-	// functions defined where it was declared, so a command in it cannot hide.
-	for i := 0; i < len(c.declared); i++ {
-		if d := c.declared[i]; !c.called[d.fn] {
-			c.body(d.fn, d.scope)
+	defined := map[string]bool{}
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if fn, ok := n.(*syntax.FuncDecl); ok && contains(prShellFunctions, fn.Name.Value) {
+			defined[fn.Name.Value] = true
 		}
-	}
-	problems := make([]string, 0, len(c.problems))
-	for p := range c.problems {
-		problems = append(problems, p)
-	}
-	sort.Strings(problems)
-	return problems
-}
-
-// fnScope maps a function name to the definition Bash has for it at a point
-// of the script.
-type fnScope map[string]*syntax.FuncDecl
-
-func (s fnScope) clone() fnScope {
-	out := make(fnScope, len(s))
-	for k, v := range s {
-		out[k] = v
-	}
-	return out
-}
-
-// signature names the definitions in scope, so a body is checked once per
-// distinct scope it is called with.
-func (s fnScope) signature() string {
-	names := make([]string, 0, len(s))
-	for k, v := range s {
-		names = append(names, fmt.Sprintf("%s=%p", k, v))
-	}
-	sort.Strings(names)
-	return strings.Join(names, ",")
-}
-
-// shellCheck reads a parsed script in the order Bash runs it. A function
-// counts as a command only where its definition has run: a definition that
-// is a statement of the script (or of a function body) in straight-line
-// order defines it for what follows. A definition inside a branch, a loop, a
-// subshell, a pipeline, an `&&`/`||` list or a background job may or may not
-// have run, so it defines nothing (it fails closed). A function body is
-// checked where it is called, with the definitions in scope there; a body
-// nobody calls is checked with the scope of its declaration.
-type shellCheck struct {
-	tools    map[string]bool
-	problems map[string]bool
-	expanded map[string]bool // function bodies already checked, by definition and scope
-	active   map[*syntax.FuncDecl]bool
-	called   map[*syntax.FuncDecl]bool
-	declared []shellDecl
-}
-
-type shellDecl struct {
-	fn    *syntax.FuncDecl
-	scope fnScope
-}
-
-func (c *shellCheck) problem(format string, args ...any) {
-	c.problems[fmt.Sprintf(format, args...)] = true
-}
-
-// seq checks statements that run one after another; a plain function
-// definition among them defines its name for the statements after it.
-func (c *shellCheck) seq(stmts []*syntax.Stmt, scope fnScope) {
-	for _, st := range stmts {
-		if fn, ok := st.Cmd.(*syntax.FuncDecl); ok && !st.Background && !st.Coprocess && plainBody(fn) {
-			c.declared = append(c.declared, shellDecl{fn, scope.clone()})
-			for _, r := range st.Redirs {
-				c.walk(r, scope)
-			}
-			scope[fn.Name.Value] = fn
-			continue
-		}
-		c.walk(st, scope)
-	}
-}
-
-// plainBody reports whether a function's body is a plain `{ ... }` or
-// `( ... )`. The parser reads `f() { :; } | git x` as a function whose body
-// is the pipeline, which Bash runs apart from the script: such a definition
-// defines nothing.
-func plainBody(fn *syntax.FuncDecl) bool {
-	switch fn.Body.Cmd.(type) {
-	case *syntax.Block, *syntax.Subshell:
 		return true
+	})
+	found := map[string]bool{}
+	problem := func(format string, args ...any) { found[fmt.Sprintf(format, args...)] = true }
+	call := func(pos syntax.Pos, name string) {
+		switch {
+		case name == "":
+			problem("line %d: a command whose name is not a plain word", pos.Line())
+		case defined[name], contains(prShellBuiltins, name), contains(prBaseTools, name):
+		case (name == "go" || name == "node") && tools[name]:
+		case name == "go" || name == "node":
+			problem("line %d: %s runs before a setup-%s step", pos.Line(), name, name)
+		default:
+			problem("line %d: command %q is not in the allow-list", pos.Line(), name)
+		}
 	}
-	return false
-}
-
-// walk checks every command inside node with the definitions in scope. A
-// definition met here is inside a compound command or a list, so it defines
-// nothing; its body is checked as is.
-func (c *shellCheck) walk(node syntax.Node, scope fnScope) {
-	syntax.Walk(node, func(n syntax.Node) bool {
+	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.FuncDecl:
-			c.body(x, scope.clone())
-			return false
+			if !contains(prShellFunctions, x.Name.Value) {
+				problem("line %d: function %q is defined, but only the listed functions may be", x.Pos().Line(), x.Name.Value)
+			}
 		case *syntax.CallExpr:
 			if len(x.Args) > 0 {
-				c.call(x.Pos(), x.Args[0].Lit(), scope)
+				call(x.Pos(), x.Args[0].Lit())
 			}
 		case *syntax.DeclClause:
 			// local, export and the like parse apart from a call; the walk
 			// still reaches any $(...) in their arguments.
-			c.call(x.Pos(), x.Variant.Value, scope)
+			call(x.Pos(), x.Variant.Value)
 		}
 		return true
 	})
-}
-
-// body checks a function's body with scope, the definitions Bash has when
-// the body runs.
-func (c *shellCheck) body(fn *syntax.FuncDecl, scope fnScope) {
-	c.called[fn] = true
-	switch b := fn.Body.Cmd.(type) {
-	case *syntax.Block:
-		c.seq(b.Stmts, scope)
-	case *syntax.Subshell:
-		c.seq(b.Stmts, scope)
-	default:
-		c.walk(fn.Body, scope)
-		return
+	problems := make([]string, 0, len(found))
+	for p := range found {
+		problems = append(problems, p)
 	}
-	for _, r := range fn.Body.Redirs {
-		c.walk(r, scope)
-	}
-}
-
-func (c *shellCheck) call(pos syntax.Pos, name string, scope fnScope) {
-	if fn, ok := scope[name]; ok {
-		key := fmt.Sprintf("%p|%s", fn, scope.signature())
-		if c.active[fn] || c.expanded[key] {
-			return
-		}
-		c.expanded[key] = true
-		c.active[fn] = true
-		c.body(fn, scope.clone())
-		delete(c.active, fn)
-		return
-	}
-	switch {
-	case name == "":
-		c.problem("line %d: a command whose name is not a plain word", pos.Line())
-	case contains(prShellBuiltins, name), contains(prBaseTools, name):
-	case (name == "go" || name == "node") && c.tools[name]:
-	case name == "go" || name == "node":
-		c.problem("line %d: %s runs before a setup-%s step", pos.Line(), name, name)
-	default:
-		c.problem("line %d: command %q is not in the allow-list (and no function of that name is defined before it runs)", pos.Line(), name)
-	}
+	sort.Strings(problems)
+	return problems
 }
 
 // prRunStep is a fixture step: the script, indented as a YAML block, and an
@@ -395,23 +289,17 @@ func TestPRWorkflowRunCommandsAllowListed(t *testing.T) {
 		{"yq in a job whose if is not push only", map[string]string{
 			wfPath: prFixture("pull_request", "github.event_name != 'push'", prRunStep("yq .", ""))}, `"yq"`},
 		{"unknown command among known ones", run("git x\nmake y\nnotatool z\necho done"), `"notatool"`},
-		{"function defined after its call", run("yq --version\nyq() { :; }"), `"yq"`},
-		{"function defined after a call in a substitution", run("v=$(yq .)\nyq() { :; }"), `"yq"`},
-		{"function defined only in an if branch", run("if git x; then yq() { :; }; fi\nyq ."), `"yq"`},
-		{"function defined only in an else branch", run("if git x; then :; else yq() { :; }; fi\nyq ."), `"yq"`},
-		{"function defined only in a loop", run("for a in 1; do yq() { :; }; done\nyq ."), `"yq"`},
-		{"function defined only in a while loop", run("while false; do yq() { :; }; done\nyq ."), `"yq"`},
-		{"function defined only in a case arm", run("case a in b) yq() { :; } ;; esac\nyq ."), `"yq"`},
-		{"function defined only in a subshell", run("(yq() { :; })\nyq ."), `"yq"`},
-		{"function defined only in a substitution", run("x=$(yq() { :; })\nyq ."), `"yq"`},
-		{"function defined only behind &&", run("git x && yq() { :; }\nyq ."), `"yq"`},
-		{"function defined only behind ||", run("git x || yq() { :; }\nyq ."), `"yq"`},
-		{"function defined in the background", run("yq() { :; } &\nyq ."), `"yq"`},
-		{"function defined in a pipeline", run("yq() { :; } | git x\nyq ."), `"yq"`},
-		{"function body calls a function defined after the call", run("g() { f; }\ng\nf() { :; }"), `"f"`},
-		{"function defined inside another body that never ran", run("f() { yq() { :; }; }\nyq ."), `"yq"`},
-		{"function defined in a body only when it ran later", run("yq .\nf() { yq() { :; }; }\nf"), `"yq"`},
-		{"uncalled function calling an undefined name", run("f() { notatool; }"), `"notatool"`},
+		{"function not on the list", run("f() { git x; }\nf"), `function "f" is defined`},
+		{"uncalled function not on the list", run("f() { :; }"), `function "f" is defined`},
+		{"function named after a tool", run("yq() { :; }\nyq ."), `function "yq" is defined`},
+		{"call of a function named after a tool", run("yq() { :; }\nyq ."), `command "yq" is not in the allow-list`},
+		{"function in a subshell body", run("f() ( yq . )\nf"), `"yq"`},
+		{"function nested in a listed one", run("qb_err() { f() { :; }; }"), `function "f" is defined`},
+		{"tool in a function redirect", run("f() { yq() { :; }; } > \"$(yq --version)\"; f"), `command "yq" is not in the allow-list`},
+		{"tool defined in a function redirect body", run("f() { yq() { :; }; } > \"$(yq --version)\"; f"), `function "yq" is defined`},
+		{"listed name the script does not define", run("qb_err x"), `command "qb_err" is not in the allow-list`},
+		{"tool in a listed function", run("qb_err() { yq .; }\nqb_err"), `"yq"`},
+		{"uncalled function calling an undefined name", run("qb_err() { notatool; }"), `"notatool"`},
 		{"go after setup-go in a composite whose step has if: false", map[string]string{
 			wfPath:                         prFixture("pull_request", "", "      - if: false\n        uses: ./.github/actions/x\n"+prRunStep("go test ./...", "")),
 			".github/actions/x/action.yml": "runs:\n  using: composite\n  steps:\n    - uses: actions/setup-go@v6\n",
@@ -451,7 +339,7 @@ func TestPRWorkflowRunCommandsAllowListed(t *testing.T) {
 		name  string
 		files map[string]string
 	}{
-		{"quoted pipe in an argument", run("go_test() { :; }\ngrep() { :; }\ngit log --format='%h|%s' | git x\necho 'a | yq .'\nmake x A=\"b|c\"")},
+		{"quoted pipe in an argument", run("git log --format='%h|%s' | git x\necho 'a | yq .'\nmake x A=\"b|c\"")},
 		{"for loop", run("for r in $RESULTS; do\n  [ \"$r\" = success ] || { echo \"bad $r\"; exit 1; }\ndone")},
 		{"while loop", run("while read -r l; do echo \"$l\"; done < list.txt")},
 		{"assignment from a command", run("x=$(git rev-parse HEAD)\necho \"$x\"")},
@@ -463,11 +351,10 @@ func TestPRWorkflowRunCommandsAllowListed(t *testing.T) {
 		{"prefix assignment", run("VAR=x make test")},
 		{"path prefix assignment", run("PATH=\"$RUNNER_TEMP:$PATH\" make tailwind")},
 		{"builtins", run("set -euo pipefail\ncd \"$RUNNER_TEMP\"\nexport A=1\nlocal_x=1\nprintf '%s' x\ntest -f a\n[ -f a ]\n:\ntrue\nfalse")},
-		{"function and local", run("f() {\n  local a=$(git rev-parse HEAD) b\n  read -r b <<<\"$a\"\n  shift || true\n  return 0\n}\nf")},
-		{"function defined after use", run("g() { f; }\nf() { git x; }\ng")},
-		{"function defined before use in a function body", run("f() {\n  h() { git x; }\n  h\n}\nf")},
+		{"listed function and local", run("qb_diff_base() {\n  local a=$(git rev-parse HEAD) b\n  read -r b <<<\"$a\"\n  shift || true\n  return 0\n}\nqb_diff_base")},
+		{"listed function called before its definition", run("qb_have x\nqb_have() { git x; }")},
+		{"listed functions defined in a listed body", run("qb_diff_base() {\n  qb_err() { echo \"$1\" >&2; }\n  qb_anc() { git merge-base --is-ancestor \"$1\" \"$2\"; }\n  qb_anc a b || qb_err no\n}\nqb_diff_base")},
 		{"setup-go whose failure stops the job", pr(strings.Replace(setupGo, "- uses", "- continue-on-error: false\n        uses", 1) + prRunStep("go test", ""))},
-		{"nested function", run("f() { h() { git x; }; h; }\nf")},
 		{"runner tools", run("git x\nmake y\ncurl -fsSL u\ntar xzf a\nsha256sum -c s\nchmod +x a\ncp a b\ndocker login")},
 		{"pipeline and groups", run("git a | make b && { cp a b; } || (git c)")},
 		{"comment only", run("# yq .\n")},
