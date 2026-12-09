@@ -69,9 +69,11 @@ test-system: migrate-test tailwind
 	go test -race -tags systest -p 1 ./systest/...
 
 # test-system-image builds the image and runs system tests against it (Linux-only: uses host networking).
+# SYSTEST_IMAGE_TAG names the built image; CI's image job passes the sha tag it then pushes.
+SYSTEST_IMAGE_TAG ?= chorus:systest
 test-system-image: migrate-test
-	docker build -t chorus:systest .
-	SYSTEST_IMAGE=chorus:systest go test -tags systest -p 1 ./systest/...
+	docker build -t $(SYSTEST_IMAGE_TAG) .
+	SYSTEST_IMAGE=$(SYSTEST_IMAGE_TAG) go test -tags systest -p 1 ./systest/...
 
 test-cover:
 	go test -coverprofile=coverage.out ./...
