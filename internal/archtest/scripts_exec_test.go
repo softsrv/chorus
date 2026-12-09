@@ -167,14 +167,14 @@ func scriptsTokens(src string) ([]scriptTok, error) {
 			i++
 			inClass := false
 			for i < len(src) && (src[i] != '/' || inClass) {
-				switch {
-				case src[i] == '\n':
+				switch src[i] {
+				case '\n':
 					return nil, fmt.Errorf("unterminated regex literal")
-				case src[i] == '\\':
+				case '\\':
 					i++
-				case src[i] == '[':
+				case '[':
 					inClass = true
-				case src[i] == ']':
+				case ']':
 					inClass = false
 				}
 				i++
@@ -278,7 +278,7 @@ func scriptsExecProblems(name, src string) []string {
 				}
 			default:
 				j := i + 1
-				for j+1 < len(toks) && !(toks[j].kind == 'i' && toks[j].text == "from" && toks[j+1].kind == 's') && toks[j].text != ";" {
+				for j+1 < len(toks) && (toks[j].kind != 'i' || toks[j].text != "from" || toks[j+1].kind != 's') && toks[j].text != ";" {
 					j++
 				}
 				if j+1 >= len(toks) || toks[j].text != "from" {

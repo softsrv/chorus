@@ -159,10 +159,10 @@ func dockerImageSame(path string, got, want any) error {
 			sub := dockerImageJoin(path, k)
 			switch ws, isStr := w[k].(string); {
 			case isStr && k == "uses" && strings.Contains(ws, "@"):
-				gs, _ := g[k].(string)
+				gs, gIsStr := g[k].(string)
 				gRef, ver, found := strings.Cut(gs, "@")
 				wRef, _, _ := strings.Cut(ws, "@")
-				if gRef != wRef || !found || ver == "" {
+				if !gIsStr || gRef != wRef || !found || ver == "" {
 					return fmt.Errorf("%s: %q, want %s@<ref>", sub, gs, wRef)
 				}
 			default:
@@ -253,7 +253,7 @@ func dockerImageCallersCheck(file, src string) (mains, prs int, err error) {
 			continue
 		}
 		label := fmt.Sprintf("%s job %s", file, name)
-		if cond, _ := job["if"].(string); cond == dockerImageMainOnly {
+		if cond, isStr := job["if"].(string); isStr && cond == dockerImageMainOnly {
 			mains++
 			if err := dockerImageSame("", job, wantMain); err != nil {
 				return mains, prs, fmt.Errorf("%s publishes on main and must match the main caller shape: %w", label, err)
@@ -445,7 +445,7 @@ func TestDockerImageCallers(t *testing.T) {
 		mains, prs := 0, 0
 		for _, e := range entries {
 			name := e.Name()
-			if e.IsDir() || !(strings.HasSuffix(name, ".yml") || strings.HasSuffix(name, ".yaml")) {
+			if e.IsDir() || (!strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml")) {
 				continue
 			}
 			m, p, err := dockerImageCallersCheck(name, readRepoFile(t, root, ".github/workflows/"+name))
