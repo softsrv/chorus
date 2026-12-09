@@ -41,9 +41,29 @@ var prTriggers = []string{"pull_request", "pull_request_target", "merge_group"}
 // .github/workflows/ and every action file under .github/actions/.
 type prWalk struct {
 	files    map[string]string
-	seen     map[string]bool
+	seen     map[string]bool // workflows already walked
+	active   map[string]bool // composite actions being walked: a cycle guard
 	problems []string
+	// hook, when set, is called for every `run:` step of a reachable job, in
+	// order, and its problems are kept apart from the action problems.
+	hook         prStepHook
+	hookProblems []string
 }
+
+// prJob is what a job has by the time a step runs, for a step hook: the tools
+// its earlier steps installed, the default shell it inherits and whether the
+// step belongs to a composite action (which inherits no default shell).
+type prJob struct {
+	tools     map[string]bool
+	shell     any // defaults.run.shell of the job, else of the workflow; nil when unset
+	composite bool
+}
+
+// prStepHook judges one `run:` step.
+type prStepHook func(where string, step map[string]any, job *prJob) []string
+
+// prSetupTools maps the actions that put a tool on PATH to that tool.
+var prSetupTools = map[string]string{"actions/setup-go": "go", "actions/setup-node": "node"}
 
 func (w *prWalk) problem(format string, args ...any) {
 	w.problems = append(w.problems, fmt.Sprintf(format, args...))
@@ -54,7 +74,13 @@ func (w *prWalk) problem(format string, args ...any) {
 // reusable workflows their jobs call and the local composite actions their
 // steps use. It returns nothing when all of them pass.
 func checkPRWorkflows(files map[string]string) []string {
-	w := &prWalk{files: files, seen: map[string]bool{}}
+	return walkPR(files, nil).problems
+}
+
+// walkPR walks the reachable jobs of files, calling hook (if any) on every
+// run step.
+func walkPR(files map[string]string, hook prStepHook) *prWalk {
+	w := &prWalk{files: files, seen: map[string]bool{}, active: map[string]bool{}, hook: hook}
 	names := make([]string, 0, len(files))
 	for name := range files {
 		if isWorkflowFile(name) {
@@ -72,7 +98,7 @@ func checkPRWorkflows(files map[string]string) []string {
 			w.workflow(name)
 		}
 	}
-	return w.problems
+	return w
 }
 
 // isWorkflowFile reports whether a path is a workflow GitHub reads: a .yml or
@@ -175,6 +201,7 @@ func (w *prWalk) workflow(name string) {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	wfShell := defaultShell(doc)
 	for _, id := range ids {
 		job, ok := jobs[id].(map[string]any)
 		if !ok {
@@ -189,8 +216,26 @@ func (w *prWalk) workflow(name string) {
 			w.reusable(where, uses)
 			continue
 		}
-		w.steps(where, job["steps"])
+		pj := &prJob{tools: map[string]bool{}, shell: wfShell}
+		if s := defaultShell(job); s != nil {
+			pj.shell = s
+		}
+		w.steps(where, job["steps"], pj)
 	}
+}
+
+// defaultShell returns defaults.run.shell of a workflow or job mapping, nil
+// when it sets none.
+func defaultShell(m map[string]any) any {
+	defaults, ok := m["defaults"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	run, ok := defaults["run"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	return run["shell"]
 }
 
 // reusable follows a job-level `uses:`; only a local workflow file directly
@@ -224,8 +269,9 @@ func localPath(ref, dir string) (string, bool) {
 	return rel, true
 }
 
-// steps checks the steps of a job or a composite action.
-func (w *prWalk) steps(where string, raw any) {
+// steps checks the steps of a job or a composite action, in order: job is the
+// job they belong to, shared by the steps of the composite actions they use.
+func (w *prWalk) steps(where string, raw any, job *prJob) {
 	steps, ok := raw.([]any)
 	if !ok {
 		w.problem("%s: steps is not a list", where)
@@ -237,6 +283,10 @@ func (w *prWalk) steps(where string, raw any) {
 			w.problem("%s step %d: not a mapping", where, i+1)
 			continue
 		}
+		here := fmt.Sprintf("%s step %d", where, i+1)
+		if _, has := step["run"]; has && w.hook != nil {
+			w.hookProblems = append(w.hookProblems, w.hook(here, step, job)...)
+		}
 		uses, has := step["uses"]
 		if !has {
 			continue
@@ -246,19 +296,25 @@ func (w *prWalk) steps(where string, raw any) {
 			w.problem("%s step %d: uses is not a string", where, i+1)
 			continue
 		}
-		w.step(fmt.Sprintf("%s step %d", where, i+1), ref)
+		w.step(here, ref, job)
+		if _, conditional := step["if"]; !conditional {
+			name, _, _ := strings.Cut(ref, "@")
+			if tool, ok := prSetupTools[name]; ok {
+				job.tools[tool] = true
+			}
+		}
 	}
 }
 
 // step checks one `uses:` reference of a step.
-func (w *prWalk) step(where, ref string) {
+func (w *prWalk) step(where, ref string, job *prJob) {
 	if strings.HasPrefix(ref, "./") {
 		dir, ok := localPath(ref, prActionDir)
 		if !ok {
 			w.problem("%s: local action %q is not a clean path under %s", where, ref, prActionDir)
 			return
 		}
-		w.action(where, ref, dir)
+		w.action(where, ref, dir, job)
 		return
 	}
 	name, version, ok := strings.Cut(ref, "@")
@@ -274,7 +330,7 @@ func (w *prWalk) step(where, ref string) {
 
 // action checks a local composite action: its file must exist, be composite
 // and have allow-listed steps.
-func (w *prWalk) action(where, ref, dir string) {
+func (w *prWalk) action(where, ref, dir string, job *prJob) {
 	file := dir + "/action.yml"
 	src, has := w.files[file]
 	if !has {
@@ -285,10 +341,12 @@ func (w *prWalk) action(where, ref, dir string) {
 		w.problem("%s: local action %q has no action.yml or action.yaml", where, ref)
 		return
 	}
-	if w.seen[file] {
+	if w.active[file] {
+		w.problem("%s: local action %q uses itself", where, ref)
 		return
 	}
-	w.seen[file] = true
+	w.active[file] = true
+	defer delete(w.active, file)
 	doc, err := prDecode(src)
 	if err != nil {
 		w.problem("%s: %v", file, err)
@@ -299,7 +357,9 @@ func (w *prWalk) action(where, ref, dir string) {
 		w.problem("%s: a local action must be composite (runs.using: composite)", file)
 		return
 	}
-	w.steps(file, runs["steps"])
+	inner := *job // shares the tools map: the action's steps count for the job's later steps
+	inner.shell, inner.composite = nil, true
+	w.steps(file, runs["steps"], &inner)
 }
 
 // trackedWorkflowFiles reads every tracked file the guard needs: workflows
