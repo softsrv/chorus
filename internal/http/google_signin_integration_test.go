@@ -267,7 +267,13 @@ type googleTokens struct {
 // the decoded tokens (on 200) and the raw body.
 func (s *testServer) googleSignIn(idToken, device string) (int, googleTokens, string) {
 	s.t.Helper()
-	b, _ := json.Marshal(map[string]string{"id_token": idToken, "device_name": device})
+	return s.googleSignInBody(map[string]string{"id_token": idToken, "device_name": device})
+}
+
+// googleSignInBody posts body to POST /auth/google, as googleSignIn does.
+func (s *testServer) googleSignInBody(req map[string]string) (int, googleTokens, string) {
+	s.t.Helper()
+	b, _ := json.Marshal(req)
 	status, body := s.postRaw("/api/v1/auth/google", b)
 	var out googleTokens
 	if status == http.StatusOK {
@@ -388,6 +394,44 @@ func TestGoogle_NewUserSignIn(t *testing.T) {
 	s.expect(http.StatusOK, "GET", "/api/v1/households", tok.AccessToken, nil, &households)
 	if len(households.Items) != 1 || households.Items[0].Role != "admin" {
 		t.Errorf("expected 1 admin household after Google sign-in, got %+v", households.Items)
+	}
+}
+
+// A first Google sign-in creates the household in the time zone it sent; a
+// later sign-in with another zone leaves it as it is.
+func TestGoogle_SignInTimezoneSetsTheNewHouseholdsZone(t *testing.T) {
+	keys := newFakeGoogleKeys(t)
+	s := newGoogleTestServer(t, googleOpts{keys: keys})
+
+	email := "tz-" + uuid.NewString()[:8] + "@example.com"
+	s.cleanupEmail(email)
+	sub := "sub-" + uuid.NewString()
+
+	zone := func(tok googleTokens) string {
+		var hh struct {
+			Items []struct {
+				Timezone string `json:"timezone"`
+			} `json:"items"`
+		}
+		s.expect(http.StatusOK, "GET", "/api/v1/households", tok.AccessToken, nil, &hh)
+		if len(hh.Items) != 1 {
+			t.Fatalf("households = %+v, want one", hh.Items)
+		}
+		return hh.Items[0].Timezone
+	}
+	status, tok, body := s.googleSignInBody(map[string]string{"id_token": signID(t, idClaims(sub, email)), "timezone": "America/Denver"})
+	if status != http.StatusOK {
+		t.Fatalf("first sign-in: status %d body %q", status, body)
+	}
+	if got := zone(tok); got != "America/Denver" {
+		t.Errorf("new household timezone = %q, want America/Denver", got)
+	}
+	status, tok, body = s.googleSignInBody(map[string]string{"id_token": signID(t, idClaims(sub, email)), "timezone": "Europe/Paris"})
+	if status != http.StatusOK {
+		t.Fatalf("second sign-in: status %d body %q", status, body)
+	}
+	if got := zone(tok); got != "America/Denver" {
+		t.Errorf("household timezone after a later sign-in = %q, want America/Denver kept", got)
 	}
 }
 

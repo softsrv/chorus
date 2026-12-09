@@ -123,11 +123,13 @@ func (s *AuthService) goSend(fn func()) {
 }
 
 // Register creates a new user account and sends an email verification link.
+// timezone is the client's IANA time zone (optional): the household made at
+// the first verified sign-in uses it, else UTC (signupTimezone).
 //
 // If the email is already registered, Register still returns nil and instead
 // emails the existing owner. Callers therefore get an identical response either
 // way, so registration can't be used to discover which emails have accounts.
-func (s *AuthService) Register(ctx context.Context, rawEmail, password, displayName string) error {
+func (s *AuthService) Register(ctx context.Context, rawEmail, password, displayName, timezone string) error {
 	var v validator
 	normalizedEmail := users.NormalizeEmail(rawEmail)
 	if err := users.ValidateEmail(normalizedEmail); err != nil {
@@ -154,10 +156,11 @@ func (s *AuthService) Register(ctx context.Context, rawEmail, password, displayN
 	}
 
 	user, err := s.q.CreateUser(ctx, db.CreateUserParams{
-		ID:           id,
-		Email:        normalizedEmail,
-		DisplayName:  displayName,
-		PasswordHash: pgtype.Text{String: string(hash), Valid: true},
+		ID:             id,
+		Email:          normalizedEmail,
+		DisplayName:    displayName,
+		PasswordHash:   pgtype.Text{String: string(hash), Valid: true},
+		SignupTimezone: signupTimezone(timezone),
 	})
 	if err != nil {
 		if isUniqueViolation(err) {

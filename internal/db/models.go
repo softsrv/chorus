@@ -313,6 +313,7 @@ type User struct {
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	GoogleSubject          pgtype.Text        `json:"google_subject"`
 	HouseholdProvisionedAt pgtype.Timestamptz `json:"household_provisioned_at"`
+	SignupTimezone         pgtype.Text        `json:"signup_timezone"`
 }
 
 type VocabularyWord struct {

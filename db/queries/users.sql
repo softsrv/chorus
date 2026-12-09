@@ -1,13 +1,15 @@
 -- name: CreateUser :one
-INSERT INTO users (id, email, display_name, password_hash, email_verified, created_at, updated_at)
-VALUES ($1, $2, $3, $4, false, NOW(), NOW())
+-- signup_timezone is the client's time zone, or NULL when it sent none; the
+-- first household is created in it (provisionFirstHousehold).
+INSERT INTO users (id, email, display_name, password_hash, email_verified, signup_timezone, created_at, updated_at)
+VALUES ($1, $2, $3, $4, false, sqlc.narg(signup_timezone), NOW(), NOW())
 RETURNING *;
 
 -- name: CreateGoogleUser :one
 -- Creates a passwordless account for a Google sign-in. Google has verified the
--- email, so the account starts verified.
-INSERT INTO users (id, email, display_name, password_hash, google_subject, email_verified, created_at, updated_at)
-VALUES ($1, $2, $3, NULL, $4, true, NOW(), NOW())
+-- email, so the account starts verified. signup_timezone as for CreateUser.
+INSERT INTO users (id, email, display_name, password_hash, google_subject, email_verified, signup_timezone, created_at, updated_at)
+VALUES ($1, $2, $3, NULL, $4, true, sqlc.narg(signup_timezone), NOW(), NOW())
 RETURNING *;
 
 -- name: GetUserByGoogleSubject :one

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -121,8 +120,13 @@ func provisionFirstHousehold(ctx context.Context, pool pgxBeginner, q *db.Querie
 	}
 
 	name := defaultHouseholdName(user.DisplayName)
+	// The zone the client reported at sign-up (signupTimezone); UTC without one.
+	timezone := "UTC"
+	if user.SignupTimezone.Valid && validTimezone(user.SignupTimezone.String) {
+		timezone = user.SignupTimezone.String
+	}
 
-	if _, err := createHouseholdTx(ctx, qtx, user.ID, name, "UTC"); err != nil {
+	if _, err := createHouseholdTx(ctx, qtx, user.ID, name, timezone); err != nil {
 		return fmt.Errorf("create default household: %w", err)
 	}
 
@@ -259,8 +263,8 @@ func validateHousehold(in HouseholdInput) (HouseholdInput, error) {
 	if in.Timezone == "" {
 		in.Timezone = "UTC"
 	}
-	if _, err := time.LoadLocation(in.Timezone); err != nil || in.Timezone == "Local" {
-		v.fail("timezone", "must be an IANA time zone name such as \"America/Chicago\"")
+	if !validTimezone(in.Timezone) {
+		v.fail("timezone", timezoneMessage)
 	}
 	return in, v.err()
 }

@@ -20,7 +20,7 @@ import (
 // Accepting an interface (rather than the concrete type) makes the handler
 // independently testable without a real database or SMTP server.
 type authServicer interface {
-	Register(ctx context.Context, email, password, displayName string) error
+	Register(ctx context.Context, email, password, displayName, timezone string) error
 	Login(ctx context.Context, email, password string, meta app.DeviceMeta) (app.TokenResult, error)
 	Logout(ctx context.Context, sessionID uuid.UUID) error
 	Refresh(ctx context.Context, rawRefreshToken string, meta app.DeviceMeta) (app.TokenResult, error)
@@ -47,11 +47,12 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		Email       string `json:"email"`
 		Password    string `json:"password"`
 		DisplayName string `json:"display_name"`
+		Timezone    string `json:"timezone"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if err := h.auth.Register(r.Context(), req.Email, req.Password, req.DisplayName); err != nil {
+	if err := h.auth.Register(r.Context(), req.Email, req.Password, req.DisplayName, req.Timezone); err != nil {
 		writeError(w, r, err)
 		return
 	}
