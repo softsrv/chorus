@@ -15,7 +15,7 @@ make app              # Just the app container, foreground, hot reload (Ctrl-C s
 make run              # One-off app container without hot reload
 make test             # Unit tests (-race)
 make test-js          # Web client unit tests (runs node --test over every web/jstest/*.test.mjs; needs Node 22+)
-make test-ci-scripts   # Offline CI script tests (needs Node 22+ and Mike Farah yq v4 on PATH)
+make test-ci-scripts   # Offline CI script tests (needs Node 22+)
 make test-integration # Migrates chorus_test, runs round-trip test, then runs integration tests
 make test-system      # Migrates chorus_test, builds the stylesheet (make tailwind; needs tailwindcss), runs system tests against the built binary
 make test-system-image # Runs system tests against the built Docker image (Linux-only: host networking)

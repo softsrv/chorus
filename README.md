@@ -36,7 +36,7 @@ make migrate-roundtrip-test # round-trip migrations test (down -all then up)
 make test-system        # system tests: build the stylesheet (needs tailwindcss), run the real app binary against Postgres and a capture SMTP server
 make test-system-image  # same tests against the built Docker image (Linux-only: host networking)
 make lint               # pinned golangci-lint with the repo's .golangci.yml
-make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtures, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, web JS, offline CI script tests (Node 22+ and Mike Farah yq v4), integration, system tests, govulncheck and secret-scan (the required CI checks; the image workflows also test the built image)
+make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtures, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, web JS, offline CI script tests (Node 22+), integration, system tests, govulncheck and secret-scan (the required CI checks; the image workflows also test the built image)
 ```
 
 ## Migrations
