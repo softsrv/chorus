@@ -282,12 +282,16 @@ func overlapAlterColumn(action sqlTokens, col sqlColumn, prior bool) string {
 		if col.notNull {
 			return "ALTER COLUMN DROP DEFAULT on a NOT NULL column"
 		}
+	case action.starts("set", "default"):
+		if col.notNull && sqlLiteralNull(action[2:]) {
+			return "ALTER COLUMN SET DEFAULT NULL on a NOT NULL column (equivalent to DROP DEFAULT)"
+		}
 	case action.starts("type"), action.starts("set", "data", "type"):
 		if prior {
 			return "ALTER COLUMN TYPE on a migration-start column"
 		}
-	case action.starts("drop", "not", "null"), action.starts("set", "default"):
-		// Only these remaining ALTER COLUMN forms are in scope.
+	case action.starts("drop", "not", "null"):
+		// Relaxing nullability does not tighten old writes.
 	default:
 		return "unrecognized ALTER COLUMN action"
 	}
@@ -300,17 +304,25 @@ func overlapAddedColumn(path string, def sqlTokens, old sqlColumns) string {
 		return "unrecognized ADD COLUMN definition"
 	}
 	col := parsed[def.ident(0)]
+	_, tail := sqlType(def[1:])
+	for i := range tail {
+		clause := tail[i:]
+		switch {
+		case clause.starts("check") && clause.at(1, '(') && overlapMentions(clause[1].body, old):
+			return "inline ADD COLUMN CHECK references a migration-start column"
+		case clause.starts("unique", "nulls", "not", "distinct"):
+			return "ADD UNIQUE NULLS NOT DISTINCT can reject old writes"
+		case clause.starts("primary", "key") && !col.generatedDefault:
+			return overlapPrimaryKeyDefaultIssue
+		}
+	}
 	if col.notNull && !col.hasDefault {
 		return "ADD COLUMN NOT NULL without a DEFAULT on an existing table"
 	}
-	_, tail := sqlType(def[1:])
-	for i := range tail {
-		if tail[i:].starts("check") && tail.at(i+1, '(') && overlapMentions(tail[i+1].body, old) {
-			return "inline ADD COLUMN CHECK references a migration-start column"
-		}
-	}
 	return ""
 }
+
+const overlapPrimaryKeyDefaultIssue = "ADD PRIMARY KEY on an existing table requires a sequence-backed, identity or generated default"
 
 func overlapConstraint(def sqlTokens, old, cols sqlColumns) string {
 	if def.starts("constraint") && def.ident(1) != "" {
@@ -369,8 +381,8 @@ func overlapConstraint(def sqlTokens, old, cols sqlColumns) string {
 		if _, prior := old[name]; prior {
 			return "ADD constraint references a migration-start column"
 		}
-		if def.starts("primary", "key") && !col.hasDefault {
-			return "ADD PRIMARY KEY requires a new column without a DEFAULT on an existing table"
+		if def.starts("primary", "key") && !col.generatedDefault {
+			return overlapPrimaryKeyDefaultIssue
 		}
 	}
 	return ""
@@ -462,8 +474,15 @@ func TestOverlapMigrationStructuralChanges(t *testing.T) {
 		{"set not null", "ALTER TABLE things ALTER broken SET NOT NULL;", "ALTER COLUMN SET NOT NULL"},
 		{"new column set not null", "ALTER TABLE things ADD extra int;\nALTER TABLE things ALTER extra SET NOT NULL;", "ALTER COLUMN SET NOT NULL"},
 		{"drop default", "ALTER TABLE things ALTER label DROP DEFAULT;", "ALTER COLUMN DROP DEFAULT"},
+		{"set default null", "ALTER TABLE things ALTER label SET DEFAULT NULL;", "ALTER COLUMN SET DEFAULT NULL"},
+		{"set default typed null", "ALTER TABLE things ALTER label SET DEFAULT (NULL::text);", "ALTER COLUMN SET DEFAULT NULL"},
 		{"new column drop default", "ALTER TABLE things ADD extra int NOT NULL DEFAULT 0,\nALTER extra DROP DEFAULT;", "ALTER COLUMN DROP DEFAULT"},
 		{"required column", "ALTER TABLE things ADD COLUMN extra int NOT NULL;", "ADD COLUMN NOT NULL"},
+		{"required column with null default", "ALTER TABLE things ADD COLUMN extra int NOT NULL DEFAULT NULL;", "ADD COLUMN NOT NULL"},
+		{"required column with typed null default", "ALTER TABLE things ADD COLUMN extra int DEFAULT CAST(NULL AS int) NOT NULL;", "ADD COLUMN NOT NULL"},
+		{"required column with null default and collation", `ALTER TABLE things ADD COLUMN extra text NOT NULL DEFAULT NULL COLLATE "C";`, "ADD COLUMN NOT NULL"},
+		{"inline unique nulls not distinct", "ALTER TABLE things ADD COLUMN extra int UNIQUE NULLS NOT DISTINCT;", "ADD UNIQUE NULLS NOT DISTINCT"},
+		{"named inline unique nulls not distinct", "ALTER TABLE things ADD COLUMN extra int CONSTRAINT extra_key UNIQUE NULLS NOT DISTINCT;", "ADD UNIQUE NULLS NOT DISTINCT"},
 		{"type", "ALTER TABLE things ALTER label TYPE varchar(20);", "ALTER COLUMN TYPE"},
 		{"set data type", "ALTER TABLE things ALTER id SET DATA TYPE bigint;", "ALTER COLUMN TYPE"},
 		{"rename column", "ALTER TABLE things RENAME COLUMN label TO title;", "ALTER TABLE RENAME"},
@@ -490,11 +509,96 @@ func TestOverlapMigrationStructuralChanges(t *testing.T) {
 	}
 }
 
+func overlapPrimaryKeyFixture(sql string) fstest.MapFS {
+	tree := overlapFixture(sql)
+	tree["db/migrations/000001_base.up.sql"].Data = []byte("CREATE TABLE things (id int NOT NULL UNIQUE, sequence_seed serial);")
+	return tree
+}
+
+func TestOverlapMigrationNewColumnPrimaryKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, def string
+		allowed   bool
+	}{
+		{"no default", "int", false},
+		{"null default", "int DEFAULT NULL", false},
+		{"constant default", "int DEFAULT 0", false},
+		{"unrecognized default", "int DEFAULT abs(-1)", false},
+		{"sequence expression", "int DEFAULT nextval('things_sequence_seed_seq') * 0", false},
+		{"direct sequence default", "int DEFAULT pg_catalog.nextval('things_sequence_seed_seq'::regclass)", true},
+		{"serial", "serial", true},
+		{"identity always", "int GENERATED ALWAYS AS IDENTITY", true},
+		{"identity by default", "int GENERATED BY DEFAULT AS IDENTITY", true},
+		{"generated expression", "int GENERATED ALWAYS AS (id) STORED", true},
+	} {
+		for _, key := range []struct{ name, clause string }{
+			{"inline", " CONSTRAINT things_pk PRIMARY KEY"},
+			{"table", ", ADD CONSTRAINT things_pk PRIMARY KEY (extra)"},
+		} {
+			t.Run(tc.name+"/"+key.name, func(t *testing.T) {
+				tree := overlapPrimaryKeyFixture("ALTER TABLE things ADD COLUMN extra " + tc.def + key.clause + ";")
+				issues, err := overlapMigrationScan(tree, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.allowed {
+					assertMigrationIssues(t, issues)
+				} else {
+					assertMigrationIssues(t, issues, overlapFixturePath+":1: "+overlapPrimaryKeyDefaultIssue)
+				}
+			})
+		}
+	}
+}
+
+// Subsequent constraints must see both upgrades and removals of generated defaults.
+func TestOverlapMigrationDefaultReplay(t *testing.T) {
+	const sequence = "nextval('things_sequence_seed_seq')"
+	for _, tc := range []struct{ name, initial, alter, why string }{
+		{"change to sequence", "0", "SET DEFAULT " + sequence, ""},
+		{"replace sequence", sequence, "SET DEFAULT 0", overlapPrimaryKeyDefaultIssue},
+		{"drop sequence", sequence, "DROP DEFAULT", overlapPrimaryKeyDefaultIssue},
+		{"replace sequence with null", sequence, "SET DEFAULT NULL", overlapPrimaryKeyDefaultIssue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := overlapPrimaryKeyFixture("ALTER TABLE things ADD extra int DEFAULT " + tc.initial +
+				"; ALTER TABLE things ALTER extra " + tc.alter + "; ALTER TABLE things ADD PRIMARY KEY (extra);")
+			issues, err := overlapMigrationScan(tree, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.why == "" {
+				assertMigrationIssues(t, issues)
+			} else {
+				assertMigrationIssues(t, issues, overlapFixturePath+":1: "+tc.why)
+			}
+		})
+	}
+}
+
+func TestOverlapMigrationSerialDefaults(t *testing.T) {
+	for _, kind := range []string{"smallserial", "serial", "bigserial", "serial2", "serial4", "serial8"} {
+		t.Run(kind, func(t *testing.T) {
+			tree := overlapFixture("ALTER TABLE things ADD extra " + kind + ";\nALTER TABLE things ALTER counter DROP DEFAULT;")
+			tree["db/migrations/000001_base.up.sql"].Data = []byte("CREATE TABLE things (counter " + kind + ");")
+			issues, err := overlapMigrationScan(tree, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertMigrationIssues(t, issues, overlapFixturePath+":2: ALTER COLUMN DROP DEFAULT")
+		})
+	}
+}
+
 func TestOverlapMigrationExpansion(t *testing.T) {
 	issues, err := overlapMigrationScan(overlapFixture(`
 ALTER TABLE things ADD extra int NOT NULL DEFAULT 0,
     ADD CHECK (extra >= 0 AND 'label' <> 'broken');
 ALTER TABLE things ADD optional int, ADD FOREIGN KEY (optional) REFERENCES things (id);
+ALTER TABLE things ADD COLUMN unique_optional int UNIQUE;
+ALTER TABLE things ALTER label SET DEFAULT 'x';
+ALTER TABLE things ALTER label SET DEFAULT 'NULL';
+ALTER TABLE things ALTER unique_optional SET DEFAULT NULL;
 ALTER TABLE things ALTER optional TYPE bigint, ALTER optional DROP DEFAULT,
     ALTER label DROP NOT NULL, ALTER extra SET DEFAULT 0, DROP CONSTRAINT IF EXISTS old_check;
 CREATE UNIQUE INDEX ix ON things (optional) WHERE broken;
