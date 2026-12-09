@@ -55,7 +55,7 @@ test:
 test-js:
 	node --test web/jstest/*.test.mjs
 
-# Offline CI script tests: Node 22+ and Mike Farah yq v4 on PATH (workflow YAML parsing).
+# Offline CI script tests: Node 22+ only (the ci.yml shape test is Go: internal/archtest/ci_shape_test.go).
 test-ci-scripts:
 	node --test .github/scripts/*.test.mjs
 
