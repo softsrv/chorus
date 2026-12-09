@@ -198,4 +198,3 @@ func (w *scheduleWorld) scheduleIDs() []uuid.UUID {
 }
 
 func isHeldBy(got *uuid.UUID, want uuid.UUID) bool { return got != nil && *got == want }
-

@@ -603,4 +603,3 @@ func TestIntegration_QuestScheduleUpcoming(t *testing.T) {
 		}
 	})
 }
-
