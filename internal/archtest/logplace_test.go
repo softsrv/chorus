@@ -51,6 +51,19 @@ var (
 // to get read access to the logs.
 const readAccessRole = "roles/logging.viewer"
 
+// logBucket is the log bucket the README Logs section must name, as a code
+// span, as where the records are stored (the repo declares no other bucket).
+const logBucket = "_Default"
+
+// logProseMarkers are the words the README Logs section must say in prose,
+// outside code spans and blocks: the destination, the stream the units write
+// to, and that retention is stated.
+var logProseMarkers = []struct{ word, what string }{
+	{"Cloud Logging", "where the logs land"},
+	{"stdout", "that the units write to stdout"},
+	{"retention", "the retention of the logs"},
+}
+
 // deployUnit is one Cloud Run Service or Job declared by a tracked deploy yaml.
 type deployUnit struct {
 	file    string
@@ -475,6 +488,7 @@ type codeBlock struct {
 type logsSection struct {
 	spans  map[string]bool
 	blocks []codeBlock
+	prose  string // the section's text outside code spans and code blocks
 }
 
 // parseLogsSection parses the README as Markdown and returns the content of
@@ -517,6 +531,8 @@ func parseLogsSection(src []byte) (logsSection, error) {
 				return mdast.WalkContinue, nil
 			}
 			switch v := n.(type) {
+			case *mdast.Text:
+				out.prose += string(v.Segment.Value(src)) + " "
 			case *mdast.CodeSpan:
 				out.spans[strings.TrimSpace(inlineText(v, src))] = true
 				return mdast.WalkSkipChildren, nil
@@ -595,6 +611,14 @@ func checkLogPlace(units []deployUnit, ciYAML, readme, mainGo string) []string {
 	}
 	if !sec.spans[readAccessRole] {
 		problems = append(problems, fmt.Sprintf("README Logs section does not say how to get read access (IAM role %s on the project, as a code span)", readAccessRole))
+	}
+	if !sec.spans[logBucket] {
+		problems = append(problems, fmt.Sprintf("README Logs section does not name the log bucket %s that holds the records (as a code span)", logBucket))
+	}
+	for _, m := range logProseMarkers {
+		if !strings.Contains(sec.prose, m.word) {
+			problems = append(problems, fmt.Sprintf("README Logs section does not say %s (the word %q)", m.what, m.word))
+		}
 	}
 	region, err := ciDeployRegion(ciYAML)
 	if err != nil {
@@ -732,7 +756,8 @@ const fixtureServiceBlock = "Service `chorus`:\n\n" + fence + "\nresource.type=\
 const fixtureJobBlock = "Job `chorus-migrate`:\n\n" + fence + "\nresource.type=\"cloud_run_job\" AND resource.labels.job_name=\"chorus-migrate\"\n" + fence + "\n\n"
 
 const fixtureLogsSection = "## Deploying (Cloud Run)\n\nHow it deploys.\n\n### Logs\n\n" +
-	"Logs land in Cloud Logging in project `softsrv-206519` (region `us-central1`).\n\n" +
+	"Both units write JSON to stdout, which lands in Cloud Logging in project `softsrv-206519` (region `us-central1`).\n\n" +
+	"Records stay in the `_Default` log bucket with its default retention (30 days).\n\n" +
 	"Read access comes from project IAM, for example `roles/logging.viewer`.\n\n" +
 	fixtureServiceBlock + fixtureJobBlock +
 	"## Review\n\nReview text.\n"
@@ -884,6 +909,24 @@ func TestLogPlaceDeclared(t *testing.T) {
 			{"read access removed fails", units, fixtureCI,
 				mutate(t, fixtureLogsSection, "Read access comes from project IAM, for example `roles/logging.viewer`.\n\n", ""),
 				fixtureMain, "does not say how to get read access"},
+			{"retention sentence removed fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "Records stay in the `_Default` log bucket with its default retention (30 days).\n\n", ""),
+				fixtureMain, "does not name the log bucket _Default"},
+			{"retention word removed fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "default retention (30 days)", "default period"),
+				fixtureMain, "does not say the retention of the logs"},
+			{"log bucket not a code span fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "`_Default`", "_Default"),
+				fixtureMain, "does not name the log bucket _Default"},
+			{"destination word removed fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "Cloud Logging", "a log store"),
+				fixtureMain, "does not say where the logs land"},
+			{"stdout word removed fails", units, fixtureCI,
+				mutate(t, fixtureLogsSection, "to stdout, which", "somewhere, which"),
+				fixtureMain, "does not say that the units write to stdout"},
+			{"required words only in a code block fail", units, fixtureCI,
+				mutate(t, mutate(t, fixtureLogsSection, "retention (30 days)", "period (30 days)"), "## Review", fence+"\nretention\n"+fence+"\n\n## Review"),
+				fixtureMain, "does not say the retention of the logs"},
 
 			// Region (1.6, 1.8, 1.9): ci.yml is decoded as YAML; CLOUDSDK_RUN_REGION
 			// at jobs.deploy.env is the one owner, and no other decoded scalar or
