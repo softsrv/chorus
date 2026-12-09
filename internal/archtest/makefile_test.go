@@ -120,8 +120,11 @@ func makeSpecialVar(name string) bool {
 // lines, `export NAME`, variable assignments (not to a special variable, not
 // `!=`, expanding only `$$` and plain variable references), rule lines whose
 // targets and prerequisites are plain names (`.PHONY` the one special target),
-// with an optional `;` recipe, and tab-indented recipe lines (with their `\`
-// continuations) inside a rule. Every other line is reported as unmodelled.
+// with an optional `;` recipe, and tab-indented recipe lines (with their
+// single-`\` continuations) inside a rule. A comment ending in any `\` and
+// any line ending in more than one `\` are reported (Make's continuation
+// by backslash parity is not modelled). Every other line is reported as
+// unmodelled.
 
 // parseMakefile returns every rule line's targets with its prerequisites and
 // recipe (a target named on two rule lines is reported, not merged), every
@@ -135,8 +138,25 @@ func parseMakefile(src string) (rules map[string][]makeRule, assigns map[string]
 	lines := strings.Split(src, "\n")
 	var current []string // targets of the rule whose recipe is being read
 	recipeCont := false  // the previous recipe line ended in `\`
+	// GNU Make continues a line only on an odd count of trailing
+	// backslashes, and continues a comment onto the next line too. The
+	// reader models neither: a comment ending in a backslash, and any line
+	// ending in more than one, is reported where it stands, and no line
+	// after it is consumed on its account.
+	reportBackslashes := func(lineNo int, line string) {
+		if n := trailingBackslashes(line); n > 1 {
+			report(lineNo, line, fmt.Sprintf("a line ending in %d backslashes (continuation by backslash parity)", n))
+		}
+	}
 	for i := 0; i < len(lines); i++ {
 		line, lineNo := lines[i], i+1
+		if !recipeCont && !strings.HasPrefix(line, "\t") && strings.HasPrefix(strings.TrimSpace(line), "#") {
+			if n := trailingBackslashes(line); n > 0 {
+				report(lineNo, line, fmt.Sprintf("a comment ending in %d backslash(es) (a comment continued onto the next line)", n))
+			}
+			continue // comment lines do not end a recipe
+		}
+		reportBackslashes(lineNo, line)
 		if recipeCont || strings.HasPrefix(line, "\t") {
 			if len(current) == 0 {
 				report(lineNo, line, "a recipe line outside any rule")
@@ -156,15 +176,6 @@ func parseMakefile(src string) (rules map[string][]makeRule, assigns map[string]
 		if trimmed == "" {
 			continue // blank lines do not end a recipe
 		}
-		if strings.HasPrefix(trimmed, "#") {
-			// A comment ending in `\` continues onto the next physical
-			// line, which Make reads as comment text too (a tab-indented
-			// recipe line included): consume every such line.
-			for strings.HasSuffix(lines[i], "\\") && i+1 < len(lines) {
-				i++
-			}
-			continue // comment lines do not end a recipe
-		}
 		if strings.HasPrefix(line, " ") {
 			report(lineNo, line, "a line indented with spaces")
 			current = nil
@@ -172,6 +183,7 @@ func parseMakefile(src string) (rules map[string][]makeRule, assigns map[string]
 		}
 		for strings.HasSuffix(line, "\\") && i+1 < len(lines) {
 			i++
+			reportBackslashes(i+1, lines[i])
 			line = strings.TrimSuffix(line, "\\") + " " + strings.TrimSpace(lines[i])
 		}
 		fields := strings.Fields(line)
@@ -241,6 +253,11 @@ func parseMakefile(src string) (rules map[string][]makeRule, assigns map[string]
 		recipeCont = len(recipe) == 1 && strings.HasSuffix(recipe[0], "\\")
 	}
 	return rules, assigns, unmodelled
+}
+
+// trailingBackslashes counts the backslashes that end line.
+func trailingBackslashes(line string) int {
+	return len(line) - len(strings.TrimRight(line, "\\"))
 }
 
 // makefileProblems checks that each target in targets, and each prerequisite
@@ -434,11 +451,39 @@ func TestPRMakeTargetsPinned(t *testing.T) {
 		}
 	})
 
-	t.Run("fails: a comment continued by a backslash hides the recipe from Make", func(t *testing.T) {
-		src := "test-ci-scripts:\n# note \\\n\tnode --test .github/scripts/*.test.mjs\n"
-		ps := makefileProblems(src, []string{"test-ci-scripts"})
-		if !strings.Contains(strings.Join(ps, "\n"), `"test-ci-scripts" recipe drifted`) {
-			t.Fatalf("problems %q do not mention the recipe drift", ps)
+	t.Run("fails: a comment ending in backslashes is reported with its line, whatever the count", func(t *testing.T) {
+		for _, n := range []int{1, 2, 3} {
+			bs := strings.Repeat(`\`, n)
+			src := "test-ci-scripts:\n# note " + bs + "\n\tnode --test .github/scripts/*.test.mjs\n"
+			ps := makefileProblems(src, []string{"test-ci-scripts"})
+			want := fmt.Sprintf("Makefile line 2: %q is a comment ending in %d backslash(es)", "# note "+bs, n)
+			if !strings.Contains(strings.Join(ps, "\n"), want) {
+				t.Errorf("%d backslashes: problems %q do not mention %q", n, ps, want)
+			}
+		}
+	})
+
+	t.Run("fails: an unpinned command after a comment ending in two backslashes", func(t *testing.T) {
+		// GNU Make does not continue this comment, so it runs the yq line.
+		src := "test-ci-scripts:\n\tnode --test .github/scripts/*.test.mjs\n# note \\\\\n\tyq --version\n"
+		got := strings.Join(makefileProblems(src, []string{"test-ci-scripts"}), "\n")
+		for _, want := range []string{`Makefile line 3: "# note \\\\" is a comment ending in 2 backslash(es)`, `"test-ci-scripts" recipe drifted`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("problems %q do not mention %q", got, want)
+			}
+		}
+	})
+
+	t.Run("fails: a recipe or rule line ending in more than one backslash", func(t *testing.T) {
+		for _, src := range []string{
+			"test-ci-scripts:\n\tnode --test .github/scripts/*.test.mjs \\\\\n\tyq --version\n",
+			"X = 1 \\\\\\\n",
+			"X = 1 \\\nY \\\\\n",
+		} {
+			ps := makefileProblems(src, []string{"test-ci-scripts"})
+			if !strings.Contains(strings.Join(ps, "\n"), "backslashes (continuation by backslash parity)") {
+				t.Errorf("%q: problems %q do not report the backslashes", src, ps)
+			}
 		}
 	})
 
