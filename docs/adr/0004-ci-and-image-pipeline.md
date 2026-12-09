@@ -20,10 +20,10 @@ Deploying untested images or pushing container images prior to test completion r
    - The required `ci` status check passes only when `lint`, `go-lint`, `unit`, `integration`, and `systest` succeed. The report-only `main-review-policy` job is not part of this gate or the image pipeline.
    - Pull requests trigger `docker-build-only` via `.github/workflows/docker-image.yml`, building the image and executing system tests against the containerized application through `make test-system-image` (plain `docker build`, then `SYSTEST_IMAGE=<tag> go test -tags systest`; no `docker/*` action, so the same command runs locally and in CI; `push: false` means nothing is pushed), ensuring the image build and runtime entrypoint succeed without pushing artifacts.
    - Pushes to `main` trigger `docker-build-push`, which builds the image and runs the container system tests against it through the same `make test-system-image` command, then logs in with the plain `docker login --password-stdin` and pushes `trriplejay/chorus:sha-<commit>` and `trriplejay/chorus:latest` to Docker Hub only after all tests pass.
-3. **Toolchain environment:**
-   - The Go toolchain in `go.mod` declares `go 1.27` with no toolchain pin line.
-   - The container image builds on `golang:1.27-alpine` as specified in `Dockerfile`.
-   - Note on toolchain consistency: The tree declares Go 1.27 with no toolchain pin. The tree's actual toolchain state (`go 1.27` and `golang:1.27-alpine`) is accurately recorded here; mismatch with older external standing rules mentioning an earlier 1.26 toolchain pin is noted as a follow-up, not altered in this documentation.
+3. **Toolchain environment (current configuration):**
+   - `go.mod` retains the `go 1.27` minimum and selects `go1.27.5` for CI through the `toolchain` directive. Both Docker builders use the matching Go patch and pin the base image by digest.
+   - The distroless runtime base and the Compose and workflow service images are likewise pinned by digest. Workflows use an explicit Ubuntu release label and full commit SHAs for remote actions. The project's Node jobs read the exact patch from `.nvmrc`.
+   - The architecture test checks pinning and catches drift between the Go toolchain and the Docker builders, and between the Compose and workflow PostgreSQL images. Dependabot checks Docker and Compose images weekly; complete a Go bump in `go.mod` and both Dockerfiles, and a PostgreSQL bump in Compose and all three workflow services, before merging.
 4. **Branch protection and review gates:**
    - `.github/CODEOWNERS` specifies code ownership.
    - Current settings (factual erratum): GitHub requires the `ci` status check on `main`.

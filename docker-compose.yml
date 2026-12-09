@@ -37,7 +37,7 @@ services:
     networks: [backend, default]
 
   postgres:
-    image: postgres:18-alpine
+    image: postgres:18.7-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
     environment:
       POSTGRES_USER: chorus
       POSTGRES_PASSWORD: chorus
@@ -56,7 +56,7 @@ services:
     networks: [backend, default]
 
   smtp4dev:
-    image: rnwood/smtp4dev:latest
+    image: rnwood/smtp4dev:3.16.1@sha256:211a60c1a4f51ff7ace4a35de055797348994b0e84ab36734991235f90f9ac75
     ports:
       - "127.0.0.1:5080:80"     # web UI: read verification / reset emails here
     networks: [backend, default]

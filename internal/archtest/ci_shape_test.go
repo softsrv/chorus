@@ -45,10 +45,10 @@ func assertCIShape(workflow map[string]any) error {
 	// Pin the small guard job whole: an additional key or step can change when
 	// or how it runs (shell, condition, error handling, credentials).
 	wantGuard := map[string]any{
-		"runs-on": "ubuntu-latest",
+		"runs-on": "ubuntu-26.04",
 		"steps": []any{
-			map[string]any{"uses": "actions/checkout@v7", "with": map[string]any{"persist-credentials": false}},
-			map[string]any{"uses": "actions/setup-node@v7", "with": map[string]any{"node-version": 22}},
+			map[string]any{"uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "with": map[string]any{"persist-credentials": false}},
+			map[string]any{"uses": "actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce", "with": map[string]any{"node-version-file": ".nvmrc"}},
 			map[string]any{
 				"name": "Verify documented main review policy",
 				"run":  "node .github/scripts/main-review-policy.mjs",

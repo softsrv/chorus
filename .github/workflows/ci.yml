@@ -22,14 +22,14 @@ jobs:
 
   # Report drift separately; this job is not part of the merge or shipping gate.
   main-review-policy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - name: Verify documented main review policy
         run: node .github/scripts/main-review-policy.mjs
         env:
@@ -37,12 +37,12 @@ jobs:
 
   # Static checks. Full history only for the gitleaks history scan.
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       # Pinned, checksummed release binaries instead of compiling them with
@@ -73,11 +73,11 @@ jobs:
   # golangci-lint is compiled with go run (see Makefile), so it gets its own
   # job rather than lengthening lint.
   go-lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       - name: Go lint
@@ -87,24 +87,24 @@ jobs:
           make lint-fixtures
 
   unit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       - run: go test -race ./...
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - run: make test-js
       - run: make test-ci-scripts
 
   integration:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:18.7-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
         env:
           POSTGRES_USER: chorus
           POSTGRES_PASSWORD: chorus
@@ -116,8 +116,8 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://chorus:chorus@localhost:5432/chorus_test?sslmode=disable
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       - name: Migrate
@@ -129,10 +129,10 @@ jobs:
       - run: go test -race -tags integration -timeout 20m -p 1 ./...
 
   systest:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:18.7-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
         env:
           POSTGRES_USER: chorus
           POSTGRES_PASSWORD: chorus
@@ -144,8 +144,8 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://chorus:chorus@localhost:5432/chorus_test?sslmode=disable
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       - name: Migrate
@@ -166,7 +166,7 @@ jobs:
   ci:
     if: always()
     needs: [lint, go-lint, unit, integration, systest]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     steps:
       - name: All check jobs passed
         env:
@@ -216,7 +216,7 @@ jobs:
     name: Deploy to Cloud Run
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: docker-build-push
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     environment: production
     # One deploy at a time, in order; a newer merge waits instead of cancelling
     # a deploy that's mid-rollout.
@@ -239,7 +239,7 @@ jobs:
       # on any other region flag, property, CLOUDSDK_ variable or region key.
       CLOUDSDK_RUN_REGION: us-central1
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check the deploy files have no unfilled values
         run: |

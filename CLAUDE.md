@@ -168,7 +168,11 @@ A household has exactly one login account, its administrator. Family members bel
 
 ### Middleware chain (outermost → innermost)
 
-`RequestID → Logging → Recover → SecurityHeaders → BodyLimit(64 KiB) → mux`. `/api/` additionally gets `Cache-Control: no-store` and a 300 req/min per-IP limiter. Rate limiters are in-memory, so they're per-instance; move to Redis/Postgres before running more than one replica.
+`RequestID → Logging → Recover → SecurityHeaders → BodyLimit(64 KiB) → mux`. `/api/` additionally gets `Cache-Control: no-store` and a 300 req/min per-IP limiter.
+
+Cloud Run topology: `minScale=0`, `maxScale=2`, `cpu-throttling=true`.
+
+All rate limiters are in memory per instance, so a client can get up to `maxScale` times the per-instance budget. Use shared limiter storage (Redis or Postgres) before relying on an exact service-wide limit or raising `maxScale`.
 
 ## Database
 
@@ -192,4 +196,6 @@ Served at http://localhost:8080/dev/ in development only; production (`APP_ENV=p
 - Parameterized SQL only (sqlc enforces this).
 - bcrypt cost 12 (config clamps to 10–15); passwords 8–72 bytes.
 - UUIDv7 via `github.com/google/uuid`.
-- `go.mod` declares `go 1.27` (major/minor only) and pins no toolchain; stdlib fixes come from the newest 1.27.x that setup-go and the golang:1.27 image resolve.
+- `go.mod` keeps `go 1.27` as the minimum and selects Go 1.27.5 via its `toolchain` directive. CI reads that directive, and both Docker builders use the same Go patch. Locally, use `GOTOOLCHAIN=auto` (the default) or install the pinned patch yourself if using `GOTOOLCHAIN=local`.
+- CI uses a fixed Ubuntu release, full commit SHAs for remote workflow actions, and the exact Node patch in `.nvmrc` for the project's Node jobs. Dockerfile bases and Compose and workflow service images are pinned by digest. The architecture test checks the pins and keeps the Go and PostgreSQL copies in sync.
+- Dependabot checks for Docker and Compose image updates weekly. When bumping Go, update `go.mod` and both builder image references together. When bumping PostgreSQL, copy the full Compose image reference into the integration, systest, and reusable image-build workflows; Dependabot does not update those workflow service images.

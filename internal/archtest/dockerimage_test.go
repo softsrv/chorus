@@ -52,10 +52,10 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     services:
       postgres:
-        image: postgres:18-alpine
+        image: postgres:18.7-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
         env:
           POSTGRES_USER: chorus
           POSTGRES_PASSWORD: chorus
@@ -67,8 +67,8 @@ jobs:
     env:
       TEST_DATABASE_URL: postgres://chorus:chorus@localhost:5432/chorus_test?sslmode=disable
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
       - name: System tests (Docker image)
@@ -305,10 +305,10 @@ func TestDockerImageWorkflow(t *testing.T) {
 		pushLatest = "          docker push trriplejay/chorus:latest\n"
 		pushLines  = tagLatest + pushSha + pushLatest
 		pushBlock  = pushHead + "        run: |\n" + pushLines
-		runsOn     = "    runs-on: ubuntu-latest\n"
+		runsOn     = "    runs-on: ubuntu-26.04\n"
 		jobsKey    = "\njobs:\n"
-		checkout   = "      - uses: actions/checkout@v7\n"
-		setupGo    = "      - uses: actions/setup-go@v6\n"
+		checkout   = "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+		setupGo    = "      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0\n"
 		dbURL      = "      TEST_DATABASE_URL:"
 	)
 	acc := dockerImageAccepted
@@ -318,7 +318,7 @@ func TestDockerImageWorkflow(t *testing.T) {
 		pairs []string
 	}{
 		{"the accepted shape itself", nil},
-		{"action refs bumped by dependabot", []string{"actions/checkout@v7", "actions/checkout@0123456789abcdef0123456789abcdef01234567", "actions/setup-go@v6", "actions/setup-go@v7"}},
+		{"action refs bumped by dependabot", []string{"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@0123456789abcdef0123456789abcdef01234567", "actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16", "actions/setup-go@0123456789abcdef0123456789abcdef01234567"}},
 	} {
 		t.Run("accepts "+tc.label, func(t *testing.T) {
 			if err := dockerImageCheck(dockerImageReplace(t, acc, tc.pairs...)); err != nil {
