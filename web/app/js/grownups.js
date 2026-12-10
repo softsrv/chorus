@@ -602,7 +602,7 @@ function combosSection(combos, quests, ctx) {
 
 function comboSheet(c, quests, ctx) {
   const name = field('Combo name', input({ value: c?.name || '', placeholder: 'e.g. Morning routine' }));
-  const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(c?.bonus_points ?? 10) }), 'Extra stars for doing every quest in the combo on the same day, for a 5-year-old. Older kids earn more.');
+  const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_COMBO_BONUS_POINTS, value: String(c?.bonus_points ?? 10) }), 'Extra stars for doing every quest in the combo on the same day, for a 5-year-old. Older kids earn more.');
   // Which quests: one toggle per household quest, the combo's own picked.
   const picked = new Set(comboQuests(c, quests).quests.map((q) => q.id));
   const toggles = quests.map((q) => {
@@ -678,7 +678,7 @@ const REPEATS = [[1, 'Every day'], [2, 'Every 2 days'], [3, 'Every 3 days'], [7,
 
 function questSheet(q, ctx) {
   const name = field('Quest name', input({ value: q?.name || '', placeholder: 'e.g. Feed the cat' }));
-  const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(q?.points ?? 5) }), AGE_STARS_HINT);
+  const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_POINTS, value: String(q?.points ?? 5) }), AGE_STARS_HINT);
   const repeatSel = h('select', { class: 'input' }, REPEATS.map(([d, label]) => h('option', { value: String(d), text: label })));
   if (q && !REPEATS.some(([d]) => d === q.repeat_days)) repeatSel.append(h('option', { value: String(q.repeat_days), text: repeatText(q.repeat_days) }));
   repeatSel.value = String(q?.repeat_days ?? 1);
@@ -705,10 +705,10 @@ function questSheet(q, ctx) {
   addBtn.addEventListener('click', () => addReward());
   const rewards = h('div', { class: 'field' }, h('label', { text: 'Rewards (optional)' }), rewardList, addBtn);
   const rewardValues = () => rewardInputs.map((i) => i.value);
-  const streak = field('Streak bonus (optional)', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(q?.streak_bonus ?? 0) }), 'Extra stars from the 3rd time in a row.');
+  const streak = field('Streak bonus (optional)', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_STREAK_BONUS, value: String(q?.streak_bonus ?? 0) }), 'Extra stars from the 3rd time in a row.');
   const shareBox = h('input', { type: 'checkbox', checked: Boolean(q?.shareable) });
   const shareable = h('label', { class: 'check' }, shareBox, 'Team quest (kids can do it together)');
-  const teamwork = field('Teamwork bonus', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(q?.teamwork_bonus ?? 0) }), 'Extra stars each teammate gets.');
+  const teamwork = field('Teamwork bonus', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_TEAMWORK_BONUS, value: String(q?.teamwork_bonus ?? 0) }), 'Extra stars each teammate gets.');
   // Just for: each picked kid gets their own copy that only they see and
   // can pick. A team quest is for everyone, so the two exclude each other.
   const picked = new Set(q?.for_member_id ? [q.for_member_id] : []);
@@ -777,7 +777,7 @@ function questSheet(q, ctx) {
   eventBox.addEventListener('change', syncEvent);
   syncEvent();
   // Age range: both ends inclusive, a blank end is no limit.
-  const ageIn = (v) => input({ type: 'number', inputMode: 'numeric', min: 0, max: 999, step: 1, value: v == null ? '' : String(v), placeholder: 'Any' });
+  const ageIn = (v) => input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_AGE, max: 999, step: 1, value: v == null ? '' : String(v), placeholder: 'Any' });
   const minIn = ageIn(q?.min_age);
   const maxIn = ageIn(q?.max_age);
   const minAge = field('Youngest age', minIn);
@@ -805,7 +805,10 @@ function questSheet(q, ctx) {
     }
     const notesProblem = !isEv && textProblem(plainNotes, LIMITS.MIN_QUEST_NOTES_RUNES, LIMITS.MAX_QUEST_NOTES_RUNES, 'Please add notes.');
     if (notesProblem) { notes.setError(notesProblem); return; }
-    const ageOf = (inp) => (inp.validity?.badInput ? undefined : parseAgeLimit(inp.value));
+    const ageOf = (inp) => {
+      const age = inp.validity?.badInput ? undefined : parseAgeLimit(inp.value);
+      return age !== null && age < LIMITS.MIN_QUEST_AGE ? undefined : age;
+    };
     const lo = ageOf(minIn);
     const hi = ageOf(maxIn);
     if (lo === undefined) minAge.setError('Use a whole number, like 8.');
@@ -896,7 +899,7 @@ async function rewardsTab(ctx) {
 
 function rewardSheet(r, ctx) {
   const description = field('Reward', input({ value: r?.description || '', placeholder: 'e.g. Pizza night' }));
-  const cost = field('Costs (stars)', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(r?.cost ?? 50) }));
+  const cost = field('Costs (stars)', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_REWARD_COST, value: String(r?.cost ?? 50) }));
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: r ? 'Save reward' : 'Add reward' });
   const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, description, cost, save);
   const s = sheet({ title: r ? 'Edit reward' : 'New reward', body: form });
