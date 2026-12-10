@@ -14,7 +14,7 @@ export TEST_DATABASE_URL
         services-up services-down services-reset \
         daisyui-install tailwind tailwind-watch app \
         migrate-up migrate-down migrate-create migrate-status require-test-db migrate-test migrate-roundtrip-test \
-        sqlc-generate docker-build prod clean
+        sqlc-generate docker-build prod clean yq-check yq-install
 
 ## ── Development ─────────────────────────────────────────────────────────────
 
@@ -55,9 +55,55 @@ test:
 test-js:
 	node --test web/jstest/*.test.mjs
 
-# Offline CI script tests: Node 22+ and Mike Farah yq v4 on PATH (workflow YAML parsing).
-test-ci-scripts:
-	node --test .github/scripts/*.test.mjs
+# The CI script tests need Node 22+ and install a pinned yq into ./bin.
+test-ci-scripts: yq-check
+	YQ="$(YQ)" YQ_VERSION="$(YQ_VERSION)" node --test .github/scripts/*.test.mjs
+
+# Update the release and all four digests together.
+YQ_VERSION ?= 4.54.3
+YQ := $(abspath $(BIN_DIR))/yq
+YQ_CURL ?= curl
+YQ_SHA256_linux_amd64 := 129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+YQ_SHA256_linux_arm64 := 89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
+YQ_SHA256_darwin_amd64 := 96d5105ffd693d6845c54fbd825b2d1bbdb8619e0a2ce6af95e5654e841e0984
+YQ_SHA256_darwin_arm64 := a2aebb93b5bdcb61bb76f630e42a0ef6a3ee10842a6516cd7b9e4080786ec593
+YQ_OS = $(shell uname -s | tr '[:upper:]' '[:lower:]')
+YQ_ARCH = $(shell uname -m | sed -e 's/^x86_64$$/amd64/' -e 's/^aarch64$$/arm64/')
+YQ_PLATFORM = $(YQ_OS)_$(YQ_ARCH)
+YQ_SHA256 = $(YQ_SHA256_$(YQ_PLATFORM))
+
+# Read from stdin so filenames never need escaping in the checksum record.
+define yq_verify_setup
+	sha='$(YQ_SHA256)'; \
+	if [ -z "$$sha" ]; then echo 'yq: unsupported platform $(YQ_PLATFORM)' >&2; exit 1; fi; \
+	if command -v sha256sum >/dev/null 2>&1; then sum=sha256sum; \
+	elif command -v shasum >/dev/null 2>&1; then sum='shasum -a 256'; \
+	else echo 'yq: sha256sum or shasum is required' >&2; exit 1; fi; \
+	verify() { digest=$$($$sum < "$$1") && [ "$${digest%% *}" = "$$sha" ]; }
+endef
+
+yq-check:
+	@$(yq_verify_setup); \
+	valid() { [ -f "$(YQ)" ] && [ -x "$(YQ)" ] && verify "$(YQ)" && \
+	  [ "$$('$(YQ)' --version)" = 'yq (https://github.com/mikefarah/yq/) version v$(YQ_VERSION)' ]; }; \
+	if ! valid >/dev/null 2>&1; then \
+	  $(MAKE) yq-install || exit 1; \
+	  valid >/dev/null || { echo 'yq: installed executable failed verification' >&2; exit 1; }; \
+	fi
+
+yq-install:
+	@set -eu; $(yq_verify_setup); \
+	dest="$(YQ)"; mkdir -p "$${dest%/*}"; \
+	tmp=$$(mktemp "$$dest.XXXXXX"); \
+	trap 'rm -f "$$tmp"' 0; \
+	if ! $(YQ_CURL) -fsSL --max-time 120 -o "$$tmp" \
+	  'https://github.com/mikefarah/yq/releases/download/v$(YQ_VERSION)/yq_$(YQ_PLATFORM)'; then \
+	  echo 'yq: download failed' >&2; exit 1; \
+	fi; \
+	verify "$$tmp" >/dev/null || { echo 'yq: SHA-256 checksum mismatch' >&2; exit 1; }; \
+	chmod +x "$$tmp"; \
+	test ! -d "$(YQ)" || { echo 'yq: destination is a directory' >&2; exit 1; }; \
+	mv -f "$$tmp" "$(YQ)"
 
 # Integration tests run against TEST_DATABASE_URL (the chorus_test database).
 test-integration: migrate-test migrate-roundtrip-test
