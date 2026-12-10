@@ -123,8 +123,8 @@ type ciRunStep struct {
 	script string
 }
 
-// ciOwner is one CLOUDSDK_RUN_REGION declaration: its value, the ci.yml line
-// of its key and the key path of the mapping that holds it.
+// ciOwner is one declaration of the requested workflow key: its value, the
+// ci.yml line of its key and the key path of the mapping that holds it.
 type ciOwner struct {
 	value *yaml.Node
 	line  int
@@ -135,8 +135,10 @@ type ciOwner struct {
 // declarations and the step-level run scripts, failing on anything it cannot
 // read and on any other text that sets the region.
 type ciWalk struct {
-	owners []ciOwner
-	runs   []ciRunStep
+	owners       []ciOwner
+	runs         []ciRunStep
+	deployEnvKey string // Optional additional declaration to collect from jobs.deploy.env.
+	deployEnv    []ciOwner
 }
 
 // joinKeyPath appends one mapping key to a dotted key path.
@@ -205,6 +207,9 @@ func (w *ciWalk) walk(n *yaml.Node, depth int, ctx ciContext, path string) error
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, v := n.Content[i], n.Content[i+1]
+			if path == ciOwnerPath && w.deployEnvKey != "" && k.Value == w.deployEnvKey {
+				w.deployEnv = append(w.deployEnv, ciOwner{value: v, line: k.Line, path: path})
+			}
 			switch f := regionSetter(k.Value); {
 			case k.Value == ciOwnerKey:
 				w.owners = append(w.owners, ciOwner{value: v, line: k.Line, path: path})
@@ -231,6 +236,21 @@ func (w *ciWalk) walk(n *yaml.Node, depth int, ctx ciContext, path string) error
 	return nil
 }
 
+// readCIWorkflow traverses the decoded workflow once per caller. An optional
+// deploy env key uses the same path, alias and duplicate handling as the
+// region declaration; callers decide which values to accept.
+func readCIWorkflow(ci, deployEnvKey string) (ciWalk, error) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(ci), &doc); err != nil {
+		return ciWalk{}, fmt.Errorf("%s does not parse as YAML: %v", ciPath, err)
+	}
+	w := ciWalk{deployEnvKey: deployEnvKey}
+	if err := w.walk(&doc, 0, ciOther, ""); err != nil {
+		return ciWalk{}, err
+	}
+	return w, nil
+}
+
 // ciDeployRegion decodes ci.yml with a YAML parser and returns the Cloud Run
 // region its deploy job declares as CLOUDSDK_RUN_REGION. It fails when the
 // file does not parse; when any decoded scalar or mapping key other than the
@@ -244,12 +264,8 @@ func (w *ciWalk) walk(n *yaml.Node, depth int, ctx ciContext, path string) error
 // runs gcloud. Comments are not part of the decoded YAML, and folded or
 // literal scripts are read as the strings the shell runs.
 func ciDeployRegion(ci string) (string, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(ci), &doc); err != nil {
-		return "", fmt.Errorf("%s does not parse as YAML: %v", ciPath, err)
-	}
-	var w ciWalk
-	if err := w.walk(&doc, 0, ciOther, ""); err != nil {
+	w, err := readCIWorkflow(ci, "")
+	if err != nil {
 		return "", err
 	}
 	for _, o := range w.owners {

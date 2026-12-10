@@ -44,14 +44,13 @@ type ciMakeRule struct {
 	hasRecipe     bool
 }
 
-// Parse only the declarations the tool policy owns, not arbitrary Make
-// semantics. Pins must be literal, unmodified global assignments and each
-// tracked target must have a single explicit rule. Installer tests exercise
-// the actual recipe behavior separately.
-func checkCIRequiredTools(text string) error {
-	assignments := map[string][][]string{}
-	forbidden := map[string]bool{}
-	rules := map[string][]ciMakeRule{}
+// parseCIMakeDeclarations reads explicit rules and assignments for the
+// architecture guards, not arbitrary Make semantics. forbidden records
+// declarations that cannot count as literal, unconditional definitions.
+func parseCIMakeDeclarations(text string) (rules map[string][]ciMakeRule, assignments map[string][][]string, forbidden map[string]bool) {
+	assignments = map[string][][]string{}
+	forbidden = map[string]bool{}
+	rules = map[string][]ciMakeRule{}
 	var targets []string
 	defineDepth, conditionalDepth := 0, 0
 	for _, physical := range strings.Split(strings.ReplaceAll(text, "\\\n", " "), "\n") {
@@ -134,6 +133,13 @@ func checkCIRequiredTools(text string) error {
 			rules[target] = append(rules[target], ciMakeRule{prereqs, cmd != ""})
 		}
 	}
+	return rules, assignments, forbidden
+}
+
+// Pins and rules are checked here; installer tests separately exercise the
+// actual recipe behavior.
+func checkCIRequiredTools(text string) error {
+	rules, assignments, forbidden := parseCIMakeDeclarations(text)
 	for _, tool := range ciRequiredTools {
 		consumer := rules[tool.consumer]
 		if len(consumer) != 1 || forbidden[tool.consumer] || !ciNormalPrerequisite(consumer[0].prerequisites, tool.prerequisite) {

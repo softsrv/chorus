@@ -2,6 +2,8 @@ package archtest
 
 import (
 	"fmt"
+	"maps"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -9,6 +11,7 @@ import (
 	mdast "github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/text"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -101,6 +104,147 @@ func checkRollbackStructure(docs rollbackDocs) ([]mdast.Node, error) {
 	return rollbackSection(rollback), nil
 }
 
+type rollbackDeploy struct {
+	manifests    map[string]string
+	ci, makefile string
+}
+
+type rollbackFacts struct {
+	service, job, repository string
+}
+
+var rollbackSHAImage = regexp.MustCompile(`^([a-z0-9][a-z0-9._/-]*):sha-\$\{\{ github\.sha \}\}$`)
+
+func readRollbackFacts(deploy rollbackDeploy) (rollbackFacts, error) {
+	var facts rollbackFacts
+	units, problems := collectDeployUnits(deploy.manifests)
+	if len(problems) != 0 {
+		return facts, fmt.Errorf("deploy manifests: %s", strings.Join(problems, "; "))
+	}
+	for _, unit := range units {
+		switch unit.file {
+		case "deploy/service.yaml":
+			if unit.kind == "Service" {
+				facts.service = unit.name
+			}
+		case "deploy/migrate-job.yaml":
+			if unit.kind == "Job" {
+				facts.job = unit.name
+			}
+		}
+	}
+	if facts.service == "" || facts.job == "" {
+		return facts, fmt.Errorf("rollback needs the Cloud Run Service in deploy/service.yaml and Job in deploy/migrate-job.yaml")
+	}
+	w, err := readCIWorkflow(deploy.ci, "IMAGE")
+	if err != nil {
+		return facts, err
+	}
+	if len(w.deployEnv) != 1 {
+		return facts, fmt.Errorf("%s: jobs.deploy.env must declare IMAGE exactly once, found %d", ciPath, len(w.deployEnv))
+	}
+	value := w.deployEnv[0].value
+	match := rollbackSHAImage.FindStringSubmatch(value.Value)
+	if value.Kind != yaml.ScalarNode || value.Tag != "!!str" || match == nil {
+		return facts, fmt.Errorf("%s: jobs.deploy.env.IMAGE must be a repository tagged with sha-${{ github.sha }}", ciPath)
+	}
+	facts.repository = match[1]
+	rules, _, forbidden := parseCIMakeDeclarations(deploy.makefile)
+	for _, target := range []string{"migrate-status", "migrate-down"} {
+		entries := rules[target]
+		if forbidden[target] || len(entries) != 1 || !entries[0].hasRecipe {
+			return facts, fmt.Errorf("Makefile: %s needs one explicit rule with a recipe", target)
+		}
+	}
+	return facts, nil
+}
+
+// These are explicit procedural clauses, not a bag of keywords: the code
+// span must occupy its actual role in a paragraph or a schema step. Keep the
+// clause declarations in sync when intentionally rewriting the procedure.
+func checkRollbackRoles(blocks []mdast.Node, src []byte, facts rollbackFacts) error {
+	paragraphs := map[string]bool{}
+	steps := map[string]bool{}
+	for _, b := range blocks {
+		switch p := b.(type) {
+		case *mdast.Paragraph:
+			if err := addRollbackSentences(paragraphs, p, src); err != nil {
+				return err
+			}
+		case *mdast.List:
+			if !p.IsOrdered() {
+				continue
+			}
+			for i := p.FirstChild(); i != nil; i = i.NextSibling() {
+				for n := i.FirstChild(); n != nil; n = n.NextSibling() {
+					switch n.Kind() {
+					case mdast.KindParagraph, mdast.KindTextBlock:
+						if err := addRollbackSentences(steps, n, src); err != nil {
+							return err
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, role := range []struct {
+		where        map[string]bool
+		clause, name string
+	}{
+		{paragraphs, "With authorized access to the production project, open the Cloud Run service `" + facts.service + "`.", "traffic recovery service " + facts.service},
+		{paragraphs, "The pre-deploy migration job `" + facts.job + "` runs the selected image's `app migrate` before replacing the service.", "pre-deploy migration job " + facts.job},
+		{paragraphs, "Use the earlier image from the repository `" + facts.repository + "` with tag `sha-<commit>`, not `latest`.", "earlier-SHA image repository " + facts.repository},
+		{steps, "Run `make migrate-status` and record the current version.", "make migrate-status version check"},
+		{steps, "Run `make migrate-down` once, then run `make migrate-status` again to verify that the database is clean at the expected previous version.", "make migrate-down single-step instruction and subsequent version check"},
+	} {
+		if !role.where[role.clause] {
+			return fmt.Errorf("README Rolling back: missing procedural clause for %s", role.name)
+		}
+	}
+	return nil
+}
+
+func addRollbackSentences(out map[string]bool, n mdast.Node, src []byte) error {
+	tokens, err := inlineTokens(n, src)
+	if err != nil {
+		return err
+	}
+	var sentence strings.Builder
+	flush := func() {
+		out[strings.Join(strings.Fields(sentence.String()), " ")] = true
+		sentence.Reset()
+	}
+	for _, tok := range tokens {
+		if tok.span {
+			sentence.WriteString("`" + tok.value + "`")
+			continue
+		}
+		// A literal backtick in prose cannot stand in for a code span.
+		prose := strings.ReplaceAll(tok.value, "`", "\\`")
+		start := 0
+		for _, end := range sentenceEndRE.FindAllStringIndex(prose, -1) {
+			sentence.WriteString(prose[start:end[1]])
+			flush()
+			start = end[1]
+		}
+		sentence.WriteString(prose[start:])
+	}
+	flush()
+	return nil
+}
+
+func checkRollbackFacts(docs rollbackDocs, deploy rollbackDeploy) error {
+	blocks, err := checkRollbackStructure(docs)
+	if err != nil {
+		return err
+	}
+	facts, err := readRollbackFacts(deploy)
+	if err != nil {
+		return err
+	}
+	return checkRollbackRoles(blocks, []byte(docs.readme), facts)
+}
+
 func TestRollbackDocDeclared(t *testing.T) {
 	root := moduleRoot(t)
 	docs := rollbackDocs{
@@ -145,6 +289,57 @@ func TestRollbackDocDeclared(t *testing.T) {
 			})
 		}
 	})
+
+	deploy := rollbackDeploy{
+		manifests: make(map[string]string),
+		ci:        readRepoFile(t, root, ciPath),
+		makefile:  readRepoFile(t, root, "Makefile"),
+	}
+	for _, path := range deployYAMLFiles(t, root) {
+		deploy.manifests[path] = readRepoFile(t, root, path)
+	}
+	t.Run("Facts", func(t *testing.T) { testRollbackFacts(t, docs, deploy) })
+}
+
+func testRollbackFacts(t *testing.T, docs rollbackDocs, deploy rollbackDeploy) {
+	t.Helper()
+	if err := checkRollbackFacts(docs, deploy); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := readRollbackFacts(deploy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const servicePath = "deploy/service.yaml"
+	const jobPath = "deploy/migrate-job.yaml"
+	for _, tc := range []struct{ name, file, old, replacement, want string }{
+		{"service renamed", servicePath, "name: " + facts.service + "\n", "name: renamed-service\n", "traffic recovery service renamed-service"},
+		{"job renamed", jobPath, "name: " + facts.job + "\n", "name: renamed-job\n", "pre-deploy migration job renamed-job"},
+		{"repository changed", ciPath, "IMAGE: " + facts.repository, "IMAGE: registry.example/previously-unknown", "earlier-SHA image repository registry.example/previously-unknown"},
+		{"status rule missing", "Makefile", "\nmigrate-status:", "\nold-migrate-status:", "Makefile: migrate-status"},
+		{"down rule comment only", "Makefile", "\nmigrate-down:", "\n# migrate-down:", "Makefile: migrate-down"},
+		{"service role gone", "README", "open the Cloud Run service `" + facts.service + "`.", "review the notes for `" + facts.service + "`.", "traffic recovery service"},
+		{"job role gone", "README", "runs the selected image's `app migrate` before replacing the service.", "is visible in the console.", "pre-deploy migration job"},
+		{"image role gone", "README", "Use the earlier image from the repository", "Do not use the earlier image from the repository", "earlier-SHA image repository"},
+		{"status role gone", "README", "Run `make migrate-status` and record the current version.", "Documentation exists for `make migrate-status`.", "make migrate-status version check"},
+		{"down role gone", "README", "Run `make migrate-down` once,", "Avoid `make migrate-down`,", "make migrate-down single-step"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changedDocs, changedDeploy := docs, deploy
+			switch tc.file {
+			case "README":
+				changedDocs.readme = replaceRollbackFixture(t, docs.readme, tc.old, tc.replacement)
+			case "Makefile":
+				changedDeploy.makefile = replaceRollbackFixture(t, deploy.makefile, tc.old, tc.replacement)
+			case ciPath:
+				changedDeploy.ci = replaceRollbackFixture(t, deploy.ci, tc.old, tc.replacement)
+			default:
+				changedDeploy.manifests = maps.Clone(deploy.manifests)
+				changedDeploy.manifests[tc.file] = replaceRollbackFixture(t, deploy.manifests[tc.file], tc.old, tc.replacement)
+			}
+			assertRollbackError(t, checkRollbackFacts(changedDocs, changedDeploy), tc.want)
+		})
+	}
 }
 
 func replaceRollbackFixture(t *testing.T, src, old, replacement string) string {
