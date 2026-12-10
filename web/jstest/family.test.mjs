@@ -109,8 +109,16 @@ test('admin points history CLM-1: History opens the member view with heading, Ba
   await loadApp();
   await openFamily();
   assert.equal(buttons(env.$app, 'History').length, 1, 'one History control per member row');
-
+  assert.deepEqual(historyCalls('m-maya'), [], 'detail reads do not start on the list');
+  const before = calls.length;
   await click(buttons(env.$app, 'History')[0]);
+  assert.deepEqual(calls.slice(before), [
+    '/family-members/m-maya/points-history', '/family-members/m-maya/reward-history',
+    '/quests?limit=100', '/quest-schedules', '/family-members/m-maya/upcoming-quests',
+  ].map((suffix) => ({
+    method: 'GET', path: HP + suffix.split('?')[0], url: HP + suffix, body: undefined,
+    headers: { Accept: 'application/json', Authorization: 'Bearer at' },
+  })));
   assert.deepEqual(h3s(), ['Maya — 42 points']);
   assert.equal(buttons(env.$app, 'History').length, 0, 'family list replaced');
   assert.equal(buttons(env.$app, 'Rename').length, 0, 'family list replaced');

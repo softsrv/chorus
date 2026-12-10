@@ -18,6 +18,12 @@ import {
 
 beforeEach(setup);
 
+const memberWrite = (verb) => ({
+  method: 'POST', path: `${HP}/quests/q1/${verb}`, url: `${HP}/quests/q1/${verb}`,
+  body: { member_id: 'm-a', pin: '' },
+  headers: { Accept: 'application/json', 'Content-Type': 'application/json', Authorization: 'Bearer at' },
+});
+
 test('CLM-8: no active member shows the prompt and no quest action controls', async () => {
   await loadApp();
   assert.match(text(), /Choose a family member to take quests\./);
@@ -39,10 +45,9 @@ test('CLM-1: quest detail shows notes; Accept sends the active member and moves 
   assert.match(text(), /5 points · resets at midnight after 1 day\(s\)/);
   assert.equal(buttons(env.$app, 'Decline').length, 1);
 
+  assert.deepEqual(actionCalls(), [], 'opening the detail sends no action');
   await click(buttons(env.$app, 'Accept')[0]);
-  const [accept] = actionCalls();
-  assert.equal(accept.path, `${HP}/quests/q1/accept`);
-  assert.deepEqual(accept.body, { member_id: 'm-a', pin: '' });
+  assert.deepEqual(actionCalls(), [memberWrite('accept')]);
   assert.match(section(env.$app, 'Mine'), /Feed the cat/);
   assert.doesNotMatch(section(env.$app, 'Available'), /Feed the cat/);
 
@@ -67,10 +72,9 @@ test('CLM-2: Decline sends nothing; Abandon posts the member and returns the que
   srv.extra[`POST ${HP}/quests/q1/abandon`] = () => { srv.quests = [quest()]; return [200, srv.quests[0]]; };
   await click(walk(env.$app).find((n) => n.tagName === 'A' && n.textContent === 'Quests')); // re-read the list
   assert.match(section(env.$app, 'Mine'), /Feed the cat/);
+  assert.deepEqual(actionCalls(), [], 'rendering the claimed quest sends no action');
   await click(buttons(env.$app, 'Abandon')[0]);
-  const [abandon] = actionCalls();
-  assert.equal(abandon.path, `${HP}/quests/q1/abandon`);
-  assert.deepEqual(abandon.body, { member_id: 'm-a', pin: '' });
+  assert.deepEqual(actionCalls(), [memberWrite('abandon')]);
   assert.match(section(env.$app, 'Available'), /Feed the cat/);
   assert.doesNotMatch(section(env.$app, 'Mine'), /Feed the cat/);
 });
@@ -185,10 +189,9 @@ test('CLM-5: Mark done posts the member, moves to Coming back later with Back da
   await loadApp();
   await becomeAnn();
   assert.match(text(), /Viewing as: Ann · 0 points/);
+  assert.deepEqual(actionCalls(), [], 'rendering Mark done sends no action');
   await click(buttons(env.$app, 'Mark done')[0]);
-  const [done] = actionCalls();
-  assert.equal(done.path, `${HP}/quests/q1/done`);
-  assert.deepEqual(done.body, { member_id: 'm-a', pin: '' });
+  assert.deepEqual(actionCalls(), [memberWrite('done')]);
   assert.match(section(env.$app, 'Mine'), /You have no quests yet\./);
   assert.equal(buttons(sectionNode(env.$app, 'Mine'), 'Abandon').length, 0);
   assert.doesNotMatch(section(env.$app, 'Mine'), /Feed the cat/);
@@ -360,6 +363,7 @@ test('CLM-11: Approve and Send back post an empty body to completion endpoints w
 
   const approvals = () => walk(env.$app).find((n) => n.tagName === 'H3' && n.textContent === 'Approvals').parentNode;
   const rowOf = (name) => walk(approvals()).find((n) => n.tagName === 'LI' && n.textContent.startsWith(name));
+  assert.deepEqual(actionCalls(), [], 'rendering the approvals does not send decisions');
   await click(buttons(rowOf('Feed the cat'), 'Approve')[0]);
   const approve = actionCalls().at(-1);
   assert.equal(approve.method, 'POST');
@@ -387,9 +391,12 @@ test('CLM-10: takeCard fetches points-history with X-Member-PIN and renders tabl
   await loadApp();
   await becomeBen();
 
-  const histCall = calls.find((c) => c.path === `${HP}/family-members/m-b/points-history`);
-  assert.ok(histCall, 'points-history was fetched');
-  assert.equal(histCall.headers['X-Member-PIN'], '1234');
+  const historyReads = calls.filter((c) => /\/(points|reward)-history$/.test(c.path));
+  assert.deepEqual(historyReads, ['points-history', 'reward-history'].map((kind) => {
+    const path = `${HP}/family-members/m-b/${kind}`;
+    return { method: 'GET', path, url: path, body: undefined,
+      headers: { 'X-Member-PIN': '1234', Accept: 'application/json', Authorization: 'Bearer at' } };
+  }));
 
   const historyNode = sectionNode(env.$app, 'Points history');
   assert.ok(historyNode, 'Points history section exists');

@@ -1,0 +1,497 @@
+package web
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const routeID = "{id}"
+
+var routeWildcard = regexp.MustCompile(`^\{[a-zA-Z_][a-zA-Z_0-9]*\}$`)
+var browserRouteSegment = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+var browserRouteID = regexp.MustCompile(`^(hid|cid|[a-zA-Z_$][\w$]*(\.[a-zA-Z_$][\w$]*)*\.(id|completion_id))$`)
+
+// Compare exact method/segment shapes, not a ServeMux probe with dummy IDs:
+// a wildcard must match an interpolation, never a literal such as pending.
+func routerRouteShapes(src []byte) (map[string]bool, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), "router.go", src, 0)
+	if err != nil {
+		return nil, err
+	}
+	routes := make(map[string]bool)
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "NewRouter" {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || (sel.Sel.Name != "Handle" && sel.Sel.Name != "HandleFunc") {
+				return true
+			}
+			mux, ok := sel.X.(*ast.Ident)
+			if !ok || mux.Name != "api" || len(call.Args) != 2 {
+				return true
+			}
+			lit, ok := call.Args[0].(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				err = fmt.Errorf("NewRouter: API mux pattern is not a string literal")
+				return false
+			}
+			pattern, unquoteErr := strconv.Unquote(lit.Value)
+			if unquoteErr != nil {
+				err = unquoteErr
+				return false
+			}
+			method, pathname, ok := strings.Cut(pattern, " ")
+			if !ok || !strings.HasPrefix(pathname, "/api/v1/") {
+				return true // No methodless catch-alls or other mounts.
+			}
+			segments := strings.Split(pathname[1:], "/")
+			for i, segment := range segments {
+				switch {
+				case routeWildcard.MatchString(segment):
+					segments[i] = routeID
+				case !browserRouteSegment.MatchString(segment):
+					return true // No subtree, multi-segment, or redirect match.
+				}
+			}
+			shape := "/" + strings.Join(segments, "/")
+			routes[method+" "+shape] = true
+			if method == "GET" {
+				routes["HEAD "+shape] = true // ServeMux also serves HEAD for GET.
+			}
+			return true
+		})
+	}
+	if err == nil && len(routes) == 0 {
+		err = fmt.Errorf("no API mux routes found in NewRouter")
+	}
+	return routes, err
+}
+
+type browserRouteSource struct {
+	file, src string
+	tokens    []catchToken
+	// Ranges for block-local const lookup and exact wrapper forwarding.
+	scopes [][]int
+}
+
+func newBrowserRouteSource(file, src string) browserRouteSource {
+	js := browserRouteSource{file: file, src: src, tokens: browserCatchTokens(src)}
+	var stack []int
+	for i, tok := range js.tokens {
+		if tok.kind == "}" && len(stack) > 0 {
+			stack = stack[:len(stack)-1]
+		}
+		js.scopes = append(js.scopes, slices.Clone(stack))
+		if tok.kind == "{" {
+			stack = append(stack, i)
+		}
+	}
+	return js
+}
+
+// Split arguments at top-level commas while keeping nested groups/templates.
+func (js browserRouteSource) args(open int) [][]catchToken {
+	close := catchGroupEnd(js.tokens, open)
+	if close <= open+1 {
+		return nil
+	}
+	var args [][]catchToken
+	start := open + 1
+	for i := start; i < close; i++ {
+		switch js.tokens[i].kind {
+		case "(", "[", "{":
+			i = catchGroupEnd(js.tokens, i)
+		case ",":
+			args = append(args, js.tokens[start:i])
+			start = i + 1
+		}
+	}
+	return append(args, js.tokens[start:close])
+}
+
+func (js browserRouteSource) text(ts []catchToken) string {
+	if len(ts) == 0 {
+		return ""
+	}
+	return js.src[ts[0].start:ts[len(ts)-1].end]
+}
+
+func routeQuoted(s string) (string, bool) {
+	if len(s) < 2 || (s[0] != '\'' && s[0] != '"') || s[len(s)-1] != s[0] || strings.ContainsRune(s, '\\') {
+		return "", false
+	}
+	body := s[1 : len(s)-1]
+	return body, !strings.ContainsRune(body, rune(s[0]))
+}
+
+// Only complete path segments may be IDs. Query text is not used by the
+// router. Token groups, rather than a regexp, delimit nested substitutions.
+func (js browserRouteSource) template(ts []catchToken, interpolate func([]catchToken) (string, bool)) (string, bool) {
+	if len(ts) < 2 || js.text(ts[:1]) != "`" || js.text(ts[len(ts)-1:]) != "`" {
+		return "", false
+	}
+	var pathname strings.Builder
+	start := ts[0].end
+	inQuery := false
+	for i := 1; i < len(ts); i++ {
+		tok := ts[i]
+		end := tok.start
+		if i < len(ts)-1 {
+			if tok.kind != "{" || end == 0 || js.src[end-1] != '$' {
+				return "", false
+			}
+			end--
+		}
+		if end < start || strings.ContainsRune(js.src[start:end], '`') {
+			return "", false
+		}
+		if !inQuery {
+			chunk, _, query := strings.Cut(js.src[start:end], "?")
+			if strings.ContainsAny(chunk, "\\`${}#") {
+				return "", false
+			}
+			pathname.WriteString(chunk)
+			if query {
+				pathname.WriteByte('?')
+				inQuery = true
+			}
+		}
+		if i == len(ts)-1 {
+			return pathname.String(), true
+		}
+		close := catchGroupEnd(ts, i)
+		if close <= i || close >= len(ts)-1 {
+			return "", false
+		}
+		if !inQuery {
+			value, ok := interpolate(ts[i+1 : close])
+			if !ok {
+				return "", false
+			}
+			pathname.WriteString(value)
+			inQuery = strings.HasSuffix(value, "?")
+		}
+		start = ts[close].end
+		i = close
+	}
+	return "", false
+}
+
+func (js browserRouteSource) pathname(ts []catchToken, site int, household string) (string, bool) {
+	if len(ts) == 0 {
+		return "", false
+	}
+	if len(ts) == 1 {
+		if literal, ok := routeQuoted(js.text(ts)); ok {
+			pathname, _, query := strings.Cut(literal, "?")
+			if strings.ContainsAny(pathname, "{}#") {
+				return "", false
+			}
+			if query {
+				pathname += "?"
+			}
+			return pathname, true
+		}
+		return js.pathConst(ts[0].kind, site, household)
+	}
+	if js.text(ts[:1]) == "`" {
+		return js.template(ts, func(expr []catchToken) (string, bool) {
+			var joined strings.Builder
+			for _, tok := range expr {
+				joined.WriteString(tok.kind)
+			}
+			name := joined.String()
+			if id, encoded := strings.CutPrefix(name, "encodeURIComponent("); encoded {
+				var ok bool
+				name, ok = strings.CutSuffix(id, ")")
+				return routeID, ok && browserRouteID.MatchString(name)
+			}
+			if browserRouteID.MatchString(name) {
+				return routeID, true
+			}
+			if len(expr) == 1 {
+				return js.pathConst(name, site, household)
+			}
+			return "", false
+		})
+	}
+	// hpath and ctx.hpath share the grownups helper passed to tools.
+	if len(ts) >= 5 && js.text(ts[:1]) == "ctx" && ts[1].kind == "." {
+		ts = ts[2:]
+	}
+	if household != "" && len(ts) >= 3 && ts[0].kind == "hpath" && ts[1].kind == "(" && catchGroupEnd(ts, 1) == len(ts)-1 {
+		if len(ts) == 3 {
+			return household, true
+		}
+		rest, ok := js.pathname(ts[2:len(ts)-1], site, "")
+		return household + rest, ok && strings.HasPrefix(rest, "/")
+	}
+	return "", false
+}
+
+// Path aliases in the live sources are semicolon-terminated local consts
+// (base and vacation path). Only preceding declarations in ancestor blocks
+// can resolve a use. Resolve each initializer at its own declaration site.
+func (js browserRouteSource) pathConst(name string, site int, household string) (string, bool) {
+	if name != "base" && name != "path" {
+		return "", false
+	}
+	for depth := len(js.scopes[site]); depth >= 0; depth-- {
+		scope := js.scopes[site][:depth]
+		start := 0
+		if depth > 0 {
+			start = scope[depth-1] + 1
+		}
+		for i := start; i+2 < len(js.tokens); i++ {
+			if !slices.Equal(js.scopes[i], scope) || js.tokens[i+1].kind != name {
+				continue
+			}
+			switch js.tokens[i].kind {
+			case "let", "var":
+				return "", false
+			case "const":
+				if i >= site || js.tokens[i+2].kind != "=" {
+					return "", false
+				}
+				for end := i + 3; end < site; end++ {
+					if js.tokens[end].kind == ";" && slices.Equal(js.scopes[end], scope) {
+						return js.pathname(js.tokens[i+3:end], i, household)
+					}
+				}
+				return "", false
+			}
+		}
+	}
+	return "", false
+}
+
+func (js browserRouteSource) wrapperAt(site int) string {
+	for _, open := range js.scopes[site] {
+		// The wrappers are named function declarations, not callbacks.
+		for i := open - 1; i >= 0; i-- {
+			if js.tokens[i].kind == "(" && catchGroupEnd(js.tokens, i) == open-1 {
+				if i >= 2 && js.tokens[i-2].kind == "function" && i+5 < open &&
+					js.tokens[i+1].kind == "method" && js.tokens[i+2].kind == "," &&
+					js.tokens[i+3].kind == "path" && js.tokens[i+4].kind == "," && js.tokens[i+5].kind == "body" {
+					return js.tokens[i-1].kind
+				}
+				break
+			}
+		}
+	}
+	return ""
+}
+
+func (js browserRouteSource) forwards(site int, callee string, args [][]catchToken) bool {
+	if js.text(args[0]) != "method" || js.text(args[1]) != "path" {
+		return false
+	}
+	wrapper := js.wrapperAt(site)
+	switch js.file {
+	case "app/js/api.js", "static/js/api.js":
+		return callee == "request" && (wrapper == "api" || wrapper == "publicApi")
+	case "app/js/grownups.js":
+		return callee == "api" && wrapper == "admin"
+	case "static/js/household.js":
+		return callee == "api" && wrapper == "adminRequest"
+	}
+	return false
+}
+
+func (js browserRouteSource) prefix() (string, error) {
+	prefix := ""
+	for i, tok := range js.tokens {
+		if tok.kind != "fetch" || i+1 >= len(js.tokens) || js.tokens[i+1].kind != "(" {
+			continue
+		}
+		args := js.args(i + 1)
+		line, col := browserCatchLocation(js.src[:tok.start])
+		if prefix != "" || js.wrapperAt(i) != "request" || len(args) != 2 || len(args[1]) < 4 ||
+			args[1][0].kind != "{" || args[1][1].kind != "method" || args[1][2].kind != "," {
+			return "", fmt.Errorf("%s:%d:%d: cannot resolve API fetch method/path forwarding", js.file, line, col)
+		}
+		var ok bool
+		const marker = "${path}`"
+		prefix, ok = strings.CutSuffix(strings.TrimPrefix(js.text(args[0]), "`"), marker)
+		if !ok || !strings.HasPrefix(js.text(args[0]), "`/") || strings.ContainsAny(prefix, "$`?\\") {
+			return "", fmt.Errorf("%s:%d:%d: cannot resolve API fetch prefix", js.file, line, col)
+		}
+	}
+	if prefix == "" {
+		return "", fmt.Errorf("%s: missing API fetch prefix", js.file)
+	}
+	return prefix, nil
+}
+
+func (js browserRouteSource) householdPrefix() (string, error) {
+	for i := 0; i+12 < len(js.tokens); i++ {
+		template := i + 8
+		var head []string
+		for _, tok := range js.tokens[i:template] {
+			head = append(head, tok.kind)
+		}
+		if strings.Join(head, " ") != "const hpath = ( rest = literal )" || js.text(js.tokens[i+6:i+7]) != "''" || js.tokens[template].kind != "=>" {
+			continue
+		}
+		for end := template + 1; end < len(js.tokens); end++ {
+			if js.tokens[end].kind != ";" {
+				continue
+			}
+			// Keep the helper tied to its source; only the ID and trailing
+			// rest parameter may be interpolated here.
+			text := js.text(js.tokens[template+1 : end])
+			base, ok := strings.CutSuffix(text, "${store.household.id}${rest}`")
+			if ok && len(base) > 3 && strings.HasPrefix(base, "`/") && strings.HasSuffix(base, "/") && browserRouteSegment.MatchString(base[2:len(base)-1]) {
+				return base[1:] + routeID, nil
+			}
+			break
+		}
+	}
+	return "", fmt.Errorf("%s: cannot resolve hpath definition", js.file)
+}
+
+func (js browserRouteSource) violations(routes map[string]bool, prefix, household string) []string {
+	var violations []string
+	for i, tok := range js.tokens {
+		switch tok.kind {
+		case "api", "publicApi", "admin", "adminRequest", "request":
+		default:
+			continue
+		}
+		if i+1 >= len(js.tokens) || js.tokens[i+1].kind != "(" || i > 0 && js.tokens[i-1].kind == "function" {
+			continue
+		}
+		line, col := browserCatchLocation(js.src[:tok.start])
+		where := fmt.Sprintf("%s:%d:%d: %s", js.file, line, col, tok.kind)
+		args := js.args(i + 1)
+		if len(args) >= 2 {
+			if js.forwards(i, tok.kind, args) {
+				continue
+			}
+			method, methodOK := routeQuoted(js.text(args[0]))
+			pathname, pathOK := js.pathname(args[1], i, household)
+			if methodOK && pathOK && strings.HasPrefix(pathname, "/") {
+				pathname, _, _ = strings.Cut(pathname, "?")
+				shape := method + " " + prefix + pathname
+				if !routes[shape] {
+					violations = append(violations, where+": NewRouter does not serve "+shape)
+				}
+				continue
+			}
+			where += fmt.Sprintf("(%s, %s)", js.text(args[0]), js.text(args[1]))
+		}
+		violations = append(violations, where+": cannot resolve API method/path")
+	}
+	return violations
+}
+
+func TestBrowserRoutesRejectDrift(t *testing.T) {
+	const getPending = "api('GET', `/households/${hid}/quests/pending`)"
+	const router = `package http
+func NewRouter() {
+	api.Handle("GET /api/v1/households/{householdID}/quests/pending", handler)
+	api.Handle("GET /api/v1/households/{householdID}/quests/{questID}", handler)
+	api.Handle("POST /api/v1/auth/refresh", handler)
+	api.Handle("POST /api/v1/households/{householdID}/quests/{questID}/done", handler)
+	api.Handle("GET /api/v1/households/{householdID}/family-members/{memberID}/reward-history", handler)
+	api.HandleFunc("/api/", notFound)
+}`
+	tests := []struct {
+		name, js, remove, want string
+	}{
+		{"valid", getPending, "", ""},
+		{"method", strings.Replace(getPending, "GET", "PUT", 1), "", "does not serve PUT"},
+		{"literal endpoint", strings.Replace(getPending, "pending", "pendng", 1), "", "does not serve GET"},
+		{"removed route not masked by ID", getPending, `api.Handle("GET /api/v1/households/{householdID}/quests/pending", handler)`, "does not serve GET"},
+		{"ID route", "api('GET', `/households/${hid}/quests/${q.id}`)", "", ""},
+		{"redirect", strings.Replace(getPending, "pending", "./pending", 1), "", "does not serve GET"},
+		{"unknown method", strings.Replace(getPending, "'GET'", "verb", 1), "", "cannot resolve"},
+		{"unknown path", "api('GET', buildPath())", "", "cannot resolve"},
+		{"refresh path", "request('POST', '/auth/refersh', {}, {})", "", "does not serve POST"},
+		{"quest action", "act((body) => api('POST', `/households/${h.id}/quests/${q.id}/finish`, body))", "", "does not serve POST"},
+		{"family read", "load(() => adminRequest('GET', `/households/${h.id}/family-members/${m.id}/rewards-history`))", "", "does not serve GET"},
+		{"ctx hpath", "ctx.admin('GET', ctx.hpath('/quests/pending'))", "", ""},
+		{"local alias", "function outer() { const base = `/households/${hid}/quests`; function inner() { api('GET', `${base}/pending`); } }", "", ""},
+		{"unrelated alias", "function one() { const base = `/households/${hid}/quests`; } function two() { api('GET', `${base}/pending`); }", "", "cannot resolve"},
+		{"nested query", "api('GET', `/households/${hid}/quests/pending?limit=100${offset ? `&offset=${offset}` : ''}`)", "", ""},
+		{"expression after query", "api('GET', `/households/${hid}/quests/pending?limit=100` + `/extra`)", "", "cannot resolve"},
+		{"query in alias", "const base = `/households/${hid}/quests/pending?limit=100`; api('GET', `${base}/extra`)", "", ""},
+		{"literal placeholder", "api('GET', '/households/{id}/quests/{id}')", "", "cannot resolve"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			routerSrc := router
+			if tc.remove != "" {
+				routerSrc = strings.Replace(router, tc.remove, "", 1)
+			}
+			routes, err := routerRouteShapes([]byte(routerSrc))
+			if err != nil {
+				t.Fatal(err)
+			}
+			js := newBrowserRouteSource("example.js", tc.js)
+			got := js.violations(routes, "/api/v1", "/households/{id}")
+			if tc.want == "" && len(got) != 0 || tc.want != "" && (len(got) != 1 || !strings.Contains(got[0], tc.want)) {
+				t.Fatalf("violations = %v, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBrowserRoutesMatchNewRouter(t *testing.T) {
+	src, err := os.ReadFile("../internal/http/router.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := routerRouteShapes(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(file string) browserRouteSource {
+		t.Helper()
+		src, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return newBrowserRouteSource(file, string(src))
+	}
+	household, err := read("app/js/grownups.js").householdPrefix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, root := range []string{"app/js", "static/js"} {
+		t.Run(root, func(t *testing.T) {
+			prefix, err := read(path.Join(root, "api.js")).prefix()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = fs.WalkDir(os.DirFS("."), root, func(file string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() && path.Ext(file) == ".js" {
+					for _, violation := range read(file).violations(routes, prefix, household) {
+						t.Error(violation)
+					}
+				}
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
