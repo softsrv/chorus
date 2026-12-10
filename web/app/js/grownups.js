@@ -444,14 +444,15 @@ function memberSheet(m, ctx, bday) {
 }
 
 function starsSheet(m, ctx) {
-  const amount = field('How many stars?', input({ type: 'number', inputMode: 'numeric', min: 1, max: 1000000, value: '5' }));
+  const amount = field('How many stars?', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_ADJUST_POINTS_MAGNITUDE, max: LIMITS.MAX_ADJUST_POINTS_MAGNITUDE, value: '5' }));
   const reason = field('Why? (optional)', input({ placeholder: 'e.g. Helped a neighbor' }));
   const give = h('button', { class: 'btn btn-mint', type: 'button', text: 'Give stars' });
   const take = h('button', { class: 'btn btn-coral', type: 'button', text: 'Take stars' });
   const send = (sign, btn) => busy(btn, async () => {
     amount.setError(''); reason.setError('');
     const n = Number(amount.querySelector('input').value);
-    if (!Number.isInteger(n) || n <= 0) { amount.setError('Use a whole number above 0.'); return; }
+    if (!Number.isInteger(n) || n < LIMITS.MIN_ADJUST_POINTS_MAGNITUDE) { amount.setError(`Use a whole number of at least ${LIMITS.MIN_ADJUST_POINTS_MAGNITUDE}.`); return; }
+    if (n > LIMITS.MAX_ADJUST_POINTS_MAGNITUDE) { amount.setError(`Use at most ${LIMITS.MAX_ADJUST_POINTS_MAGNITUDE} stars.`); return; }
     const why = goTrim(reason.querySelector('input').value);
     const problem = textProblem(why, LIMITS.MIN_ADJUST_REASON_RUNES, LIMITS.MAX_ADJUST_REASON_RUNES, 'Please add a reason.');
     reason.setError(problem);

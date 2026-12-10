@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buttons, click, installFetch, submit } from './harness.mjs';
 import { clearTokens } from '../app/js/api.js';
+import { LIMITS } from '../app/js/contract.gen.js';
 import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_MEMBER, familyRoutes, field, installFamilyBrowser } from './family-app-boot.mjs';
 
 const hp = '/households/h-1';
@@ -54,4 +55,32 @@ for (const c of cases) {
       assert.equal(name.getAttribute('aria-invalid'), null);
     });
   }
+}
+
+for (const [action, sign] of [['Give stars', 1], ['Take stars', -1]]) {
+  test(`${action}: accepts the adjustment cap but blocks larger amounts inline`, async () => {
+    const { $app } = installFamilyBrowser();
+    clearTokens();
+    const path = `${hp}/family-members/m-1/points-adjustments`;
+    const calls = installFetch({ ...familyRoutes(), [`POST ${path}`]: () => [200, FAMILY_MEMBER] });
+    await bootFamilyApp('#/grownups/family');
+    await click(buttons($app, 'Stars ±')[0]);
+    const wrap = field(document.body, 'How many stars?');
+    const amount = wrap.querySelector('input');
+    const error = wrap.querySelector('.field-error');
+    const button = buttons(document.body, action)[0];
+    const max = LIMITS.MAX_ADJUST_POINTS_MAGNITUDE;
+    const writes = () => calls.filter((req) => req.method === 'POST' && req.path !== '/auth/refresh');
+
+    amount.value = String(max + 1);
+    await click(button);
+    assert.equal(error.textContent, `Use at most ${max} stars.`);
+    assert.equal(amount.getAttribute('aria-invalid'), 'true');
+    assert.deepEqual(writes(), []);
+
+    amount.value = String(max);
+    await click(button);
+    assert.deepEqual(writes().map((req) => [req.path, req.body]), [[path, { points: sign * max, reason: '' }]]);
+    assert.equal(error.textContent, '');
+  });
 }
