@@ -31,6 +31,18 @@ type validQuest struct {
 	forMember     *uuid.UUID
 }
 
+// Shared bounds for the quest form (notes include the combined event text).
+const (
+	MinQuestNameRunes   = 1
+	MaxQuestNameRunes   = 200
+	MinQuestNotesRunes  = 0
+	MaxQuestNotesRunes  = 2000
+	MinQuestPoints      = 0
+	MinTeamworkBonus    = 0
+	MinQuestStreakBonus = 0
+	MinQuestAge         = 0
+)
+
 // validateQuest checks every field and reports each bad one: name 1-200
 // characters, points a whole number >= 0, repeat_days a whole number >= 1,
 // notes at most 2000 characters, teamwork_bonus a whole number >= 0 and
@@ -46,13 +58,13 @@ type validQuest struct {
 func validateQuest(in QuestInput, today time.Time, stored *db.HouseholdQuest) (validQuest, error) {
 	var v validator
 	out := validQuest{
-		name:          v.text("name", in.Name, 1, 200, false),
-		points:        v.intField("points", in.Points, 0, 0),
+		name:          v.text("name", in.Name, MinQuestNameRunes, MaxQuestNameRunes, false),
+		points:        v.intField("points", in.Points, MinQuestPoints, 0),
 		repeatDays:    v.intField("repeat_days", in.RepeatDays, 1, 1),
-		notes:         v.text("notes", in.Notes, 0, 2000, true),
+		notes:         v.text("notes", in.Notes, MinQuestNotesRunes, MaxQuestNotesRunes, true),
 		shareable:     in.Shareable,
-		teamworkBonus: v.intField("teamwork_bonus", in.TeamworkBonus, 0, 0),
-		streakBonus:   v.intField("streak_bonus", in.StreakBonus, 0, 0),
+		teamworkBonus: v.intField("teamwork_bonus", in.TeamworkBonus, MinTeamworkBonus, 0),
+		streakBonus:   v.intField("streak_bonus", in.StreakBonus, MinQuestStreakBonus, 0),
 		minAge:        optionalAge(&v, "min_age", in.MinAge),
 		maxAge:        optionalAge(&v, "max_age", in.MaxAge),
 	}
@@ -152,7 +164,7 @@ func optionalAge(v *validator, field string, f NumberField) pgtype.Int4 {
 	if !f.Set {
 		return pgtype.Int4{}
 	}
-	n := v.intField(field, f, 0, 0)
+	n := v.intField(field, f, MinQuestAge, 0)
 	if _, bad := v.fields[field]; bad {
 		return pgtype.Int4{}
 	}

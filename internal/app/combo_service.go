@@ -240,16 +240,23 @@ type validCombo struct {
 	questIDs    []uuid.UUID
 }
 
+// Shared bounds for the combo form.
+const (
+	MinComboNameRunes   = 1
+	MaxComboNameRunes   = 200
+	MinComboBonusPoints = 0
+)
+
 // validateCombo validates all fields of a combo at once and reports every problem:
 // name 1-200 characters after trimming, bonus_points a required whole number >= 0
 // fitting int32, and quest_ids at least two distinct IDs.
 func validateCombo(in ComboInput) (validCombo, error) {
 	var v validator
-	out := validCombo{name: v.text("name", in.Name, 1, 200, false)}
+	out := validCombo{name: v.text("name", in.Name, MinComboNameRunes, MaxComboNameRunes, false)}
 	if !in.BonusPoints.Set {
 		v.fail("bonus_points", "is required")
 	} else {
-		out.bonusPoints = v.intField("bonus_points", in.BonusPoints, 0, 0)
+		out.bonusPoints = v.intField("bonus_points", in.BonusPoints, MinComboBonusPoints, 0)
 	}
 
 	distinct := make([]uuid.UUID, 0, len(in.QuestIDs))

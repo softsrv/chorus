@@ -192,12 +192,15 @@ type AdjustPointsInput struct {
 	Reason string
 }
 
-// Bounds of an admin points adjustment.
+// Bounds of family member forms.
 const (
-	// maxAdjustPoints caps the size of one adjustment either way.
-	maxAdjustPoints = 1_000_000
-	// maxAdjustReasonLen is the longest reason, in characters.
-	maxAdjustReasonLen = 200
+	MinMemberNameRunes = 1
+	MaxMemberNameRunes = 50
+	// MinAdjustPointsMagnitude and MaxAdjustPointsMagnitude bound the size of one adjustment either way.
+	MinAdjustPointsMagnitude = 1
+	MaxAdjustPointsMagnitude = 1_000_000
+	MinAdjustReasonRunes     = 0
+	MaxAdjustReasonRunes     = 200
 	// defaultAdjustReason is stored when the admin leaves the reason blank.
 	defaultAdjustReason = "Adjusted by admin"
 )
@@ -205,7 +208,7 @@ const (
 // AdjustPoints adds or removes points for a member of the household and
 // records it in the member's history as an admin adjustment. Requires the
 // admin role and the admin PIN when one is set. Points must be a whole,
-// non-zero number of at most maxAdjustPoints either way; a blank reason is
+// non-zero number of at most MaxAdjustPointsMagnitude either way; a blank reason is
 // stored as defaultAdjustReason.
 //
 // One transaction locks the member row, checks the new total, and credits
@@ -226,14 +229,14 @@ func (s *FamilyService) AdjustPoints(ctx context.Context, userID, householdID, m
 		v.fail("points", "is required")
 	case p.Invalid:
 		v.fail("points", "must be a whole number")
-	case p.Value == 0:
+	case p.Value > -MinAdjustPointsMagnitude && p.Value < MinAdjustPointsMagnitude:
 		v.fail("points", "must not be 0")
-	case p.Value > maxAdjustPoints || p.Value < -maxAdjustPoints:
-		v.fail("points", fmt.Sprintf("must be at most %d either way", maxAdjustPoints))
+	case p.Value > MaxAdjustPointsMagnitude || p.Value < -MaxAdjustPointsMagnitude:
+		v.fail("points", fmt.Sprintf("must be at most %d either way", MaxAdjustPointsMagnitude))
 	default:
 		delta = int32(p.Value)
 	}
-	reason := v.text("reason", in.Reason, 0, maxAdjustReasonLen, false)
+	reason := v.text("reason", in.Reason, MinAdjustReasonRunes, MaxAdjustReasonRunes, false)
 	if err := v.err(); err != nil {
 		return Member{}, err
 	}
@@ -287,7 +290,7 @@ func (s *FamilyService) Create(ctx context.Context, userID, householdID uuid.UUI
 	}
 
 	var v validator
-	name := v.text("name", in.Name, 1, 50, false)
+	name := v.text("name", in.Name, MinMemberNameRunes, MaxMemberNameRunes, false)
 
 	var pinHash pgtype.Text
 	if in.PIN != "" {
@@ -330,7 +333,7 @@ func (s *FamilyService) Rename(ctx context.Context, userID, householdID, memberI
 	}
 
 	var v validator
-	name := v.text("name", in.Name, 1, 50, false)
+	name := v.text("name", in.Name, MinMemberNameRunes, MaxMemberNameRunes, false)
 	if err := v.err(); err != nil {
 		return Member{}, err
 	}
