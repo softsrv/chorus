@@ -115,6 +115,13 @@ Verify in Cloud Run that the chosen revision receives all traffic, then smoke-te
 
 The pre-deploy migration job `chorus-migrate` runs the selected image's `app migrate` before replacing the service. It only migrates up: if the database is at a version that the earlier image (or a revert build) doesn't embed, golang-migrate cannot find that version and the deploy fails before service replacement. Keep traffic on the known-good revision; if redeployment is necessary, roll the schema down safely before re-running the earlier deploy or merging a revert that removes migrations.
 
+**Step the production schema down only if needed for redeployment.**
+
+1. Coordinate so no deploy or other migration runs during the rollback. Verify that the known-good revision is serving all traffic. Check out the bad release's commit so the applied migration files are present. Set `DATABASE_URL` securely and verify it points to the production database used by `chorus-migrate`.
+2. Run `make migrate-status` and record the current version. Choose the intended clean version from the migration files in the earlier image's source commit (or the proposed revert): it should match that build's latest migration so its pre-deploy job won't reapply a withdrawn change. Review the `.down.sql` for every step to that version. Confirm the revision serving traffic can still read and write correctly throughout the rollback and that the earlier build can use the final schema. If not, fix forward without stopping the service.
+3. Before changing the schema, take a production backup and verify it is recoverable. This repository does not prescribe a production backup process. Do not proceed without a verified recoverable backup.
+4. Before each step, use `make migrate-status` to confirm the expected clean version. Run `make migrate-down` once, then run `make migrate-status` again to verify that the database is clean at the expected previous version. Repeat one step at a time, stopping at the intended clean version. Only then redeploy the earlier SHA or merge the checked revert, and verify traffic and health as above.
+
 **Failed pre-deploy migration: don't shift traffic.** The service was not replaced and the existing revision is still serving. Check the migration job logs and follow the dirty-version recovery in [Migrations](#migrations) if the version is dirty. That's schema repair, not rollback of a deployed release.
 
 ## Review
