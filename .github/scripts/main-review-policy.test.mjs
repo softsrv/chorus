@@ -362,14 +362,13 @@ function assertWorkflow(workflow) {
 }
 
 it('main-review-policy is unconditional and outside the required CI and shipping graph', () => {
-  let version;
-  try {
-    version = execFileSync('yq', ['--version'], { encoding: 'utf8' });
-  } catch {
-    assert.fail('make test-ci-scripts requires Mike Farah yq v4 on PATH');
-  }
-  assert.match(version, /\(https:\/\/github\.com\/mikefarah\/yq\/?\)\s+version v4\./, 'make test-ci-scripts requires Mike Farah yq v4');
-  const workflow = JSON.parse(execFileSync('yq', ['-o=json', '.', '../workflows/ci.yml'], {
+  const yq = fileURLToPath(new URL('../../bin/yq', import.meta.url));
+  assert.equal(process.env.YQ, yq, 'run make test-ci-scripts to install and use the pinned yq in ./bin');
+  const release = process.env.YQ_VERSION ?? '';
+  assert.match(release, /^4\.\d+\.\d+$/, 'Make must supply the exact pinned yq v4 release');
+  const version = execFileSync(yq, ['--version'], { encoding: 'utf8' });
+  assert.equal(version.trim(), `yq (https://github.com/mikefarah/yq/) version v${release}`);
+  const workflow = JSON.parse(execFileSync(yq, ['-o=json', '.', '../workflows/ci.yml'], {
     cwd: new URL('.', import.meta.url), encoding: 'utf8',
   }));
   assertWorkflow(workflow);

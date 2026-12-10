@@ -15,10 +15,10 @@ make app              # Just the app container, foreground, hot reload (Ctrl-C s
 make run              # One-off app container without hot reload
 make test             # Unit tests (-race)
 make test-js          # Web client unit tests (runs node --test over every web/jstest/*.test.mjs; needs Node 22+)
-make test-ci-scripts   # Offline CI script tests (needs Node 22+ and Mike Farah yq v4 on PATH)
+make test-ci-scripts   # Needs Node 22+; verifies pinned yq in ./bin (sha256sum or shasum), downloads via curl if needed
 make test-integration # Migrates chorus_test, runs round-trip test, then runs integration tests
 make test-system      # Migrates chorus_test, builds the stylesheet (make tailwind; needs tailwindcss), runs system tests against the built binary
-make test-system-image # Runs system tests against the built Docker image (Linux-only: host networking)
+make test-system-image # Migrates chorus_test, builds chorus:systest, and tests the image (Linux-only: host networking)
 make boundaries       # Boundary check (internal/archtest)
 # File length: no hand-written Go file (production or test, any build tag) may exceed 1000 lines; generated files are skipped.
 #   Owned by TestGoFilesStayUnderBar (internal/archtest/filelength_test.go), which runs under `go test ./...` (CI unit job), not `make boundaries`.
@@ -48,7 +48,7 @@ Test fixtures and configuration must use obviously fake values or be allowlisted
 
 Single test: `go test -tags integration -run TestAPI_EndToEnd ./internal/http/` (needs `TEST_DATABASE_URL` in the environment, e.g. `TEST_DATABASE_URL=postgres://chorus:chorus@localhost:5433/chorus_test?sslmode=disable`; the Makefile defaults it to that).
 
-Tests are hermetic: in the internal/http and internal/app test binaries, internal/testnet.RefuseExternal makes http.DefaultTransport refuse non-loopback hosts; it does not cover non-HTTP dials (SMTP, the database) or http.Clients given their own Transport; and a new outbound client must take its endpoint from config and be pointed at an httptest fake (or a capture mailer) in tests. System tests (`systest`) exec the real binary (or Docker image) over loopback HTTP, real SMTP to an in-test capture server and real Postgres, with no external network and no Google. CI runs system tests before any image build or push. Image mode is Linux-only (host networking).
+Tests are hermetic: in the internal/http and internal/app test binaries, internal/testnet.RefuseExternal makes http.DefaultTransport refuse non-loopback hosts; it does not cover non-HTTP dials (SMTP, the database) or http.Clients given their own Transport; and a new outbound client must take its endpoint from config and be pointed at an httptest fake (or a capture mailer) in tests. System tests (`systest`) exec the real binary (or Docker image) over loopback HTTP, real SMTP to an in-test capture server and real Postgres, with no external network and no Google. Both CI image jobs run `make test-system-image` and test the SHA-tagged image. The PR image job builds and tests alongside the required checks without publishing. On pushes to `main`, the image job waits for `ci` and publishes only after the image tests pass. Image mode is Linux-only (host networking).
 
 Local stack (`docker-compose.yml`): the app runs in the `app` container (dev image `deploy/dev.Dockerfile`, Go + air, repo bind-mounted at `/src`) on http://localhost:8080 (compose fixes `PORT=8080` and publishes that port). The app reads the bind-mounted `.env` itself (`ENV_FILE=/src/.env`); compose has no `env_file`. It reaches `postgres` and `smtp4dev` by service name over the internal `backend` network; compose overrides `DATABASE_URL`/`SMTP_HOST`/`SMTP_PORT` for it, so `.env` keeps host-side values. Published to the host (127.0.0.1 only): Postgres on `:5433` (databases `chorus` and `chorus_test`, used by host-side migrate and integration tests) and the smtp4dev web UI at http://localhost:5080, where verification and reset emails land. smtp4dev's SMTP port is not published.
 
