@@ -9,6 +9,7 @@
 // make two pages of problems (worksheet.js), look them over and print them.
 // It runs entirely in the browser: no API calls.
 import { ApiError } from './api.js';
+import { LIMITS } from './contract.gen.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { avatar, confirmSheet, errorText, toast } from './ui.js';
 import { store } from './store.js';
@@ -65,8 +66,8 @@ function wordOfTheDayTool(ctx, saved, bdays) {
     kidsErr);
   kids.setError = (msg) => { kidsErr.textContent = msg || ''; };
 
-  const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: 0, step: 1, value: String(saved.enabled ? saved.points : 5) }));
-  const streak = field('Streak bonus', input({ type: 'number', inputMode: 'numeric', min: 0, step: 1, value: String(saved.enabled ? saved.streak_bonus : 2) }), 'Extra stars from the 3rd day in a row.');
+  const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_WORD_OF_THE_DAY_POINTS, step: 1, value: String(saved.enabled ? saved.points : 5) }));
+  const streak = field('Streak bonus', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS, step: 1, value: String(saved.enabled ? saved.streak_bonus : 2) }), 'Extra stars from the 3rd day in a row.');
   const options = h('div', { class: 'stack' }, kids, h('div', { class: 'grid-2' }, points, streak));
   const sync = () => options.classList.toggle('hidden', !onBox.checked);
   onBox.addEventListener('change', sync);

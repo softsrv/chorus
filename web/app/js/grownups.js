@@ -1,11 +1,13 @@
 import { ApiError, api, session } from './api.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { avatar, brand, confirmSheet, empty, errorText, loading, pinPad, sectionHead, sheet, toast } from './ui.js';
-import { addDays, ageRangeText, agoText, comboQuests, dateRangeText, eventWindowText, formatQuestNotes, forMemberPlan, isEvent, localToday, parseAgeLimit, parseQuestNotes, plural, questIcon, questNotesLength, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
+import { addDays, ageRangeText, agoText, comboQuests, dateRangeText, eventWindowText, formatQuestNotes, forMemberPlan, goTrim, isEvent, localToday, parseAgeLimit, parseQuestNotes, plural, questIcon, questNotesLength, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
 import { adminHeaders, memberById, store } from './store.js';
 import { signOut } from './auth.js';
 import { go } from './nav.js';
 import { toolsTab } from './tools.js';
+import { LIMITS } from './contract.gen.js';
+import { textProblem } from './form-limits.js';
 
 const TABS = [
   ['approvals', '✅', 'Approvals'],
@@ -294,9 +296,6 @@ function vacationsSection(trips, today, ctx) {
   return h('section', { class: 'stack' }, head, h('div', { class: 'gu-list' }, rows));
 }
 
-const MAX_TRIP_DAYS = 90;
-const MAX_LEAD_DAYS = 365;
-
 function vacationSheet(today, ctx) {
   // Who's going: one big toggle per kid, all picked to start (families mostly
   // travel together), plus a shortcut to flip everyone.
@@ -317,8 +316,8 @@ function vacationSheet(today, ctx) {
     h('div', { class: 'pick-list' }, toggles.map((t) => t.b)),
     whoErr);
 
-  const startIn = input({ type: 'date', value: today, min: today, max: addDays(today, MAX_LEAD_DAYS), required: true });
-  const endIn = input({ type: 'date', value: addDays(today, 6), min: today, required: true });
+  const startIn = input({ type: 'date', value: today, min: today, max: addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS), required: true });
+  const endIn = input({ type: 'date', value: addDays(today, Math.min(7, LIMITS.MAX_VACATION_DAYS) - 1), min: today, required: true });
   const start = field('First day away', startIn);
   const end = field('Last day away', endIn);
   const summary = h('p', { class: 'form-note', attrs: { 'aria-live': 'polite' } });
@@ -336,10 +335,10 @@ function vacationSheet(today, ctx) {
     for (const { m, b } of toggles) b.setAttribute('aria-pressed', String(picked.has(m.id)));
     all.textContent = picked.size === store.members.length ? 'Clear all' : 'Pick everyone';
     if (picked.size) whoErr.textContent = '';
-    // Keep the end on or after the start, and inside the 90-day limit.
+    // The trip length includes both the start and end days.
     if (startIn.value) {
       endIn.min = startIn.value;
-      endIn.max = addDays(startIn.value, MAX_TRIP_DAYS - 1);
+      endIn.max = addDays(startIn.value, LIMITS.MAX_VACATION_DAYS - 1);
       if (endIn.value && endIn.value < startIn.value) endIn.value = startIn.value;
     }
     const days = tripDays(startIn.value, endIn.value);
@@ -357,8 +356,8 @@ function vacationSheet(today, ctx) {
     start.setError(''); end.setError(''); whoErr.textContent = '';
     let bad = false;
     if (!picked.size) { whoErr.textContent = 'Pick at least one kid.'; bad = true; }
-    if (!startIn.value) { start.setError('Pick the first day.'); bad = true; } else if (startIn.value < today) { start.setError('Pick today or a later day.'); bad = true; } else if (startIn.value > addDays(today, MAX_LEAD_DAYS)) { start.setError('Pick a day within the next year.'); bad = true; }
-    if (!endIn.value) { end.setError('Pick the last day.'); bad = true; } else if (startIn.value && endIn.value < startIn.value) { end.setError('The last day can’t be before the first.'); bad = true; } else if (tripDays(startIn.value, endIn.value) > MAX_TRIP_DAYS) { end.setError(`A vacation can be up to ${MAX_TRIP_DAYS} days.`); bad = true; }
+    if (!startIn.value) { start.setError('Pick the first day.'); bad = true; } else if (startIn.value < today) { start.setError('Pick today or a later day.'); bad = true; } else if (startIn.value > addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)) { start.setError(`Pick a day within the next ${plural(LIMITS.MAX_VACATION_LEAD_DAYS, 'day')}.`); bad = true; }
+    if (!endIn.value) { end.setError('Pick the last day.'); bad = true; } else if (startIn.value && endIn.value < startIn.value) { end.setError('The last day can’t be before the first.'); bad = true; } else if (tripDays(startIn.value, endIn.value) > LIMITS.MAX_VACATION_DAYS) { end.setError(`A vacation can be up to ${plural(LIMITS.MAX_VACATION_DAYS, 'day')}.`); bad = true; }
     if (bad) return;
     try {
       await admin('POST', hpath('/vacations'), { start_date: startIn.value, end_date: endIn.value, member_ids: [...picked] });
@@ -390,7 +389,7 @@ const pinInput = () => input({ class: 'input pin-input', type: 'text', inputMode
 // the birthdays list; undefined (that list failed to load) hides the field so
 // a save cannot clear a birthday the sheet never saw.
 function memberSheet(m, ctx, bday) {
-  const name = field('Name', input({ value: m?.name || '', maxLength: 100, autocomplete: 'off', placeholder: 'e.g. Sam' }));
+  const name = field('Name', input({ value: m?.name || '', autocomplete: 'off', placeholder: 'e.g. Sam' }));
   const today = localToday(store.household?.timezone);
   const bdayIn = input({ type: 'date', value: bday?.birthday || '', max: today });
   const birthday = (!m || bday) && field('Birthday (optional)', bdayIn, 'Lets you make quests for certain ages, and older kids earn more stars. Only grown-ups see it.');
@@ -403,10 +402,11 @@ function memberSheet(m, ctx, bday) {
 
   async function send() {
     name.setError(''); pin.setError(''); if (birthday) birthday.setError('');
-    const n = name.querySelector('input').value.trim();
+    const n = goTrim(name.querySelector('input').value);
     const p = pin.querySelector('input').value.trim();
     const bd = birthday ? bdayIn.value : '';
-    if (!n) { name.setError('Please add a name.'); return; }
+    const problem = (!m || n !== m.name) && textProblem(n, LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES, 'Please add a name.');
+    if (problem) { name.setError(problem); return; }
     if (birthday && bdayIn.validity?.badInput) { birthday.setError('Pick a full date.'); return; }
     if (bd > today) { birthday.setError('A birthday can’t be in the future.'); return; }
     if (p && !/^\d{4}$/.test(p)) { pin.setError('Use exactly 4 digits.'); return; }
@@ -441,16 +441,21 @@ function memberSheet(m, ctx, bday) {
 }
 
 function starsSheet(m, ctx) {
-  const amount = field('How many stars?', input({ type: 'number', inputMode: 'numeric', min: 1, max: 1000000, value: '5' }));
-  const reason = field('Why? (optional)', input({ maxLength: 200, placeholder: 'e.g. Helped a neighbor' }));
+  const amount = field('How many stars?', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_ADJUST_POINTS_MAGNITUDE, max: LIMITS.MAX_ADJUST_POINTS_MAGNITUDE, value: '5' }));
+  const reason = field('Why? (optional)', input({ placeholder: 'e.g. Helped a neighbor' }));
   const give = h('button', { class: 'btn btn-mint', type: 'button', text: 'Give stars' });
   const take = h('button', { class: 'btn btn-coral', type: 'button', text: 'Take stars' });
   const send = (sign, btn) => busy(btn, async () => {
-    amount.setError('');
+    amount.setError(''); reason.setError('');
     const n = Number(amount.querySelector('input').value);
-    if (!Number.isInteger(n) || n <= 0) { amount.setError('Use a whole number above 0.'); return; }
+    if (!Number.isInteger(n) || n < LIMITS.MIN_ADJUST_POINTS_MAGNITUDE) { amount.setError(`Use a whole number of at least ${LIMITS.MIN_ADJUST_POINTS_MAGNITUDE}.`); return; }
+    if (n > LIMITS.MAX_ADJUST_POINTS_MAGNITUDE) { amount.setError(`Use at most ${LIMITS.MAX_ADJUST_POINTS_MAGNITUDE} stars.`); return; }
+    const why = goTrim(reason.querySelector('input').value);
+    const problem = textProblem(why, LIMITS.MIN_ADJUST_REASON_RUNES, LIMITS.MAX_ADJUST_REASON_RUNES, 'Please add a reason.');
+    reason.setError(problem);
+    if (problem) return;
     try {
-      const res = await admin('POST', hpath(`/family-members/${m.id}/points-adjustments`), { points: sign * n, reason: reason.querySelector('input').value.trim() });
+      const res = await admin('POST', hpath(`/family-members/${m.id}/points-adjustments`), { points: sign * n, reason: why });
       toast(`${m.name} now has ${plural(res.points, 'star')}.`, 'good');
       s.close();
       ctx.rerender();
@@ -593,8 +598,8 @@ function combosSection(combos, quests, ctx) {
 }
 
 function comboSheet(c, quests, ctx) {
-  const name = field('Combo name', input({ value: c?.name || '', maxLength: 200, placeholder: 'e.g. Morning routine' }));
-  const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(c?.bonus_points ?? 10) }), 'Extra stars for doing every quest in the combo on the same day, for a 5-year-old. Older kids earn more.');
+  const name = field('Combo name', input({ value: c?.name || '', placeholder: 'e.g. Morning routine' }));
+  const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_COMBO_BONUS_POINTS, value: String(c?.bonus_points ?? 10) }), 'Extra stars for doing every quest in the combo on the same day, for a 5-year-old. Older kids earn more.');
   // Which quests: one toggle per household quest, the combo's own picked.
   const picked = new Set(comboQuests(c, quests).quests.map((q) => q.id));
   const toggles = quests.map((q) => {
@@ -623,8 +628,11 @@ function comboSheet(c, quests, ctx) {
   async function send() {
     Object.values(fields).forEach((f) => f.setError(''));
     if (picked.size < 2) { which.setError('Pick at least two quests.'); return; }
+    const n = goTrim(name.querySelector('input').value);
+    const problem = textProblem(n, LIMITS.MIN_COMBO_NAME_RUNES, LIMITS.MAX_COMBO_NAME_RUNES, 'Please add a combo name.');
+    if (problem) { name.setError(problem); return; }
     const body = {
-      name: name.querySelector('input').value.trim(),
+      name: n,
       bonus_points: Number(bonus.querySelector('input').value),
       // Household order, not tap order, so the list reads the same everywhere.
       quest_ids: quests.filter((q) => picked.has(q.id)).map((q) => q.id),
@@ -666,8 +674,8 @@ const AGE_STARS_HINT = 'What a 5-year-old earns. Each year older earns 10% more,
 const REPEATS = [[1, 'Every day'], [2, 'Every 2 days'], [3, 'Every 3 days'], [7, 'Every week'], [14, 'Every 2 weeks'], [30, 'Every month']];
 
 function questSheet(q, ctx) {
-  const name = field('Quest name', input({ value: q?.name || '', maxLength: 200, placeholder: 'e.g. Feed the cat' }));
-  const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(q?.points ?? 5) }), AGE_STARS_HINT);
+  const name = field('Quest name', input({ value: q?.name || '', placeholder: 'e.g. Feed the cat' }));
+  const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_POINTS, value: String(q?.points ?? 5) }), AGE_STARS_HINT);
   const repeatSel = h('select', { class: 'input' }, REPEATS.map(([d, label]) => h('option', { value: String(d), text: label })));
   if (q && !REPEATS.some(([d]) => d === q.repeat_days)) repeatSel.append(h('option', { value: String(q.repeat_days), text: repeatText(q.repeat_days) }));
   repeatSel.value = String(q?.repeat_days ?? 1);
@@ -675,7 +683,7 @@ function questSheet(q, ctx) {
   // An event's notes text is a description plus a Rewards list; the form shows
   // them apart. A normal quest's notes stay one text, whatever they hold.
   const seed = isEvent(q) ? parseQuestNotes(q.notes) : { description: q?.notes || '', rewards: [] };
-  const notesArea = h('textarea', { class: 'input', maxLength: 2000, value: seed.description, placeholder: 'Tips for doing it well' });
+  const notesArea = h('textarea', { class: 'input', value: seed.description, placeholder: 'Tips for doing it well' });
   const notes = field('Notes (optional)', notesArea);
   const notesLabel = notes.querySelector('label');
   const rewardInputs = [];
@@ -694,10 +702,10 @@ function questSheet(q, ctx) {
   addBtn.addEventListener('click', () => addReward());
   const rewards = h('div', { class: 'field' }, h('label', { text: 'Rewards (optional)' }), rewardList, addBtn);
   const rewardValues = () => rewardInputs.map((i) => i.value);
-  const streak = field('Streak bonus (optional)', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(q?.streak_bonus ?? 0) }), 'Extra stars from the 3rd time in a row.');
+  const streak = field('Streak bonus (optional)', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_STREAK_BONUS, value: String(q?.streak_bonus ?? 0) }), 'Extra stars from the 3rd time in a row.');
   const shareBox = h('input', { type: 'checkbox', checked: Boolean(q?.shareable) });
   const shareable = h('label', { class: 'check' }, shareBox, 'Team quest (kids can do it together)');
-  const teamwork = field('Teamwork bonus', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(q?.teamwork_bonus ?? 0) }), 'Extra stars each teammate gets.');
+  const teamwork = field('Teamwork bonus', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_TEAMWORK_BONUS, value: String(q?.teamwork_bonus ?? 0) }), 'Extra stars each teammate gets.');
   // Just for: each picked kid gets their own copy that only they see and
   // can pick. A team quest is for everyone, so the two exclude each other.
   const picked = new Set(q?.for_member_id ? [q.for_member_id] : []);
@@ -766,7 +774,7 @@ function questSheet(q, ctx) {
   eventBox.addEventListener('change', syncEvent);
   syncEvent();
   // Age range: both ends inclusive, a blank end is no limit.
-  const ageIn = (v) => input({ type: 'number', inputMode: 'numeric', min: 0, max: 999, step: 1, value: v == null ? '' : String(v), placeholder: 'Any' });
+  const ageIn = (v) => input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_AGE, max: 999, step: 1, value: v == null ? '' : String(v), placeholder: 'Any' });
   const minIn = ageIn(q?.min_age);
   const maxIn = ageIn(q?.max_age);
   const minAge = field('Youngest age', minIn);
@@ -787,23 +795,32 @@ function questSheet(q, ctx) {
     const isEv = eventBox.checked;
     const start = startIn.value;
     if (isEv && !start) { eventStart.setError('Pick the first day.'); return; }
-    if (isEv && questNotesLength(notesArea.value, rewardValues()) > 2000) {
-      notes.setError('Description and rewards are too long: 2000 characters at most.');
+    const plainNotes = goTrim(notesArea.value);
+    if (isEv && questNotesLength(notesArea.value, rewardValues()) > LIMITS.MAX_QUEST_NOTES_RUNES) {
+      notes.setError(`Description and rewards are too long: ${LIMITS.MAX_QUEST_NOTES_RUNES} characters at most.`);
       return;
     }
-    const ageOf = (inp) => (inp.validity?.badInput ? undefined : parseAgeLimit(inp.value));
+    const notesProblem = !isEv && textProblem(plainNotes, LIMITS.MIN_QUEST_NOTES_RUNES, LIMITS.MAX_QUEST_NOTES_RUNES, 'Please add notes.');
+    if (notesProblem) { notes.setError(notesProblem); return; }
+    const ageOf = (inp) => {
+      const age = inp.validity?.badInput ? undefined : parseAgeLimit(inp.value);
+      return age !== null && age < LIMITS.MIN_QUEST_AGE ? undefined : age;
+    };
     const lo = ageOf(minIn);
     const hi = ageOf(maxIn);
     if (lo === undefined) minAge.setError('Use a whole number, like 8.');
     if (hi === undefined) maxAge.setError('Use a whole number, like 12.');
     if (lo === undefined || hi === undefined) return;
     if (lo !== null && hi !== null && lo > hi) { maxAge.setError('The oldest age can’t be below the youngest.'); return; }
+    const n = goTrim(name.querySelector('input').value);
+    const nameProblem = textProblem(n, LIMITS.MIN_QUEST_NAME_RUNES, LIMITS.MAX_QUEST_NAME_RUNES, 'Please add a quest name.');
+    if (nameProblem) { name.setError(nameProblem); return; }
     const body = {
-      name: name.querySelector('input').value.trim(),
+      name: n,
       points: num(points),
       // An event never repeats and has no streak, whatever the hidden fields hold.
       repeat_days: isEv ? 1 : num(repeat),
-      notes: isEv ? formatQuestNotes(notesArea.value, rewardValues()) : notesArea.value.trim(),
+      notes: isEv ? formatQuestNotes(notesArea.value, rewardValues()) : plainNotes,
       streak_bonus: isEv ? 0 : num(streak),
       shareable: shareBox.checked,
       teamwork_bonus: shareBox.checked ? num(teamwork) : 0,
@@ -878,15 +895,18 @@ async function rewardsTab(ctx) {
 }
 
 function rewardSheet(r, ctx) {
-  const description = field('Reward', input({ value: r?.description || '', maxLength: 200, placeholder: 'e.g. Pizza night' }));
-  const cost = field('Costs (stars)', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(r?.cost ?? 50) }));
+  const description = field('Reward', input({ value: r?.description || '', placeholder: 'e.g. Pizza night' }));
+  const cost = field('Costs (stars)', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_REWARD_COST, value: String(r?.cost ?? 50) }));
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: r ? 'Save reward' : 'Add reward' });
   const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, description, cost, save);
   const s = sheet({ title: r ? 'Edit reward' : 'New reward', body: form });
   description.querySelector('input').focus();
   async function send() {
     description.setError(''); cost.setError('');
-    const body = { description: description.querySelector('input').value.trim(), cost: Number(cost.querySelector('input').value) };
+    const text = goTrim(description.querySelector('input').value);
+    const problem = textProblem(text, LIMITS.MIN_REWARD_DESCRIPTION_RUNES, LIMITS.MAX_REWARD_DESCRIPTION_RUNES, 'Please add a reward.');
+    if (problem) { description.setError(problem); return; }
+    const body = { description: text, cost: Number(cost.querySelector('input').value) };
     try {
       if (r) await admin('PUT', hpath(`/rewards/${r.id}`), body);
       else await admin('POST', hpath('/rewards'), body);
@@ -905,7 +925,7 @@ function rewardSheet(r, ctx) {
 // ── Settings ──────────────────────────────────────────────────────────────
 async function settingsTab(ctx) {
   const hh = store.household;
-  const name = field('Household name', input({ value: hh.name, maxLength: 200 }));
+  const name = field('Household name', input({ value: hh.name }));
   const zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
   const tzSel = h('select', { class: 'input' }, [...new Set([hh.timezone, 'UTC', ...zones])].map((z) => h('option', { value: z, text: z.replace(/_/g, ' ') })));
   tzSel.value = hh.timezone;
@@ -914,9 +934,12 @@ async function settingsTab(ctx) {
   const hhForm = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => {
     e.preventDefault();
     busy(saveHh, async () => {
-      name.setError('');
+      const n = goTrim(name.querySelector('input').value);
+      const problem = textProblem(n, LIMITS.MIN_HOUSEHOLD_NAME_RUNES, LIMITS.MAX_HOUSEHOLD_NAME_RUNES, 'Please add a household name.');
+      name.setError(problem);
+      if (problem) return;
       try {
-        store.household = { ...hh, ...(await admin('PUT', hpath(), { name: name.querySelector('input').value.trim(), timezone: tzSel.value })) };
+        store.household = { ...hh, ...(await admin('PUT', hpath(), { name: n, timezone: tzSel.value })) };
         toast('Saved!', 'good');
         ctx.rerender();
       } catch (err) {

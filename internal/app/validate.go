@@ -90,9 +90,15 @@ func signupTimezone(tz string) pgtype.Text {
 	return pgtype.Text{String: tz, Valid: true}
 }
 
+// Display name bounds after trimming.
+const (
+	MinDisplayNameRunes = 1
+	MaxDisplayNameRunes = 50
+)
+
 // displayName validates and normalizes a user's display name.
 func (v *validator) displayName(s string) string {
-	return v.text("display_name", s, 1, 50, false)
+	return v.text("display_name", s, MinDisplayNameRunes, MaxDisplayNameRunes, false)
 }
 
 // intField checks a numeric request field: absent gives def; present it must

@@ -30,3 +30,63 @@ on `window`, `self` and `globalThis` with a file and line. This covers dotted,
 optional and computed access, including in template substitutions. It is a
 token check, not a parser or an analysis of dynamic keys, escaped spellings,
 or reflective data flow. Comments and literal text alone are not accesses.
+
+## API field spellings
+
+`go test ./web -run '^TestBrowserAPIField'` checks the embedded `.js` files
+under `app/js` and `static/js` against `API_FIELDS` in `app/js/contract.gen.js`.
+It reports the client file (relative to `web/`), line, byte column and unknown
+field. The default Go test suite runs this check in CI for both clients.
+
+The guard checks lowercase snake_case dotted and optional selectors and
+explicit `key:` or `'key':` spellings. In both `api.js` files it also checks
+selectors on the `t`, `body` and `data` receivers for token and error fields.
+This is a spelling inventory, not an endpoint schema: it does not check
+computed keys, shorthand properties, escaped spellings, other single-word
+names or test fixtures. Open validation map lookups are not wire declarations;
+any exception for an explicit access or client-only key is tied to its file
+and token sequence in `contract_guard_test.go`.
+
+After changing a Go JSON field declaration, regenerate the inventory from the
+repository root with:
+
+```sh
+UPDATE_CONTRACT=1 go test ./internal/http/handlers -run '^TestAPIContractFresh$' -count=1
+```
+
+## API routes
+
+`go test ./web -run '^TestBrowserRoutes'` compares direct `api`, `publicApi`,
+`admin`, `ctx.admin`, `adminRequest`, and `request` calls in both browser
+clients with `NewRouter`'s API mux registrations and its outer `/api/` mount,
+including both refresh calls and the prefixes used at `fetch`. The check
+reports the source location and rejects unresolved methods and paths. Use
+literal methods and written-out endpoint paths, including inside deferred
+callbacks, rather than computing an endpoint suffix from a button action.
+
+The guard understands literal and template paths, the grown-ups' `hpath`
+helper (also passed to tools as `ctx.hpath`), and block-local `const base`
+and `const path` aliases. Within a checked alias's declaring block, the alias
+name is reserved for direct route reads and template interpolations; another
+use makes the alias unresolved rather than risking a shadowed binding. The
+check ignores query text and treats `hid`, `cid`, and `.id`/`.completion_id`
+member chains (optionally URL encoded) as ID segments.
+Literal segments must match literal Go segments: catch-alls, redirects and ID
+wildcards cannot stand in for an endpoint. This is a source check of named
+calls, not general JavaScript data-flow analysis or a test of authentication.
+
+## Form limits
+
+The handler-side freshness test also checks `LIMITS`; use the same regeneration
+command after changing a Go validation bound. `go test ./web -run
+'^TestBrowserFormLimit'` checks the mapped app input and submit expressions for
+exact references to the imported keys. An equal-valued literal or a different
+key does not count. The `/dev/` client does not import app assets: its adjustment
+amount minimum and reason length are checked against the generated values.
+
+Both clients are scanned for direct numeric `minLength`/`maxLength` values
+(including quoted attributes). The unchanged PIN and password attributes, the
+client-only worksheet title cap, and the checked dev reason mirror are allowed
+only at their listed sites. The quest age picker’s upper cap and worksheet
+numeric limits are client policy; the birthday hint uses the household date.
+This is a source guard, not a general check of computed JavaScript bounds.

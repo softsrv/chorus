@@ -54,10 +54,10 @@ func agePointsPercent(birthday pgtype.Date, day time.Time) int32 {
 	}
 }
 
-// scaleAgePoints is points at percent, rounded to the nearest whole star
+// ScaleAgePoints is points at percent, rounded to the nearest whole star
 // with halves rounded up (15 at 110% is 17). points and percent are never
 // negative. The result is int64 so the caller can refuse one past int32.
-func scaleAgePoints(points, percent int32) int64 {
+func ScaleAgePoints(points, percent int32) int64 {
 	return (int64(points)*int64(percent) + 50) / 100
 }
 

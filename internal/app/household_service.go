@@ -136,15 +136,18 @@ func provisionFirstHousehold(ctx context.Context, pool pgxBeginner, q *db.Querie
 	return nil
 }
 
-// maxHouseholdNameRunes is the households.name limit (validateHousehold).
-const maxHouseholdNameRunes = 100
+// Household name bounds after trimming.
+const (
+	MinHouseholdNameRunes = 1
+	MaxHouseholdNameRunes = 100
+)
 
 // defaultHouseholdName is the name of a household created at first sign-in:
 // "<display name>'s household", cut to the household name limit in runes.
 func defaultHouseholdName(displayName string) string {
 	runes := []rune(displayName + "'s household")
-	if len(runes) > maxHouseholdNameRunes {
-		runes = runes[:maxHouseholdNameRunes]
+	if len(runes) > MaxHouseholdNameRunes {
+		runes = runes[:MaxHouseholdNameRunes]
 	}
 	return string(runes)
 }
@@ -259,7 +262,7 @@ func requireAdminPin(ctx context.Context, q *db.Queries, userID, householdID uui
 
 func validateHousehold(in HouseholdInput) (HouseholdInput, error) {
 	var v validator
-	in.Name = v.text("name", in.Name, 1, 100, false)
+	in.Name = v.text("name", in.Name, MinHouseholdNameRunes, MaxHouseholdNameRunes, false)
 	if in.Timezone == "" {
 		in.Timezone = "UTC"
 	}

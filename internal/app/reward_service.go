@@ -149,16 +149,23 @@ type validReward struct {
 	cost        int32
 }
 
+// Shared bounds for the reward form.
+const (
+	MinRewardDescriptionRunes = 1
+	MaxRewardDescriptionRunes = 200
+	MinRewardCost             = 0
+)
+
 // validateReward checks every field and reports each bad one: description
 // 1-200 characters after trimming, cost a required whole number >= 0 that
 // fits the column.
 func validateReward(in RewardInput) (validReward, error) {
 	var v validator
-	out := validReward{description: v.text("description", in.Description, 1, 200, false)}
+	out := validReward{description: v.text("description", in.Description, MinRewardDescriptionRunes, MaxRewardDescriptionRunes, false)}
 	if !in.Cost.Set {
 		v.fail("cost", "is required")
 	} else {
-		out.cost = v.intField("cost", in.Cost, 0, 0)
+		out.cost = v.intField("cost", in.Cost, 0, MinRewardCost)
 	}
 	return out, v.err()
 }

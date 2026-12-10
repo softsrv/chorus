@@ -31,7 +31,12 @@ const rewardRows = (s) => rewardBlocks(s).map((row) => {
 const removeButtons = (s) => rewardBlocks(s).map((row) => row.children[1]);
 const rewardValues = (s) => rewardRows(s).map((n) => n.value);
 const saved = (calls) => calls.filter((c) => c.method !== 'GET' && c.path.startsWith('/households/h-1/quests'));
-const descriptionError = (s) => field(s, 'Description (optional)').querySelector('.field-error').textContent;
+const notesError = (s, label) => field(s, label).querySelector('.field-error').textContent;
+const descriptionError = (s) => notesError(s, 'Description (optional)');
+const assertNoNativeNotesCap = (s) => {
+  assert.equal(textarea(s).maxLength, undefined);
+  assert.equal(textarea(s).getAttribute('maxlength'), null);
+};
 
 const quest = (id, name, extra = {}) => ({
   id, name, points: 5, repeat_days: 1, notes: '', streak_bonus: 0, shareable: false, teamwork_bonus: 0, min_age: null, max_age: null,
@@ -173,10 +178,12 @@ test('2.4: exactly 2000 code points is sent, 2001 is not (emoji count once)', as
   const head = 'D\n\nRewards:\n- '; // 14 characters
   const calls = await open([], 'New');
   const s = sheetNode();
-  await fillEvent(s, 'D', ['😀'.repeat(2000 - head.length)]);
+  assertNoNativeNotesCap(s);
+  const row = '😀'.repeat(2000 - head.length);
+  await fillEvent(s, ' \u0085D\u00a0 ', [` ${row} `]);
   await submit(s.querySelector('form'));
   assert.equal(saved(calls).length, 1, 'at the limit');
-  assert.equal([...saved(calls)[0].body.notes].length, 2000);
+  assert.equal(saved(calls)[0].body.notes, head + row);
 
   ({ $app } = installFamilyBrowser());
   const calls2 = await open([], 'New');
@@ -201,6 +208,25 @@ test('2.4: a server 422 on notes shows on the description field of an event', as
 
 // ── 2.6: a non-event quest is untouched ─────────────────────────────────────
 const LOOKS_LIKE_REWARDS = 'Wipe it down\n\nRewards:\n- x';
+
+test('3.5: plain quest notes are sent trimmed at the rune limit and refused one rune over', async () => {
+  const calls = await open([], 'New');
+  const s = sheetNode();
+  field(s, 'Quest name').querySelector('input').value = 'Beach day';
+  assertNoNativeNotesCap(s);
+  const atLimit = '😀'.repeat(2000);
+  textarea(s).value = `${atLimit}!`;
+  await submit(s.querySelector('form'));
+  assert.deepEqual(saved(calls), []);
+  assert.equal(notesError(s, 'Notes (optional)'), 'Use at most 2000 characters.');
+  assert.ok(s.open);
+
+  textarea(s).value = ` \u0085${atLimit}\u00a0 `;
+  await submit(s.querySelector('form'));
+  assert.equal(saved(calls).length, 1);
+  assert.equal(saved(calls)[0].body.notes, atLimit);
+  assert.equal(notesError(s, 'Notes (optional)'), '');
+});
 
 test('2.6: a non-event quest with a Rewards: line has no reward rows and is saved with its notes unchanged', async () => {
   const calls = await open([quest('q-norm', 'Feed the cat', { notes: LOOKS_LIKE_REWARDS })], 'Edit');

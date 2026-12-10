@@ -1,9 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { AGE_STAR_CASES, AVATAR_BUDDIES, AVATAR_COLORS } from '../app/js/contract.gen.js';
 import {
   BUDDIES, COLORS, ageRangeText, ageStars, earnsStars, agoText, defaultLook, emailLinkRoute, forMemberPlan, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, nextGoal, partitionQuests,
   parseAgeLimit, plural, questIcon, repeatText, rewardIcon, whenText,
 } from '../app/js/util.js';
+
+test('avatar helpers expose the generated choices in Go picker order', () => {
+  assert.equal(BUDDIES, AVATAR_BUDDIES);
+  assert.equal(COLORS, AVATAR_COLORS);
+});
 
 test('defaultLook is stable and drawn from the sets', () => {
   const a = defaultLook('01a23316-c78f-7aef-bd44-92b778becad1');
@@ -173,14 +179,14 @@ test('parseAgeLimit treats blank as no limit and rejects non-whole numbers', () 
   assert.equal(parseAgeLimit('eight'), undefined);
 });
 
-test('ageStars scales a set value by the member\'s points_percent, halves up', () => {
-  assert.equal(ageStars(100, { points_percent: 100 }), 100);
-  assert.equal(ageStars(100, { points_percent: 140 }), 140);
-  assert.equal(ageStars(100, { points_percent: 220 }), 220);
-  assert.equal(ageStars(15, { points_percent: 110 }), 17);
-  assert.equal(ageStars(14, { points_percent: 110 }), 15);
-  assert.equal(ageStars(100, { points_percent: 0 }), 0);
-  // An older server without points_percent: the set value.
+test('ageStars matches Go for the generated points and percentage pairs', () => {
+  assert.ok(AGE_STAR_CASES.length > 0);
+  for (const { points, percent, stars } of AGE_STAR_CASES) {
+    assert.equal(ageStars(points, { points_percent: percent }), stars, `${points} stars at ${percent}%`);
+  }
+});
+
+test('ageStars shows the set value without points_percent and zero without points', () => {
   assert.equal(ageStars(100, {}), 100);
   assert.equal(ageStars(undefined, { points_percent: 140 }), 0);
 });

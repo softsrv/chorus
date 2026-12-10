@@ -13,12 +13,12 @@ import (
 	"github.com/softsrv/chorus/internal/db"
 )
 
-// AvatarBuddies are the buddies a member can pick. Keep in step with BUDDIES
-// in web/app/js/util.js and the list in docs/API.md.
+// AvatarBuddies are the buddies a member can pick, in picker order. The browser
+// contract is generated from this list; docs/API.md documents the choices.
 var AvatarBuddies = []string{"🦊", "🐼", "🐸", "🦄", "🐯", "🐨", "🐙", "🦁", "🐰", "🐻", "🐧", "🦖", "🐳", "🦉", "🐝", "🐢", "🦋", "🐶", "🐱", "🐲"}
 
-// AvatarColors are the colors a member can pick. Keep in step with COLORS in
-// web/app/js/util.js and the list in docs/API.md.
+// AvatarColors are the colors a member can pick, in picker order. The browser
+// contract is generated from this list; docs/API.md documents the choices.
 var AvatarColors = []string{"grape", "coral", "sky", "mint", "sun", "bubble", "tangerine", "teal"}
 
 // Avatar is a member's chosen buddy and color.

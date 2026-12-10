@@ -1,8 +1,9 @@
 // Pure helpers: no DOM, no network, no storage. Unit tested in
 // web/jstest/app-util.test.mjs.
 
-export const BUDDIES = ['🦊', '🐼', '🐸', '🦄', '🐯', '🐨', '🐙', '🦁', '🐰', '🐻', '🐧', '🦖', '🐳', '🦉', '🐝', '🐢', '🦋', '🐶', '🐱', '🐲'];
-export const COLORS = ['grape', 'coral', 'sky', 'mint', 'sun', 'bubble', 'tangerine', 'teal'];
+import { AVATAR_BUDDIES as BUDDIES, AVATAR_COLORS as COLORS } from './contract.gen.js';
+
+export { BUDDIES, COLORS };
 
 // hash is a small, stable string hash (FNV-1a), so a member keeps the same
 // default buddy and color on every device.
@@ -362,7 +363,7 @@ const isGoSpace = (c) => c === 0x20 || (c >= 0x09 && c <= 0x0d) || c === 0x85 ||
   || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000;
 
 // goTrim is strings.TrimSpace.
-function goTrim(s) {
+export function goTrim(s) {
   let a = 0;
   let b = s.length;
   while (a < b && isGoSpace(s.charCodeAt(a))) a++;
@@ -445,18 +446,14 @@ export function parseQuestNotes(text) {
   return { description: goTrim(t.slice(0, block.start)), rewards: block.rows };
 }
 
-// questNotesLength is the length, in characters, the server counts for the
-// notes the form would send.
-export function questNotesLength(description, rewards = []) {
-  const t = formatQuestNotes(description, rewards);
+// runeLength counts Unicode code points, including one per surrogate pair.
+export function runeLength(text) {
   let n = 0;
-  for (let i = 0; i < t.length; i++) {
-    const c = t.charCodeAt(i);
-    if (c >= 0xd800 && c <= 0xdbff && i + 1 < t.length) {
-      const d = t.charCodeAt(i + 1);
-      if (d >= 0xdc00 && d <= 0xdfff) i++;
-    }
-    n++;
-  }
+  for (const rune of text) n += 1;
   return n;
+}
+
+// questNotesLength is the length, in runes, of the notes the form would send.
+export function questNotesLength(description, rewards = []) {
+  return runeLength(formatQuestNotes(description, rewards));
 }
