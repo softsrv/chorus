@@ -145,17 +145,17 @@ async function takeCard(h, quests, members, rerender, member = state.activeMembe
   // same rules: once per selection, its own failure shown only in its own
   // section, a wrong_pin handed to memberActionFailed.
   if (state.memberHistory?.member !== member) {
-    const read = (path, label, operation) => api('GET', `/households/${h.id}/family-members/${member.id}/${path}`, undefined, {
-      headers: { 'X-Member-PIN': member.pin ?? '' },
-    }).then(
+    const read = (send, label, operation) => send({ headers: { 'X-Member-PIN': member.pin ?? '' } }).then(
       (res) => ({ items: res?.items || [], error: null, failure: null }),
       (err) => {
         if (err instanceof ApiError && err.code === 'wrong_pin') return { items: [], error: null, failure: err };
         logClientError(operation, err);
         return { items: [], error: `Could not load ${label}. Reload to try again.`, failure: null };
       });
-    const ready = Promise.all([read('points-history', 'points history', 'member_points_history'), read('reward-history', 'reward history', 'member_reward_history')])
-      .then(([points, rewards]) => ({ points, rewards, failure: points.failure || rewards.failure }));
+    const ready = Promise.all([
+      read((opts) => api('GET', `/households/${h.id}/family-members/${member.id}/points-history`, undefined, opts), 'points history', 'member_points_history'),
+      read((opts) => api('GET', `/households/${h.id}/family-members/${member.id}/reward-history`, undefined, opts), 'reward history', 'member_reward_history'),
+    ]).then(([points, rewards]) => ({ points, rewards, failure: points.failure || rewards.failure }));
     state.memberHistory = { member, ready };
   }
   const result = await state.memberHistory.ready;
@@ -188,12 +188,12 @@ async function takeCard(h, quests, members, rerender, member = state.activeMembe
           i.repeat && el('span', { class: 'badge badge-sm', text: 'repeats' }),
         ))));
 
-  const act = (verb, q) => action(async () => {
+  const act = (send) => action(async () => {
     if (state.activeMember !== member) return; // this card is stale: never send another member's identity for its quests
     const body = activeMemberAction();
     if (!body) return;
     try {
-      await api('POST', `/households/${h.id}/quests/${q.id}/${verb}`, body);
+      await send(body);
     } catch (err) {
       if (memberActionFailed(err)) return;
       const msg = questNotice(err);
@@ -208,7 +208,7 @@ async function takeCard(h, quests, members, rerender, member = state.activeMembe
     el('div', { class: 'text-xs opacity-60', text: questMeta(q) }),
     el('p', { class: 'text-sm whitespace-pre-line', text: q.notes || 'No notes.' }),
     el('div', { class: 'flex gap-2' },
-      el('button', { class: 'btn btn-primary btn-sm', text: 'Accept', onclick: act('accept', q) }),
+      el('button', { class: 'btn btn-primary btn-sm', text: 'Accept', onclick: act((body) => api('POST', `/households/${h.id}/quests/${q.id}/accept`, body)) }),
       el('button', { class: 'btn btn-ghost btn-sm', text: 'Decline', onclick: (e) => { e.preventDefault(); $detail.replaceChildren(); } }))));
 
   const row = (q, ...extra) => el('li', { class: 'flex flex-wrap items-center gap-2 py-2 border-b border-base-300' },
@@ -312,8 +312,8 @@ async function takeCard(h, quests, members, rerender, member = state.activeMembe
       sharedWith(q),
       waitingBadge(q),
       shareButton(q),
-      el('button', { class: 'btn btn-primary btn-xs', text: 'Mark done', onclick: act('done', q) }),
-      el('button', { class: 'btn btn-ghost btn-xs', text: 'Abandon', onclick: act('abandon', q) }),
+      el('button', { class: 'btn btn-primary btn-xs', text: 'Mark done', onclick: act((body) => api('POST', `/households/${h.id}/quests/${q.id}/done`, body)) }),
+      el('button', { class: 'btn btn-ghost btn-xs', text: 'Abandon', onclick: act((body) => api('POST', `/households/${h.id}/quests/${q.id}/abandon`, body)) }),
     ), 'You have no quests yet.'),
     $share,
     el('div', { class: 'space-y-1' },
@@ -450,11 +450,10 @@ async function approvalsCard(h, members, rerender) {
     rewardsError = alertBox('error', `Could not load reward requests: ${rRead.reason?.message || rRead.reason}`);
   }
 
-  const act = (verb, q) => action(async () => {
+  const act = (send, q) => action(async () => {
     let res;
     try {
-      const cid = q.completion_id;
-      res = await adminRequest('POST', `/households/${h.id}/quest-completions/${cid}/${verb}`, {});
+      res = await send({});
     } catch (err) {
       if (isAdminPinError(err)) { wrongAdminPin(); return; }
       const msg = questNotice(err);
@@ -464,9 +463,9 @@ async function approvalsCard(h, members, rerender) {
     rerender(approvalNotice(q, res));
   }, $err);
 
-  const actReward = (verb, r) => action(async () => {
+  const actReward = (send) => action(async () => {
     try {
-      await adminRequest('POST', `/households/${h.id}/reward-redemptions/${r.id}/${verb}`, {});
+      await send({});
     } catch (err) {
       if (isAdminPinError(err)) { wrongAdminPin(); return; }
       if (err instanceof ApiError && err.status === 422) {
@@ -506,16 +505,16 @@ async function approvalsCard(h, members, rerender) {
       el('div', { class: 'font-medium', text: q.name }),
       whoLines(q),
       q.done_at && el('div', { class: 'text-xs opacity-60', text: fmtDate(q.done_at) })),
-    el('button', { class: 'btn btn-success btn-xs', text: 'Approve', onclick: act('approve', q) }),
-    el('button', { class: 'btn btn-ghost btn-xs', text: 'Send back', onclick: act('reject', q) })));
+    el('button', { class: 'btn btn-success btn-xs', text: 'Approve', onclick: act((body) => adminRequest('POST', `/households/${h.id}/quest-completions/${q.completion_id}/approve`, body), q) }),
+    el('button', { class: 'btn btn-ghost btn-xs', text: 'Send back', onclick: act((body) => adminRequest('POST', `/households/${h.id}/quest-completions/${q.completion_id}/reject`, body), q) })));
 
   const rewardRows = pendingRewards.map((r) => el('li', { class: 'flex flex-wrap items-center gap-2 py-2 border-b border-base-300' },
     el('div', { class: 'flex-1 min-w-0' },
       el('div', { class: 'font-medium', text: r.member_name }),
       el('div', { class: 'text-xs opacity-60', text: `Reward: ${r.description}` }),
       el('div', { class: 'text-xs', text: signedPoints(-r.cost) })),
-    el('button', { class: 'btn btn-success btn-xs', text: 'Approve', onclick: actReward('approve', r) }),
-    el('button', { class: 'btn btn-ghost btn-xs', text: 'Reject', onclick: actReward('reject', r) })));
+    el('button', { class: 'btn btn-success btn-xs', text: 'Approve', onclick: actReward((body) => adminRequest('POST', `/households/${h.id}/reward-redemptions/${r.id}/approve`, body)) }),
+    el('button', { class: 'btn btn-ghost btn-xs', text: 'Reject', onclick: actReward((body) => adminRequest('POST', `/households/${h.id}/reward-redemptions/${r.id}/reject`, body)) })));
 
   const hasItems = rows.length > 0 || rewardRows.length > 0;
   if (!hasItems && !rewardsError) {

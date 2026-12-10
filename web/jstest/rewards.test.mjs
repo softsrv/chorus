@@ -512,21 +512,24 @@ const JS_DIR = new URL('../static/js/', import.meta.url);
 const ALL_CLIENT_SRC = readdirSync(JS_DIR).filter((f) => f.endsWith('.js'))
   .map((f) => readFileSync(new URL(f, JS_DIR), 'utf8'));
 const REWARD_WRITE = /\b(?:adminRequest|api)\('(?:POST|PUT|DELETE)', `[^`]*reward[^`]*`/g;
-const APPROVE_REJECT = "adminRequest('POST', `/households/${h.id}/reward-redemptions/${r.id}/${verb}`";
+const APPROVE_REJECT = [
+  "adminRequest('POST', `/households/${h.id}/reward-redemptions/${r.id}/approve`",
+  "adminRequest('POST', `/households/${h.id}/reward-redemptions/${r.id}/reject`",
+];
 
 test('CLM-5: the approvals card writes only reward-request approve/reject, and every reward write is scanned', () => {
   const card = approvalsSource(QUESTS_SRC);
-  // The known approve/reject call site is in the scanned text, with both verbs.
-  assert.ok(card.includes(APPROVE_REJECT), 'reward approve/reject write lives in approvalsCard');
-  assert.match(card, /actReward\('approve', r\)/);
-  assert.match(card, /actReward\('reject', r\)/);
+  for (const write of APPROVE_REJECT) {
+    assert.ok(card.includes(`actReward((body) => ${write}, body))`), 'reward decision is deferred by the action handler');
+  }
   assert.equal(SPEND.test(card), false, 'no spend wording on the approvals card');
   // Its reward writes are exactly approve/reject, and its other writes are the
-  // quest-completion decision and the admin-PIN verify.
-  assert.deepEqual(card.match(REWARD_WRITE) || [], [APPROVE_REJECT]);
+  // two quest-completion decisions and the admin-PIN verify.
+  assert.deepEqual(card.match(REWARD_WRITE) || [], APPROVE_REJECT);
   assert.deepEqual((card.match(/\b(?:adminRequest|api)\('(?:POST|PUT|DELETE)', [^,)]+/g) || []).sort(), [
-    "adminRequest('POST', `/households/${h.id}/quest-completions/${cid}/${verb}`",
-    "adminRequest('POST', `/households/${h.id}/reward-redemptions/${r.id}/${verb}`",
+    "adminRequest('POST', `/households/${h.id}/quest-completions/${q.completion_id}/approve`",
+    "adminRequest('POST', `/households/${h.id}/quest-completions/${q.completion_id}/reject`",
+    ...APPROVE_REJECT,
     "api('POST', `/households/${h.id}/admin-pin/verify`",
   ]);
   // No reward write anywhere in the client lies outside the two scanned sections.
@@ -536,7 +539,7 @@ test('CLM-5: the approvals card writes only reward-request approve/reject, and e
   // The checks fail on a planted spend word, reward write or missing card.
   assert.equal(SPEND.test(card.replace("text: 'Reject'", "text: 'Buy'")), true);
   const planted = `${card}adminRequest('POST', \`/households/\${h.id}/reward-redemptions/\${r.id}/spend\`)`;
-  assert.notDeepEqual(planted.match(REWARD_WRITE), [APPROVE_REJECT]);
+  assert.notDeepEqual(planted.match(REWARD_WRITE), APPROVE_REJECT);
   assert.throws(() => approvalsSource('function other() {}'), /approvalsCard not found/);
 });
 
