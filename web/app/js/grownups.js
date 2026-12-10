@@ -1,11 +1,13 @@
 import { ApiError, api, session } from './api.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { avatar, brand, confirmSheet, empty, errorText, loading, pinPad, sectionHead, sheet, toast } from './ui.js';
-import { addDays, ageRangeText, agoText, comboQuests, dateRangeText, eventWindowText, formatQuestNotes, forMemberPlan, isEvent, localToday, parseAgeLimit, parseQuestNotes, plural, questIcon, questNotesLength, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
+import { addDays, ageRangeText, agoText, comboQuests, dateRangeText, eventWindowText, formatQuestNotes, forMemberPlan, goTrim, isEvent, localToday, parseAgeLimit, parseQuestNotes, plural, questIcon, questNotesLength, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
 import { adminHeaders, memberById, store } from './store.js';
 import { signOut } from './auth.js';
 import { go } from './nav.js';
 import { toolsTab } from './tools.js';
+import { LIMITS } from './contract.gen.js';
+import { textProblem } from './form-limits.js';
 
 const TABS = [
   ['approvals', '✅', 'Approvals'],
@@ -390,7 +392,7 @@ const pinInput = () => input({ class: 'input pin-input', type: 'text', inputMode
 // the birthdays list; undefined (that list failed to load) hides the field so
 // a save cannot clear a birthday the sheet never saw.
 function memberSheet(m, ctx, bday) {
-  const name = field('Name', input({ value: m?.name || '', maxLength: 100, autocomplete: 'off', placeholder: 'e.g. Sam' }));
+  const name = field('Name', input({ value: m?.name || '', autocomplete: 'off', placeholder: 'e.g. Sam' }));
   const today = localToday(store.household?.timezone);
   const bdayIn = input({ type: 'date', value: bday?.birthday || '', max: today });
   const birthday = (!m || bday) && field('Birthday (optional)', bdayIn, 'Lets you make quests for certain ages, and older kids earn more stars. Only grown-ups see it.');
@@ -403,10 +405,11 @@ function memberSheet(m, ctx, bday) {
 
   async function send() {
     name.setError(''); pin.setError(''); if (birthday) birthday.setError('');
-    const n = name.querySelector('input').value.trim();
+    const n = goTrim(name.querySelector('input').value);
     const p = pin.querySelector('input').value.trim();
     const bd = birthday ? bdayIn.value : '';
-    if (!n) { name.setError('Please add a name.'); return; }
+    const problem = (!m || n !== m.name) && textProblem(n, LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES, 'Please add a name.');
+    if (problem) { name.setError(problem); return; }
     if (birthday && bdayIn.validity?.badInput) { birthday.setError('Pick a full date.'); return; }
     if (bd > today) { birthday.setError('A birthday can’t be in the future.'); return; }
     if (p && !/^\d{4}$/.test(p)) { pin.setError('Use exactly 4 digits.'); return; }
@@ -905,7 +908,7 @@ function rewardSheet(r, ctx) {
 // ── Settings ──────────────────────────────────────────────────────────────
 async function settingsTab(ctx) {
   const hh = store.household;
-  const name = field('Household name', input({ value: hh.name, maxLength: 200 }));
+  const name = field('Household name', input({ value: hh.name }));
   const zones = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
   const tzSel = h('select', { class: 'input' }, [...new Set([hh.timezone, 'UTC', ...zones])].map((z) => h('option', { value: z, text: z.replace(/_/g, ' ') })));
   tzSel.value = hh.timezone;
@@ -914,9 +917,12 @@ async function settingsTab(ctx) {
   const hhForm = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => {
     e.preventDefault();
     busy(saveHh, async () => {
-      name.setError('');
+      const n = goTrim(name.querySelector('input').value);
+      const problem = textProblem(n, LIMITS.MIN_HOUSEHOLD_NAME_RUNES, LIMITS.MAX_HOUSEHOLD_NAME_RUNES, 'Please add a household name.');
+      name.setError(problem);
+      if (problem) return;
       try {
-        store.household = { ...hh, ...(await admin('PUT', hpath(), { name: name.querySelector('input').value.trim(), timezone: tzSel.value })) };
+        store.household = { ...hh, ...(await admin('PUT', hpath(), { name: n, timezone: tzSel.value })) };
         toast('Saved!', 'good');
         ctx.rerender();
       } catch (err) {

@@ -362,7 +362,7 @@ const isGoSpace = (c) => c === 0x20 || (c >= 0x09 && c <= 0x0d) || c === 0x85 ||
   || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000;
 
 // goTrim is strings.TrimSpace.
-function goTrim(s) {
+export function goTrim(s) {
   let a = 0;
   let b = s.length;
   while (a < b && isGoSpace(s.charCodeAt(a))) a++;

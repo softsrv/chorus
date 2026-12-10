@@ -2,6 +2,9 @@ import { ApiError, DEVICE_NAME, api, clearTokens, publicApi, session, setTokens 
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { brand, errorText, toast } from './ui.js';
 import { go } from './nav.js';
+import { LIMITS } from './contract.gen.js';
+import { textProblem } from './form-limits.js';
+import { goTrim } from './util.js';
 
 // ── Landing ───────────────────────────────────────────────────────────────
 export function landingView(root) {
@@ -32,7 +35,7 @@ export function authView(root, mode) {
   const formError = h('div', { class: 'form-error hidden', attrs: { role: 'alert' } });
   const showFormError = (msg) => { formError.textContent = msg; formError.classList.toggle('hidden', !msg); };
 
-  const name = field('Your name', input({ name: 'display_name', autocomplete: 'name', placeholder: 'e.g. Alex', required: true, maxLength: 100 }));
+  const name = field('Your name', input({ name: 'display_name', autocomplete: 'name', placeholder: 'e.g. Alex', required: true }));
   const email = field('Email', input({ name: 'email', type: 'email', autocomplete: 'email', inputMode: 'email', placeholder: 'you@example.com', required: true }));
   const password = field('Password', input({ name: 'password', type: 'password', autocomplete: isSignup ? 'new-password' : 'current-password', required: true, minLength: isSignup ? 8 : undefined, maxLength: 72 }), isSignup ? 'At least 8 characters.' : null);
   const fields = { display_name: name, email, password };
@@ -47,15 +50,17 @@ export function authView(root, mode) {
     Object.values(fields).forEach((f) => f.setError(''));
     // The browser's own validation is off (its bubbles don't match the app),
     // so blank and malformed fields are caught here, before any request.
-    let bad = false;
-    if (isSignup && !val(name).trim()) { name.setError('Please add your name.'); bad = true; }
+    const displayName = goTrim(val(name));
+    const nameMsg = isSignup && textProblem(displayName, LIMITS.MIN_DISPLAY_NAME_RUNES, LIMITS.MAX_DISPLAY_NAME_RUNES, 'Please add your name.');
+    let bad = Boolean(nameMsg);
+    if (nameMsg) name.setError(nameMsg);
     const emailMsg = emailProblem(val(email));
     if (emailMsg) { email.setError(emailMsg); bad = true; }
     if (!val(password)) { password.setError('Please enter your password.'); bad = true; } else if (isSignup && val(password).length < 8) { password.setError('Use at least 8 characters.'); bad = true; }
     if (bad) return;
     try {
       if (isSignup) {
-        await publicApi('POST', '/auth/register', { email: val(email).trim(), password: val(password), display_name: val(name).trim(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '' });
+        await publicApi('POST', '/auth/register', { email: val(email).trim(), password: val(password), display_name: displayName, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '' });
         checkInboxView(root, val(email).trim());
         return;
       }
