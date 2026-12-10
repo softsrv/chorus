@@ -42,16 +42,19 @@ func rollbackSection(heading *mdast.Heading) []mdast.Node {
 
 func rollbackHasLink(blocks []mdast.Node, destination string) bool {
 	for _, n := range blocks {
-		found := false
-		// This visitor never returns an error.
-		_ = mdast.Walk(n, func(child mdast.Node, entering bool) (mdast.WalkStatus, error) {
-			if link, ok := child.(*mdast.Link); entering && ok && string(link.Destination) == destination {
-				found = true
-				return mdast.WalkStop, nil
-			}
-			return mdast.WalkContinue, nil
-		})
-		if found {
+		if rollbackNodeHasLink(n, destination) {
+			return true
+		}
+	}
+	return false
+}
+
+func rollbackNodeHasLink(n mdast.Node, destination string) bool {
+	if link, ok := n.(*mdast.Link); ok && string(link.Destination) == destination {
+		return true
+	}
+	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
+		if rollbackNodeHasLink(c, destination) {
 			return true
 		}
 	}
@@ -323,7 +326,7 @@ func checkRollbackFence(n mdast.Node, src []byte, forms []string, seen map[strin
 }
 
 func TestRollbackDocDeclared(t *testing.T) {
-	root := moduleRoot(t)
+	root, _ := moduleRoot(t)
 	docs := rollbackDocs{
 		readme:     readRepoFile(t, root, "README.md"),
 		ciADR:      readRepoFile(t, root, rollbackCIADR),
