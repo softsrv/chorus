@@ -258,6 +258,7 @@ type sqlColumn struct {
 	line                              int
 	kind                              string
 	notNull, hasDefault, falseDefault bool
+	generatedDefault                  bool // serial, GENERATED, or a direct nextval call
 }
 
 type sqlColumns map[string]sqlColumn
@@ -503,22 +504,36 @@ func (cols sqlColumns) add(path string, s sqlTokens) bool {
 		return false
 	}
 	col := sqlColumn{path: path, line: s[0].line, kind: kind}
+	// PostgreSQL's unqualified serial pseudo-types imply NOT NULL and a sequence default.
+	if !s.at(2, '.') {
+		switch kind {
+		case "smallserial", "serial2":
+			col.kind = "smallint"
+		case "serial", "serial4":
+			col.kind = "integer"
+		case "bigserial", "serial8":
+			col.kind = "bigint"
+		}
+		if col.kind != kind {
+			col.notNull, col.hasDefault, col.generatedDefault = true, true, true
+		}
+	}
 	for i := range tail {
 		suffix := tail[i:]
 		switch {
 		case suffix.starts("not", "null"), suffix.starts("primary", "key"):
 			col.notNull = true
-		case suffix.starts("generated"):
-			// Generated expressions can set a flag without an explicit write.
-			col.hasDefault = true
-		case suffix.starts("default") && (i == 0 || !tail[i-1:].starts("set", "default")):
-			col.hasDefault = true
+		case suffix.starts("generated", "always", "as", "identity"), suffix.starts("generated", "by", "default", "as", "identity"):
+			col.notNull, col.hasDefault, col.generatedDefault = true, true, true
+		case suffix.starts("generated", "always", "as") && suffix.at(3, '('):
+			col.hasDefault, col.generatedDefault = true, true
+		case suffix.starts("default") && (i == 0 || !tail[i-1:].starts("set") && !tail[i-1:].starts("by")):
 			expr := suffix[1:]
 			end := 0
 			for end < len(expr) && !sqlColumnClause(expr[end:]) {
 				end++
 			}
-			col.falseDefault = failureLiteralFalse(expr[:end])
+			col.setDefault(expr[:end])
 		}
 	}
 	cols[name] = col
@@ -526,10 +541,38 @@ func (cols sqlColumns) add(path string, s sqlTokens) bool {
 }
 
 func sqlColumnClause(s sqlTokens) bool {
-	return sqlConstraint(s) || s.starts("not", "null") || s.starts("references") || s.starts("generated")
+	return sqlConstraint(s) || s.starts("not", "null") || s.starts("references") || s.starts("generated") ||
+		s.starts("collate") || s.starts("compression")
+}
+
+func sqlLiteralNull(s sqlTokens) bool {
+	s = sqlUncast(s)
+	return len(s) == 1 && s.starts("null")
+}
+
+func (col *sqlColumn) setDefault(s sqlTokens) {
+	col.hasDefault = len(s) != 0 && !sqlLiteralNull(s)
+	col.falseDefault = failureLiteralFalse(s)
+	// Recognize a direct nextval call on a named sequence, not an arbitrary
+	// expression that happens to use nextval (e.g. nextval(...) * 0).
+	call := sqlUnwrap(s)
+	if call.starts("pg_catalog") && call.at(1, '.') {
+		call = call[2:]
+	}
+	col.generatedDefault = false
+	if len(call) == 2 && call.starts("nextval") && call.at(1, '(') {
+		arg := sqlUncast(call[1].body)
+		col.generatedDefault = len(arg) == 1 && arg.at(0, 's')
+	}
 }
 
 func (schema sqlSchema) alterTable(path string, s sqlTokens) bool {
+	return schema.walkAlterTable(path, s, nil)
+}
+
+// walkAlterTable optionally visits each action before applying it. The visitor
+// sees earlier actions in this statement, not just the pre-statement inventory.
+func (schema sqlSchema) walkAlterTable(path string, s sqlTokens, before func(sqlTokens, sqlColumns)) bool {
 	conditional := s.starts("if", "exists")
 	name, rest := s.skip("if", "exists").skip("only").table()
 	cols := schema[name]
@@ -537,6 +580,9 @@ func (schema sqlSchema) alterTable(path string, s sqlTokens) bool {
 		return name.name != "" && conditional
 	}
 	for _, part := range rest.split(',') {
+		if before != nil {
+			before(part, cols)
+		}
 		switch {
 		case part.starts("add"):
 			def := part[1:]
@@ -607,9 +653,9 @@ func (cols sqlColumns) alterColumn(path string, s sqlTokens) bool {
 	case len(action) == 3 && action.starts("drop", "not", "null"):
 		col.notNull = false
 	case len(action) == 2 && action.starts("drop", "default"):
-		col.hasDefault, col.falseDefault = false, false
+		col.setDefault(nil)
 	case len(action) > 2 && action.starts("set", "default"):
-		col.hasDefault, col.falseDefault = true, failureLiteralFalse(action[2:])
+		col.setDefault(action[2:])
 	case action.starts("type"), action.starts("set", "data", "type"):
 		kind, tail := sqlType(action.skip("set", "data")[1:])
 		if kind == "" || len(tail) != 0 && !tail.starts("using") {
