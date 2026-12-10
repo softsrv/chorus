@@ -54,9 +54,11 @@ CI's `TestNewUpMigrationsAreNotDestructive` flags destructive statements and opa
 
 CI's `TestNewUpMigrationsAreOverlapSafe` flags migration statements that can break the running revision. To clear a finding, add the exact migration path, full statement and a nonblank reason to `overlapMigrationApprovals`. This structural check does not certify trigger behavior, function bodies, or compatibility of application readers. An approval clears the check, not the requirement to keep the running revision working.
 
-Production migrates itself on deploy: the binary's `app migrate` command (`cmd/app/migrate.go`) applies the embedded `db/migrations` up files with golang-migrate, the same library as the pinned CLI, so it shares the `schema_migrations` table and advisory lock with `make migrate-*`. It only ever migrates up. If a migration fails part way, its version is left dirty and every later run (and deploy) stops until you repair the schema by hand and clear the mark with `migrate -path db/migrations -database "$DATABASE_URL" force <version>`.
+Production migrates itself on deploy: the binary's `app migrate` command (`cmd/app/migrate.go`) applies the embedded `db/migrations` up files with golang-migrate, the same library as the pinned CLI, so it shares the `schema_migrations` table and advisory lock with `make migrate-*`. It only ever migrates up. **Dirty-version recovery:** If a migration fails part way, its version is left dirty and every later run (and deploy) stops until you repair the schema by hand and clear the mark with `migrate -path db/migrations -database "$DATABASE_URL" force <version>`. `force` only records a version; it does not undo SQL and must not be used to bypass a failed or refused down step.
 
-In the applied migration `000027_household_vacations`, completions recorded before the migration keep `quest_completions.streak_run_count` NULL (legacy: a reject replays them as before vacations); nothing is backfilled. Its down migration drops the vacation tables and the saved run counts; back up that data before reverting the schema.
+In the applied migration `000027_household_vacations`, completions recorded before the migration keep `quest_completions.streak_run_count` NULL (legacy: a reject replays them as before vacations); nothing is backfilled. Its down migration drops the vacation tables and the saved run counts.
+
+For an already deployed bad release, see [Rolling back](#rolling-back), including when to leave the schema in place.
 
 ## CI and images
 
@@ -97,6 +99,30 @@ resource.type="cloud_run_job" AND resource.labels.job_name="chorus-migrate"
 Filter by level with `jsonPayload.level="ERROR"`: the JSON handler writes `level` and `msg`, not `severity` and `message`. `jsonPayload.request_id` ties together the records of one request. Not everything is JSON: a configuration error before the logger is set up is plain text, so it arrives as `textPayload`. The service logs it through slog's default handler to stderr (`mustLoadConfig`, before `setupLogger`), and the job writes it to stdout as text (`runMigrate` in `cmd/app/migrate.go`). The filters above find both streams. Locally the logger writes text at Debug to the terminal.
 
 A new Cloud Run service or job needs its own filter here, as a fenced block holding only that filter. `TestLogPlaceDeclared` checks this section against the deploy files and CI's region (`CLOUDSDK_RUN_REGION` in the `deploy` job of `ci.yml`, the one place the region is set).
+
+### Rolling back
+
+**Deployed bad release: shift traffic first.** With authorized access to the production project, open the Cloud Run service `chorus`. Use that project for the CLI and set `CLOUDSDK_RUN_REGION` to the value in the `deploy` job in [ci.yml](.github/workflows/ci.yml). Check the current traffic split in Cloud Run, list the revisions, and identify the immediately previous known-good revision from the rollout history. Record its image's `sha-<commit>` tag (match the image digest to the successful `main` deploy if needed); don't assume the next revision in the list was serving. Replace `<revision>` with that revision's name before running the traffic update:
+
+```sh
+gcloud run revisions list --service chorus
+gcloud run services update-traffic chorus --to-revisions=<revision>=100
+```
+
+Verify in Cloud Run that the chosen revision receives all traffic, then smoke-test the production URL. The [ADR 0007](docs/adr/0007-overlap-safe-migrations.md) overlap guarantee applies only to the revision serving when the migration ran, not to arbitrary older revisions. If the immediately previous revision is not known good or is not compatible with the current schema, fix forward; do not stop the service. If the new schema can stay, the traffic shift is enough to restore service without changing the database. Treat the traffic pin as temporary: coordinate with anyone deploying to `main`, and check the traffic split after the next deploy rather than assuming it will preserve the pin.
+
+**Redeploy the earlier SHA when needed.** Use the earlier image from the repository `us-central1-docker.pkg.dev/softsrv-206519/dockerhub/trriplejay/chorus` with tag `sha-<commit>`, not `latest`. If the bad release added no migrations and the database is clean at a version the earlier image contains, re-run the earlier successful `main` workflow's deploy job so it uses that run's original SHA. After the deploy, verify the revision's image and traffic in Cloud Run and smoke-test the production URL. If the deploy can't be re-run, use a revert through the normal `main` pipeline if safe, or fix forward; a revert produces a new SHA, not the earlier image.
+
+The pre-deploy migration job `chorus-migrate` runs the selected image's `app migrate` before replacing the service. It only migrates up: if the database is at a version that the earlier image (or a revert build) doesn't embed, golang-migrate cannot find that version and the deploy fails before service replacement. Keep traffic on the known-good revision; if redeployment is necessary, roll the schema down safely before re-running the earlier deploy or merging a revert that removes migrations.
+
+**Step the production schema down only if needed for redeployment.**
+
+1. Coordinate so no deploy or other migration runs during the rollback. Verify that the known-good revision is serving all traffic. Check out the bad release's commit so the applied migration files are present. Set `DATABASE_URL` securely and verify it points to the production database used by `chorus-migrate`.
+2. Run `make migrate-status` and record the current version. Choose the intended clean version from the migration files in the earlier image's source commit (or the proposed revert): it should match that build's latest migration so its pre-deploy job won't reapply a withdrawn change. Review the `.down.sql` for every step to that version. Some steps refuse depending on the rows present: `000015` refuses if a pending completion covers multiple members, and `000019` and `000020` refuse if admin and reward points awards exist, respectively. Other steps delete data: for example, `000027` drops the vacation tables and saved run counts. Do not run any step that would discard needed data, even with a backup. Confirm the revision serving traffic can still read and write correctly throughout the rollback and that the earlier build can use the final schema. If the rollback is unsafe, fix forward without stopping the service.
+3. Before changing the schema, take a production backup and verify it is recoverable. This repository does not prescribe a production backup process. Do not proceed without a verified recoverable backup.
+4. Before each step, use `make migrate-status` to confirm the expected clean version. Run `make migrate-down` once, then run `make migrate-status` again to verify that the database is clean at the expected previous version. Stop on any refusal, error, dirty status, or unexpected version: do not run another down step, redeploy, or force the version past the failure. If the database is dirty, use the separate dirty-version recovery in [Migrations](#migrations) to assess and repair the schema. Repeat only after a successful step with the expected clean status, stopping at the intended clean version. Only then redeploy the earlier SHA or merge the checked revert, and verify traffic and health as above.
+
+**Failed pre-deploy migration: don't shift traffic.** The service was not replaced and the existing revision is still serving. Check the migration job logs and follow the dirty-version recovery in [Migrations](#migrations) if the version is dirty. That's schema repair, not rollback of a deployed release.
 
 ## Review
 
