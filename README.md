@@ -36,8 +36,15 @@ make migrate-roundtrip-test # round-trip migrations test (down -all then up)
 make test-system        # system tests: build the stylesheet (needs tailwindcss), run the real app binary against Postgres and a capture SMTP server
 make test-system-image  # same tests against the built Docker image (Linux-only: host networking)
 make lint               # pinned golangci-lint with the repo's .golangci.yml
-make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtures, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, web JS, offline CI script tests (Node 22+ and Mike Farah yq v4), integration, system tests, govulncheck and secret-scan (the required CI checks; the image workflows also test the built image)
+make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtures, sqlc-check (sqlc staleness check), mod-verify (module verify), vet, unit, web JS, CI script tests (make test-ci-scripts), integration, system tests, govulncheck and secret-scan (the required CI checks; the image workflows also test the built image)
 ```
+
+`make test-ci-scripts` requires Node 22+ and uses the pinned Mike Farah yq in
+`./bin` (not a yq on `PATH`). On Linux or macOS (amd64 or arm64), Make
+verifies its SHA-256 on every run using `sha256sum` or `shasum`. If the binary
+is missing or fails verification, Make uses `curl` to download it from GitHub.
+Run the suite with the default `BIN_DIR`: the workflow policy test requires
+that it use the checkout's own `./bin/yq`.
 
 ## Migrations
 
