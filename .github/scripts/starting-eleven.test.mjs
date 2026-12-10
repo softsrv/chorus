@@ -119,3 +119,28 @@ test('the initial-install base can use the evaluator bundled beside the script',
 
   assertVerdict(run(head, { EVENT_NAME: 'merge_group', MG_BASE: base }), base, 'bundled');
 });
+
+for (const useRunnerTemp of [true, false]) {
+  for (const status of [0, 23]) {
+    test(`cleans scratch under ${useRunnerTemp ? 'RUNNER_TEMP' : 'TMPDIR'} on evaluator exit ${status}`, t => {
+      const { root, commit, run } = fixture(t);
+      const temp = useRunnerTemp ? join(root, 'caller temp') : root;
+      if (useRunnerTemp) mkdirSync(temp);
+      const sentinel = join(temp, 'keep.txt');
+      writeFileSync(sentinel, 'caller-owned');
+      const before = readdirSync(temp).sort();
+      const base = commit('base', [], { 'ai-readiness.mjs': evaluator('base', status) });
+      const head = commit('queue head', [base]);
+
+      const result = run(head, {
+        EVENT_NAME: 'merge_group', MG_BASE: base, ...(useRunnerTemp ? { RUNNER_TEMP: temp } : {}),
+      });
+      const tool = assertVerdict(result, base, 'base', status);
+      const scratch = dirname(tool);
+      assert.equal(dirname(scratch), temp, 'the evaluator ran in a private directory under the expected temp root');
+      assert.equal(existsSync(scratch), false, 'the private directory was removed');
+      assert.equal(readFileSync(sentinel, 'utf8'), 'caller-owned');
+      assert.deepEqual(readdirSync(temp).sort(), before);
+    });
+  }
+}
