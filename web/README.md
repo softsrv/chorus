@@ -71,3 +71,19 @@ and `const path` aliases. It ignores query text and treats `hid`, `cid`, and
 Literal segments must match literal Go segments: catch-alls, redirects and ID
 wildcards cannot stand in for an endpoint. This is a source check of named
 calls, not general JavaScript data-flow analysis or a test of authentication.
+
+## Form limits
+
+The handler-side freshness test also checks `LIMITS`; use the same regeneration
+command after changing a Go validation bound. `go test ./web -run
+'^TestBrowserFormLimit'` checks the mapped app input and submit expressions for
+exact references to the imported keys. An equal-valued literal or a different
+key does not count. The `/dev/` client does not import app assets: its adjustment
+amount minimum and reason length are checked against the generated values.
+
+Both clients are scanned for direct numeric `minLength`/`maxLength` values
+(including quoted attributes). The unchanged PIN and password attributes, the
+client-only worksheet title cap, and the checked dev reason mirror are allowed
+only at their listed sites. The quest age picker’s upper cap and worksheet
+numeric limits are client policy; the birthday hint uses the household date.
+This is a source guard, not a general check of computed JavaScript bounds.
