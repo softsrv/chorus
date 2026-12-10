@@ -11,7 +11,8 @@ import (
 
 func startingElevenYAML(t *testing.T, path string) *yaml.Node {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(moduleRoot(t), path))
+	repoRoot, _ := moduleRoot(t)
+	data, err := os.ReadFile(filepath.Join(repoRoot, path))
 	if err != nil {
 		t.Fatal(err)
 	}
