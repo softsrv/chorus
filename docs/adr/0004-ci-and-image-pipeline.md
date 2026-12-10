@@ -18,8 +18,9 @@ Deploying untested images or pushing container images prior to test completion r
 2. **Container image pipeline & post-test release:**
    - Container images are built from `Dockerfile` in the repository root.
    - The required `ci` status check passes only when `lint`, `go-lint`, `unit`, `integration`, and `systest` succeed. The report-only `main-review-policy` job is not part of this gate or the image pipeline.
-   - Pull requests trigger `docker-build-only` via `.github/workflows/docker-image.yml`, building the image (`push: false`, `load: true`) and executing system tests against the containerized application (`SYSTEST_IMAGE=chorus:systest`), ensuring the image build and runtime entrypoint succeed without pushing artifacts.
-   - Pushes to `main` trigger `docker-build-push`, which builds the image, runs the container system tests against it, and pushes `trriplejay/chorus:sha-<commit>` and `trriplejay/chorus:latest` to Docker Hub only after all tests pass.
+   - Both image jobs call `.github/workflows/docker-image.yml`, which uses the same `make test-system-image` command as local runs. In CI it builds and loads the Linux/amd64 image with both registry tags and runs the container system tests against `trriplejay/chorus:sha-<commit>`.
+   - On pull requests, `docker-build-only` builds and tests in parallel with the required checks, without logging in to Docker Hub or pushing an image.
+   - On pushes to `main`, `docker-build-push` waits for `ci` to pass. Only after the image tests pass does it log in to Docker Hub and push `trriplejay/chorus:sha-<commit>` followed by `trriplejay/chorus:latest`.
 3. **Toolchain environment (current configuration):**
    - `go.mod` retains the `go 1.27` minimum and selects `go1.27.5` for CI through the `toolchain` directive. Both Docker builders use the matching Go patch and pin the base image by digest.
    - The distroless runtime base and the Compose and workflow service images are likewise pinned by digest. Workflows use an explicit Ubuntu release label and full commit SHAs for remote actions. The project's Node jobs read the exact patch from `.nvmrc`.
@@ -40,7 +41,7 @@ Deploying untested images or pushing container images prior to test completion r
 
 - `.github/workflows/ci.yml`: check jobs `lint`, `go-lint` (`Go lint` step, with a 10-minute timeout), `unit`, `integration`, `systest`; the `ci` gate job (required status check, passes only if every check job succeeds); `docker-build-push` (needs `ci`); `docker-build-only`
 - `.github/workflows/ci.yml`: report-only job `main-review-policy` runs `.github/scripts/main-review-policy.mjs` to compare the documented approval count, code-owner review requirement, and whether required reviewers are configured with the active pull-request rules returned by GitHub's branch-rules API for `main`. It reports drift or an inability to verify those rules. It does not verify classic branch protection or required status checks, and its result does not gate merges or shipping.
-- `.github/workflows/docker-image.yml`: `build` job, `System tests (Docker image)` step
+- `.github/workflows/docker-image.yml`: `build` job, `Build and test Docker image` step
 - `internal/archtest/codeowners_test.go`: `TestCodeowners`
 - `internal/archtest/doclinks_test.go`: `TestMarkdownLinksResolve` fails on any relative inline link in a git-tracked `.md` file, including one wrapped across lines (outside code spans and fenced blocks) whose target file or directory does not exist
 - `internal/archtest/failure_cause_test.go`: `TestFailuresRecordCauseAndOwner` checks the final migrated failure-flag inventory and same-write cause/owner assignments in application SQL; it does not execute SQL or validate bound values.

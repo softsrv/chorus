@@ -177,12 +177,11 @@ jobs:
             [ "$r" = success ] || { echo "::error::a check job did not succeed ($r)"; exit 1; }
           done
 
-  # Both image jobs call docker-image.yml, which builds the image (load, no push)
-  # and runs the system tests against it (SYSTEST_IMAGE) on every run.
-  # docker-build-only runs that on every pull request, in parallel with the
-  # check jobs since it pushes nothing; docker-build-push runs it on pushes to
-  # main only after `ci` passes, and pushes the two tags only after those tests
-  # pass.
+  # Both image jobs call docker-image.yml, which runs make test-system-image
+  # to build and load both tags and run the system tests against the SHA tag.
+  # docker-build-only runs on PRs in parallel with the required checks without
+  # logging in or pushing. docker-build-push runs only on main after ci passes
+  # and publishes the image only after the image tests pass.
   docker-build-push:
     name: Docker image (build and push)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
