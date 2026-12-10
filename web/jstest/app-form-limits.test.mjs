@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buttons, click, installFetch, submit } from './harness.mjs';
+import { clearTokens } from '../app/js/api.js';
 import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_MEMBER, familyRoutes, field, installFamilyBrowser } from './family-app-boot.mjs';
 
 const hp = '/households/h-1';
@@ -15,11 +16,12 @@ for (const c of cases) {
   for (const [alphabet, char] of [['ASCII', 'A'], ['supplementary', '😀']]) {
     test(`${c.title}: ${alphabet} names are limited by trimmed runes`, async () => {
       const { $app } = installFamilyBrowser();
+      clearTokens();
       const calls = installFetch({
         ...familyRoutes(),
         [`POST ${hp}/family-members`]: ({ body }) => [201, { ...FAMILY_MEMBER, id: 'm-new', ...body }],
         [`PUT ${hp}/family-members/m-1`]: ({ body }) => [200, { ...FAMILY_MEMBER, ...body }],
-        'POST /auth/register': () => [201, null],
+        'POST /auth/register': () => [202, { message: 'Check your email to verify your address, then sign in.' }],
         [`PUT ${hp}`]: ({ body }) => [200, { ...FAMILY_HOUSEHOLD, ...body }],
       });
       const signup = c.hash === '#/signup';
