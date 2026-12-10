@@ -445,15 +445,19 @@ function memberSheet(m, ctx, bday) {
 
 function starsSheet(m, ctx) {
   const amount = field('How many stars?', input({ type: 'number', inputMode: 'numeric', min: 1, max: 1000000, value: '5' }));
-  const reason = field('Why? (optional)', input({ maxLength: 200, placeholder: 'e.g. Helped a neighbor' }));
+  const reason = field('Why? (optional)', input({ placeholder: 'e.g. Helped a neighbor' }));
   const give = h('button', { class: 'btn btn-mint', type: 'button', text: 'Give stars' });
   const take = h('button', { class: 'btn btn-coral', type: 'button', text: 'Take stars' });
   const send = (sign, btn) => busy(btn, async () => {
-    amount.setError('');
+    amount.setError(''); reason.setError('');
     const n = Number(amount.querySelector('input').value);
     if (!Number.isInteger(n) || n <= 0) { amount.setError('Use a whole number above 0.'); return; }
+    const why = goTrim(reason.querySelector('input').value);
+    const problem = textProblem(why, LIMITS.MIN_ADJUST_REASON_RUNES, LIMITS.MAX_ADJUST_REASON_RUNES, 'Please add a reason.');
+    reason.setError(problem);
+    if (problem) return;
     try {
-      const res = await admin('POST', hpath(`/family-members/${m.id}/points-adjustments`), { points: sign * n, reason: reason.querySelector('input').value.trim() });
+      const res = await admin('POST', hpath(`/family-members/${m.id}/points-adjustments`), { points: sign * n, reason: why });
       toast(`${m.name} now has ${plural(res.points, 'star')}.`, 'good');
       s.close();
       ctx.rerender();
@@ -596,7 +600,7 @@ function combosSection(combos, quests, ctx) {
 }
 
 function comboSheet(c, quests, ctx) {
-  const name = field('Combo name', input({ value: c?.name || '', maxLength: 200, placeholder: 'e.g. Morning routine' }));
+  const name = field('Combo name', input({ value: c?.name || '', placeholder: 'e.g. Morning routine' }));
   const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(c?.bonus_points ?? 10) }), 'Extra stars for doing every quest in the combo on the same day, for a 5-year-old. Older kids earn more.');
   // Which quests: one toggle per household quest, the combo's own picked.
   const picked = new Set(comboQuests(c, quests).quests.map((q) => q.id));
@@ -626,8 +630,11 @@ function comboSheet(c, quests, ctx) {
   async function send() {
     Object.values(fields).forEach((f) => f.setError(''));
     if (picked.size < 2) { which.setError('Pick at least two quests.'); return; }
+    const n = goTrim(name.querySelector('input').value);
+    const problem = textProblem(n, LIMITS.MIN_COMBO_NAME_RUNES, LIMITS.MAX_COMBO_NAME_RUNES, 'Please add a combo name.');
+    if (problem) { name.setError(problem); return; }
     const body = {
-      name: name.querySelector('input').value.trim(),
+      name: n,
       bonus_points: Number(bonus.querySelector('input').value),
       // Household order, not tap order, so the list reads the same everywhere.
       quest_ids: quests.filter((q) => picked.has(q.id)).map((q) => q.id),
@@ -669,7 +676,7 @@ const AGE_STARS_HINT = 'What a 5-year-old earns. Each year older earns 10% more,
 const REPEATS = [[1, 'Every day'], [2, 'Every 2 days'], [3, 'Every 3 days'], [7, 'Every week'], [14, 'Every 2 weeks'], [30, 'Every month']];
 
 function questSheet(q, ctx) {
-  const name = field('Quest name', input({ value: q?.name || '', maxLength: 200, placeholder: 'e.g. Feed the cat' }));
+  const name = field('Quest name', input({ value: q?.name || '', placeholder: 'e.g. Feed the cat' }));
   const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(q?.points ?? 5) }), AGE_STARS_HINT);
   const repeatSel = h('select', { class: 'input' }, REPEATS.map(([d, label]) => h('option', { value: String(d), text: label })));
   if (q && !REPEATS.some(([d]) => d === q.repeat_days)) repeatSel.append(h('option', { value: String(q.repeat_days), text: repeatText(q.repeat_days) }));
@@ -678,7 +685,7 @@ function questSheet(q, ctx) {
   // An event's notes text is a description plus a Rewards list; the form shows
   // them apart. A normal quest's notes stay one text, whatever they hold.
   const seed = isEvent(q) ? parseQuestNotes(q.notes) : { description: q?.notes || '', rewards: [] };
-  const notesArea = h('textarea', { class: 'input', maxLength: 2000, value: seed.description, placeholder: 'Tips for doing it well' });
+  const notesArea = h('textarea', { class: 'input', value: seed.description, placeholder: 'Tips for doing it well' });
   const notes = field('Notes (optional)', notesArea);
   const notesLabel = notes.querySelector('label');
   const rewardInputs = [];
@@ -790,10 +797,13 @@ function questSheet(q, ctx) {
     const isEv = eventBox.checked;
     const start = startIn.value;
     if (isEv && !start) { eventStart.setError('Pick the first day.'); return; }
-    if (isEv && questNotesLength(notesArea.value, rewardValues()) > 2000) {
-      notes.setError('Description and rewards are too long: 2000 characters at most.');
+    const plainNotes = goTrim(notesArea.value);
+    if (isEv && questNotesLength(notesArea.value, rewardValues()) > LIMITS.MAX_QUEST_NOTES_RUNES) {
+      notes.setError(`Description and rewards are too long: ${LIMITS.MAX_QUEST_NOTES_RUNES} characters at most.`);
       return;
     }
+    const notesProblem = !isEv && textProblem(plainNotes, LIMITS.MIN_QUEST_NOTES_RUNES, LIMITS.MAX_QUEST_NOTES_RUNES, 'Please add notes.');
+    if (notesProblem) { notes.setError(notesProblem); return; }
     const ageOf = (inp) => (inp.validity?.badInput ? undefined : parseAgeLimit(inp.value));
     const lo = ageOf(minIn);
     const hi = ageOf(maxIn);
@@ -801,12 +811,15 @@ function questSheet(q, ctx) {
     if (hi === undefined) maxAge.setError('Use a whole number, like 12.');
     if (lo === undefined || hi === undefined) return;
     if (lo !== null && hi !== null && lo > hi) { maxAge.setError('The oldest age can’t be below the youngest.'); return; }
+    const n = goTrim(name.querySelector('input').value);
+    const nameProblem = textProblem(n, LIMITS.MIN_QUEST_NAME_RUNES, LIMITS.MAX_QUEST_NAME_RUNES, 'Please add a quest name.');
+    if (nameProblem) { name.setError(nameProblem); return; }
     const body = {
-      name: name.querySelector('input').value.trim(),
+      name: n,
       points: num(points),
       // An event never repeats and has no streak, whatever the hidden fields hold.
       repeat_days: isEv ? 1 : num(repeat),
-      notes: isEv ? formatQuestNotes(notesArea.value, rewardValues()) : notesArea.value.trim(),
+      notes: isEv ? formatQuestNotes(notesArea.value, rewardValues()) : plainNotes,
       streak_bonus: isEv ? 0 : num(streak),
       shareable: shareBox.checked,
       teamwork_bonus: shareBox.checked ? num(teamwork) : 0,
@@ -881,7 +894,7 @@ async function rewardsTab(ctx) {
 }
 
 function rewardSheet(r, ctx) {
-  const description = field('Reward', input({ value: r?.description || '', maxLength: 200, placeholder: 'e.g. Pizza night' }));
+  const description = field('Reward', input({ value: r?.description || '', placeholder: 'e.g. Pizza night' }));
   const cost = field('Costs (stars)', input({ type: 'number', inputMode: 'numeric', min: 0, value: String(r?.cost ?? 50) }));
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: r ? 'Save reward' : 'Add reward' });
   const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, description, cost, save);
@@ -889,7 +902,10 @@ function rewardSheet(r, ctx) {
   description.querySelector('input').focus();
   async function send() {
     description.setError(''); cost.setError('');
-    const body = { description: description.querySelector('input').value.trim(), cost: Number(cost.querySelector('input').value) };
+    const text = goTrim(description.querySelector('input').value);
+    const problem = textProblem(text, LIMITS.MIN_REWARD_DESCRIPTION_RUNES, LIMITS.MAX_REWARD_DESCRIPTION_RUNES, 'Please add a reward.');
+    if (problem) { description.setError(problem); return; }
+    const body = { description: text, cost: Number(cost.querySelector('input').value) };
     try {
       if (r) await admin('PUT', hpath(`/rewards/${r.id}`), body);
       else await admin('POST', hpath('/rewards'), body);

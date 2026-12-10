@@ -445,18 +445,14 @@ export function parseQuestNotes(text) {
   return { description: goTrim(t.slice(0, block.start)), rewards: block.rows };
 }
 
-// questNotesLength is the length, in characters, the server counts for the
-// notes the form would send.
-export function questNotesLength(description, rewards = []) {
-  const t = formatQuestNotes(description, rewards);
+// runeLength counts Unicode code points, including one per surrogate pair.
+export function runeLength(text) {
   let n = 0;
-  for (let i = 0; i < t.length; i++) {
-    const c = t.charCodeAt(i);
-    if (c >= 0xd800 && c <= 0xdbff && i + 1 < t.length) {
-      const d = t.charCodeAt(i + 1);
-      if (d >= 0xdc00 && d <= 0xdfff) i++;
-    }
-    n++;
-  }
+  for (const rune of text) n += 1;
   return n;
+}
+
+// questNotesLength is the length, in runes, of the notes the form would send.
+export function questNotesLength(description, rewards = []) {
+  return runeLength(formatQuestNotes(description, rewards));
 }
