@@ -389,8 +389,9 @@ func TestClientFiles_UnderSizeBar(t *testing.T) {
 	}
 }
 
-// importFrom matches a static import of a sibling module: from './x.js'.
-var importFrom = regexp.MustCompile(`(?m)^\s*import\b[^;]*?\bfrom\s+['"]\./([\w-]+\.js)['"]`)
+// importFrom matches a static import of a sibling module, including dotted
+// basenames such as './contract.gen.js'.
+var importFrom = regexp.MustCompile(`(?m)^\s*import\b[^;]*?\bfrom\s+['"]\./([\w-]+(?:\.[\w-]+)*\.js)['"]`)
 
 // exportLet matches a module exporting a mutable binding.
 var exportLet = regexp.MustCompile(`(?m)^\s*export\s+(let|var)\b`)
@@ -490,7 +491,7 @@ func TestClientJS_ImportGraph(t *testing.T) {
 	t.Run("detector fires", func(t *testing.T) {
 		bad := map[string]string{
 			"js/app.js":       "import { questsTab } from './quests.js';",
-			"js/quests.js":    "import { x } from './family.js';\nimport { boot } from './app.js';",
+			"js/quests.js":    "import { x } from './family.js';\nimport { boot } from './app.js';\nimport { LIMITS } from './contract.gen.js';",
 			"js/family.js":    "import {\n  y,\n} from './quests.js';",
 			"js/household.js": "import { questsTab } from './quests.js';",
 			"js/dom.js":       "import { state } from './state.js';",
@@ -498,7 +499,7 @@ func TestClientJS_ImportGraph(t *testing.T) {
 			"js/api.js":       "",
 		}
 		got := strings.Join(importRuleViolations(importGraph(bad)), "\n")
-		for _, want := range []string{"quests.js imports app.js", "household.js may not import quests.js", "dom.js may not import state.js", "import cycle"} {
+		for _, want := range []string{"quests.js imports app.js", "household.js may not import quests.js", "dom.js may not import state.js", "quests.js imports missing contract.gen.js", "import cycle"} {
 			if !strings.Contains(got, want) {
 				t.Errorf("expected violation %q, got:\n%s", want, got)
 			}
