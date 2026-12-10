@@ -16,7 +16,7 @@ import (
 // changes quests when a member is removed. The family-member code and its
 // queries never name the quest table or its holder columns, the release
 // query lives in quests.sql, and the one hand-written Go code that runs it is
-// releaseMemberQuests in quest_service.go.
+// releaseMemberQuests in quest_member_actions.go.
 func TestMemberRemovalLeavesQuestsToQuestCode(t *testing.T) {
 	const repoRoot = "../.."
 	forbidden := regexp.MustCompile(`(?i)household_quests|household_quest_participants|quest_completions|quest_completion_members|claimed_by|claimed_at|done_at`)
@@ -74,7 +74,7 @@ func TestMemberRemovalLeavesQuestsToQuestCode(t *testing.T) {
 		}
 	}
 
-	// Its only hand-written caller is releaseMemberQuests in quest_service.go.
+	// Its only hand-written caller is releaseMemberQuests in quest_member_actions.go.
 	generated := filepath.Join(repoRoot, "internal", "db")
 	var callers []string
 	err = filepath.WalkDir(repoRoot, func(path string, d fs.DirEntry, err error) error {
@@ -120,7 +120,7 @@ func TestMemberRemovalLeavesQuestsToQuestCode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walk repo: %v", err)
 	}
-	want := filepath.ToSlash(filepath.Join(repoRoot, "internal", "app", "quest_service.go")) + "#releaseMemberQuests"
+	want := filepath.ToSlash(filepath.Join(repoRoot, "internal", "app", "quest_member_actions.go")) + "#releaseMemberQuests"
 	if len(callers) != 1 || callers[0] != want {
 		t.Errorf("ReleaseMemberQuests called from %v, want only %s", callers, want)
 	}

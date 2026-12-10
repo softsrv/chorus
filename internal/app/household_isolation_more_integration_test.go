@@ -330,31 +330,34 @@ func TestIntegration_HouseholdIsolation_QuestAges(t *testing.T) {
 // Alice's household A, Bob's household B with its seeded state, and the
 // outsider Mallory. Its section helpers below read from it.
 type isolationFixture struct {
-	pool       *pgxpool.Pool
-	q          *db.Queries
-	ctx        context.Context
-	authSvc    *app.AuthService
-	households *app.HouseholdService
-	quests     *app.QuestService
-	familySvc  *app.FamilyService
-	rewards    *app.RewardService
-	combos     *app.ComboService
-	vacations  *app.VacationService
-	alice      uuid.UUID
-	mallory    uuid.UUID
-	bob        uuid.UUID
-	bobRes     app.TokenResult
-	h          app.Household
-	bh         app.Household
-	aliceQuest app.QuestView
-	aliceCombo app.Combo
-	asAlice    app.MemberAction
-	asBob      app.MemberAction
-	bobMember  app.Member
-	bobAwardID uuid.UUID
-	bobClaimed app.QuestView
-	bobPending app.QuestView
-	bobReward  db.HouseholdReward
+	pool          *pgxpool.Pool
+	q             *db.Queries
+	ctx           context.Context
+	authSvc       *app.AuthService
+	households    *app.HouseholdService
+	quests        *app.QuestService
+	familySvc     *app.FamilyService
+	rewards       *app.RewardService
+	combos        *app.ComboService
+	vacations     *app.VacationService
+	alice         uuid.UUID
+	mallory       uuid.UUID
+	bob           uuid.UUID
+	bobRes        app.TokenResult
+	h             app.Household
+	bh            app.Household
+	aliceQuest    app.QuestView
+	aliceCombo    app.Combo
+	asAlice       app.MemberAction
+	asBob         app.MemberAction
+	bobMember     app.Member
+	mh            app.Household
+	aliceMember   app.Member
+	malloryMember app.Member
+	bobAwardID    uuid.UUID
+	bobClaimed    app.QuestView
+	bobPending    app.QuestView
+	bobReward     db.HouseholdReward
 }
 
 // householdIsolationCombos: look-alike chores done the same day in another

@@ -20,6 +20,8 @@ make test-integration # Migrates chorus_test, runs round-trip test, then runs in
 make test-system      # Migrates chorus_test, builds the stylesheet (make tailwind; needs tailwindcss), runs system tests against the built binary
 make test-system-image # Runs system tests against the built Docker image (Linux-only: host networking)
 make boundaries       # Boundary check (internal/archtest)
+# File length: no hand-written Go file (production or test, any build tag) may exceed 1000 lines; generated files are skipped.
+#   Owned by TestGoFilesStayUnderBar (internal/archtest/filelength_test.go), which runs under `go test ./...` (CI unit job), not `make boundaries`.
 make secret-scan      # Pinned gitleaks full-history scan (--redact) against .gitleaks.toml
 make check            # boundaries + fmt-check + lint + lint-fixtures + sqlc-check + mod-verify + vet + unit + web JS + offline CI script tests + integration + system tests (test-system) + govulncheck + secret-scan (the required CI checks)
 make lint             # Pinned golangci-lint + production type-assertion guard
