@@ -160,12 +160,14 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 	check := func(site formLimitSite, mirror, exception bool) {
 		before, bound, _ := strings.Cut(site.expression, "@")
 		bound, after, _ := strings.Cut(bound, "@")
+		var source string
 		if mirror {
 			value, ok := limits[bound]
 			if !ok {
 				problem(0, "missing generated LIMITS."+bound+" for dev "+site.field)
 				return
 			}
+			source = " (generated LIMITS." + bound + ")"
 			bound = "'" + strconv.Itoa(value) + "'"
 		}
 		lo, hi, scoped := formLimitScope(site.form, tokens, text)
@@ -178,7 +180,7 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 		expected := formLimitTokens(bound + after)
 		if !scoped || start < 0 || at+len(expected) > hi || !slices.Equal(text[at:at+len(expected)], expected) {
 			if !exception { // A removed exception is fine; a new literal is not.
-				problem(at, fmt.Sprintf("%s %s: expected %s", site.form, site.field, bound))
+				problem(at, fmt.Sprintf("%s %s: expected %s%s", site.form, site.field, bound, source))
 			}
 			return
 		}
@@ -309,6 +311,7 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 		{"dev reason cap", "static/js/family.js", dev, "name: 'reason', maxlength: '200'", "name: 'reason', maxlength: '201'", "adjustPointsForm = reason maxlength:"},
 		{"new app length with existing exception's value", "app/js/tools.js", tools, "const rows = state.settings.map", "const other = input({ maxLength: 60 });\n  const rows = state.settings.map", "unclassified form-length literal"},
 		{"new dev length", "static/js/family.js", dev, "name: 'direction', value: 'add'", "name: 'direction', value: 'add', 'minlength': '4'", "unclassified form-length literal"},
+		{"duplicated exception", "app/js/tools.js", tools, "const titleIn = input({ value: state.title, maxLength: 60, placeholder: 'Math practice' });", "{ const titleIn = input({ value: state.title, maxLength: 60, placeholder: 'Math practice' }); }\n  const titleIn = input({ value: state.title, maxLength: 60, placeholder: 'Math practice' });", "unclassified form-length literal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if strings.Count(tc.src, tc.before) != 1 {
@@ -323,7 +326,7 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 	}
 }
 
-func TestBrowserFormLengthLiteralSites(t *testing.T) {
+func TestBrowserFormLimitsLiteralSites(t *testing.T) {
 	for _, tc := range []struct {
 		src  string
 		want bool
@@ -358,8 +361,11 @@ func TestBrowserFormLimits(t *testing.T) {
 	}{{"app", App(false)}, {"static", Static(false)}} {
 		t.Run(client.name, func(t *testing.T) {
 			err := fs.WalkDir(client.root, "js", func(path string, entry fs.DirEntry, err error) error {
-				if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".js") {
+				if err != nil {
 					return err
+				}
+				if entry.IsDir() || !strings.HasSuffix(path, ".js") {
+					return nil
 				}
 				src, err := fs.ReadFile(client.root, path)
 				if err != nil {
