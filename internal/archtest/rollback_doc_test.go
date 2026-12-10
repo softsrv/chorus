@@ -245,6 +245,83 @@ func checkRollbackFacts(docs rollbackDocs, deploy rollbackDeploy) error {
 	return checkRollbackRoles(blocks, []byte(docs.readme), facts)
 }
 
+// The examples are templates, not executable scripts. Approve exactly these
+// argument forms; in particular no global flags or other shell operations.
+func rollbackCommandForms(service string) []string {
+	return []string{
+		"gcloud run revisions list --service " + service,
+		"gcloud run services update-traffic " + service + " --to-revisions=<revision>=100",
+	}
+}
+
+var rollbackShellSpace = regexp.MustCompile(`[ \t]+`)
+
+func checkRollbackCommands(docs rollbackDocs, deploy rollbackDeploy) error {
+	blocks, err := checkRollbackStructure(docs)
+	if err != nil {
+		return err
+	}
+	facts, err := readRollbackFacts(deploy)
+	if err != nil {
+		return err
+	}
+	forms := rollbackCommandForms(facts.service)
+	seen := map[string]bool{}
+	for _, block := range blocks {
+		err := mdast.Walk(block, func(n mdast.Node, entering bool) (mdast.WalkStatus, error) {
+			if !entering {
+				return mdast.WalkContinue, nil
+			}
+			switch n.Kind() {
+			case mdast.KindCodeBlock:
+				return mdast.WalkStop, fmt.Errorf("README Rolling back: command examples must be fenced")
+			case mdast.KindFencedCodeBlock:
+				return mdast.WalkSkipChildren, checkRollbackFence(n, []byte(docs.readme), forms, seen)
+			default:
+				return mdast.WalkContinue, nil
+			}
+		})
+		if err != nil {
+			return err
+		}
+	}
+	for _, form := range forms {
+		if !seen[form] {
+			return fmt.Errorf("README Rolling back: missing command example %q", form)
+		}
+	}
+	return nil
+}
+
+func checkRollbackFence(n mdast.Node, src []byte, forms []string, seen map[string]bool) error {
+	var script strings.Builder
+	for i := 0; i < n.Lines().Len(); i++ {
+		seg := n.Lines().At(i)
+		line := strings.TrimSuffix(strings.TrimSuffix(string(seg.Value(src)), "\n"), "\r")
+		// gcloudLogicalLines inserts a space when joining lines. Only allow a
+		// continuation already separated by shell whitespace, so joining
+		// cannot turn concatenated shell words into approved arguments.
+		if before, continued := strings.CutSuffix(line, `\`); continued {
+			if before == strings.TrimRight(before, " \t") || i == n.Lines().Len()-1 {
+				return fmt.Errorf("README Rolling back: unapproved command continuation %q", line)
+			}
+		}
+		script.WriteString(line)
+		script.WriteByte('\n')
+	}
+	for _, line := range gcloudLogicalLines(script.String()) {
+		form := rollbackShellSpace.ReplaceAllString(strings.Trim(line, " \t"), " ")
+		if form == "" {
+			continue
+		}
+		if form != forms[0] && form != forms[1] {
+			return fmt.Errorf("README Rolling back: unapproved command %q; allowed forms: %q", line, forms)
+		}
+		seen[form] = true
+	}
+	return nil
+}
+
 func TestRollbackDocDeclared(t *testing.T) {
 	root := moduleRoot(t)
 	docs := rollbackDocs{
@@ -299,6 +376,53 @@ func TestRollbackDocDeclared(t *testing.T) {
 		deploy.manifests[path] = readRepoFile(t, root, path)
 	}
 	t.Run("Facts", func(t *testing.T) { testRollbackFacts(t, docs, deploy) })
+	t.Run("Commands", func(t *testing.T) { testRollbackCommands(t, docs, deploy) })
+}
+
+func testRollbackCommands(t *testing.T, docs rollbackDocs, deploy rollbackDeploy) {
+	t.Helper()
+	if err := checkRollbackCommands(docs, deploy); err != nil {
+		t.Fatal(err)
+	}
+	facts, err := readRollbackFacts(deploy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forms := rollbackCommandForms(facts.service)
+	list, update := forms[0], forms[1]
+	for _, tc := range []struct{ name, old, replacement, want string }{
+		{"unknown flag", list, list + " --future-flag", "unapproved command"},
+		{"unknown subcommand", list, "gcloud run revisions delete --service " + facts.service, "unapproved command"},
+		{"list wrong service", list, "gcloud run revisions list --service other-service", "unapproved command"},
+		{"update wrong service", update, "gcloud run services update-traffic other-service --to-revisions=<revision>=100", "unapproved command"},
+		{"wrong region", update, update + " --region=europe-west1", "unapproved command"},
+		{"no service argument", list, "gcloud run revisions list --service", "unapproved command"},
+		{"repeated service argument", list, list + " --service " + facts.service, "unapproved command"},
+		{"missing destination", update, "gcloud run services update-traffic " + facts.service, "unapproved command"},
+		{"repeated destination", update, update + " --to-revisions=<revision>=100", "unapproved command"},
+		{"traffic split", update, strings.TrimSuffix(update, "100") + "50,other=50", "unapproved command"},
+		{"partial traffic", update, strings.TrimSuffix(update, "100") + "90", "unapproved command"},
+		{"same-line shell operation", list, list + "; echo unexpected", "unapproved command"},
+		{"extra fenced shell operation", update, update + "\n```\n\n```sh\necho unexpected", "unapproved command"},
+		{"environment override", list, "CLOUDSDK_RUN_REGION=europe-west1 " + list, "unapproved command"},
+		{"missing list", list, "", "missing command example \"gcloud run revisions list"},
+		{"missing update", update, "", "missing command example \"gcloud run services update-traffic"},
+		{"continued line", list, "gcloud run revisions list \\\n  --service " + facts.service, ""},
+		{"concatenated words", list, "gcloud run revisions list\\\n--service " + facts.service, "unapproved command continuation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := docs
+			changed.readme = replaceRollbackFixture(t, docs.readme, tc.old, tc.replacement)
+			err := checkRollbackCommands(changed, deploy)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			assertRollbackError(t, err, tc.want)
+		})
+	}
 }
 
 func testRollbackFacts(t *testing.T, docs rollbackDocs, deploy rollbackDeploy) {
