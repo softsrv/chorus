@@ -160,7 +160,7 @@ type ageStarCase struct {
 func browserAgeStarCases() []ageStarCase {
 	var cases []ageStarCase
 	for _, pair := range [][2]int32{
-		{100, 100}, {100, 0}, {0, 220}, {100, 220},
+		{100, 100}, {100, 0}, {0, 220}, {100, 140}, {100, 220},
 		{14, 110}, {15, 110}, {16, 110}, // Below, at, and above a half.
 	} {
 		points, percent := pair[0], pair[1]
