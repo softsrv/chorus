@@ -63,8 +63,8 @@ func (s *QuestService) ListPending(ctx context.Context, userID, householdID uuid
 			percent := agePointsPercent(birthdays[id], doneDay)
 			members[i] = PendingMember{
 				MemberID: id, Name: names[i],
-				Award:         clampInt32(scaleAgePoints(split, percent)),
-				TeamworkBonus: clampInt32(scaleAgePoints(bonus, percent)),
+				Award:         clampInt32(ScaleAgePoints(split, percent)),
+				TeamworkBonus: clampInt32(ScaleAgePoints(bonus, percent)),
 			}
 		}
 		var word *string
@@ -282,7 +282,7 @@ func (s *QuestService) Approve(ctx context.Context, userID, householdID, complet
 			return fail(fmt.Errorf("read credited member: %w", err))
 		}
 		percent := agePointsPercent(member.Birthday, doneDay)
-		split64, bonus64 := scaleAgePoints(baseSplit, percent), scaleAgePoints(baseBonus, percent)
+		split64, bonus64 := ScaleAgePoints(baseSplit, percent), ScaleAgePoints(baseBonus, percent)
 		// Validation keeps the set values inside int32; a scaled total that is
 		// not is refused rather than credited a wrapped amount.
 		if split64+bonus64 > math.MaxInt32 {
@@ -363,7 +363,7 @@ func payStreak(ctx context.Context, qtx *db.Queries, householdID uuid.UUID, memb
 	if streak.Count < streakBonusFrom || row.StreakBonus <= 0 {
 		return member, streak, nil
 	}
-	scaled := scaleAgePoints(row.StreakBonus, percent)
+	scaled := ScaleAgePoints(row.StreakBonus, percent)
 	if scaled == 0 {
 		// An adult earns no stars, so no streak bonus either.
 		return member, streak, nil
@@ -402,7 +402,7 @@ func payCombos(ctx context.Context, qtx *db.Queries, householdID, questID uuid.U
 	}
 	bonuses := make([]ComboBonus, 0, len(achieved))
 	for _, c := range achieved {
-		scaled := scaleAgePoints(c.BonusPoints, percent)
+		scaled := ScaleAgePoints(c.BonusPoints, percent)
 		if scaled > math.MaxInt32 {
 			return db.FamilyMember{}, nil, pointsRangeError()
 		}

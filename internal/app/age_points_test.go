@@ -68,8 +68,8 @@ func TestScaleAgePoints(t *testing.T) {
 		{0, 220, 0},
 	}
 	for _, tc := range cases {
-		if got := scaleAgePoints(tc.points, tc.percent); got != tc.want {
-			t.Errorf("scaleAgePoints(%d, %d) = %d, want %d", tc.points, tc.percent, got, tc.want)
+		if got := ScaleAgePoints(tc.points, tc.percent); got != tc.want {
+			t.Errorf("ScaleAgePoints(%d, %d) = %d, want %d", tc.points, tc.percent, got, tc.want)
 		}
 	}
 }

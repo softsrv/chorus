@@ -30,3 +30,6 @@ export const LIMITS = {
   "MIN_WORD_OF_THE_DAY_POINTS": 0,
   "MIN_WORD_OF_THE_DAY_STREAK_BONUS": 0
 };
+export const AVATAR_BUDDIES = ["🦊","🐼","🐸","🦄","🐯","🐨","🐙","🦁","🐰","🐻","🐧","🦖","🐳","🦉","🐝","🐢","🦋","🐶","🐱","🐲"];
+export const AVATAR_COLORS = ["grape","coral","sky","mint","sun","bubble","tangerine","teal"];
+export const AGE_STAR_CASES = [{"points":100,"percent":100,"stars":100},{"points":100,"percent":0,"stars":0},{"points":0,"percent":220,"stars":0},{"points":100,"percent":220,"stars":220},{"points":14,"percent":110,"stars":15},{"points":15,"percent":110,"stars":17},{"points":16,"percent":110,"stars":18}];
