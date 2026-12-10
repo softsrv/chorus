@@ -72,7 +72,7 @@ YQ_ARCH = $(shell uname -m | sed -e 's/^x86_64$$/amd64/' -e 's/^aarch64$$/arm64/
 YQ_PLATFORM = $(YQ_OS)_$(YQ_ARCH)
 YQ_SHA256 = $(YQ_SHA256_$(YQ_PLATFORM))
 
-# Read from stdin so filenames never need escaping in the checksum record.
+# Hash stdin so the checksum output is independent of the filename.
 define yq_verify_setup
 	sha='$(YQ_SHA256)'; \
 	if [ -z "$$sha" ]; then echo 'yq: unsupported platform $(YQ_PLATFORM)' >&2; exit 1; fi; \
@@ -102,8 +102,8 @@ yq-install:
 	fi; \
 	verify "$$tmp" >/dev/null || { echo 'yq: SHA-256 checksum mismatch' >&2; exit 1; }; \
 	chmod +x "$$tmp"; \
-	test ! -d "$(YQ)" || { echo 'yq: destination is a directory' >&2; exit 1; }; \
-	mv -f "$$tmp" "$(YQ)"
+	test ! -d "$$dest" || { echo 'yq: destination is a directory' >&2; exit 1; }; \
+	mv -f "$$tmp" "$$dest"
 
 # Integration tests run against TEST_DATABASE_URL (the chorus_test database).
 test-integration: migrate-test migrate-roundtrip-test

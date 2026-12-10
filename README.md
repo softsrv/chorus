@@ -43,6 +43,8 @@ make check              # boundaries, fmt-check (gofmt check), lint, lint-fixtur
 `./bin` (not a yq on `PATH`). On Linux or macOS (amd64 or arm64), Make
 verifies its SHA-256 on every run using `sha256sum` or `shasum`. If the binary
 is missing or fails verification, Make uses `curl` to download it from GitHub.
+Run the suite with the default `BIN_DIR`: the workflow policy test requires
+that it use the checkout's own `./bin/yq`.
 
 ## Migrations
 
