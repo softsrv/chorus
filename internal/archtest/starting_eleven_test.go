@@ -66,3 +66,20 @@ func TestStartingElevenWorkflowCommand(t *testing.T) {
 	}
 	assertStartingElevenEnv(t, check)
 }
+
+func TestStartingElevenActionWrapper(t *testing.T) {
+	action := startingElevenYAML(t, ".qb/action.yml")
+	assertStartingElevenField(t, action, "name", "QB · Starting Eleven")
+	runs := pinField(action, "runs")
+	assertStartingElevenField(t, runs, "using", "composite")
+	steps := pinField(runs, "steps")
+	if steps == nil || steps.Kind != yaml.SequenceNode || len(steps.Content) != 2 {
+		t.Fatal("Starting Eleven action must have only Node setup and a script delegation step")
+	}
+	setup, judge := steps.Content[0], steps.Content[1]
+	assertStartingElevenField(t, setup, "uses", "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1")
+	assertStartingElevenField(t, pinField(setup, "with"), "node-version", "22")
+	assertStartingElevenField(t, judge, "shell", "bash")
+	assertStartingElevenField(t, judge, "run", `bash "$GITHUB_ACTION_PATH/starting-eleven.sh"`)
+	assertStartingElevenEnv(t, judge)
+}
