@@ -296,9 +296,6 @@ function vacationsSection(trips, today, ctx) {
   return h('section', { class: 'stack' }, head, h('div', { class: 'gu-list' }, rows));
 }
 
-const MAX_TRIP_DAYS = 90;
-const MAX_LEAD_DAYS = 365;
-
 function vacationSheet(today, ctx) {
   // Who's going: one big toggle per kid, all picked to start (families mostly
   // travel together), plus a shortcut to flip everyone.
@@ -319,8 +316,8 @@ function vacationSheet(today, ctx) {
     h('div', { class: 'pick-list' }, toggles.map((t) => t.b)),
     whoErr);
 
-  const startIn = input({ type: 'date', value: today, min: today, max: addDays(today, MAX_LEAD_DAYS), required: true });
-  const endIn = input({ type: 'date', value: addDays(today, 6), min: today, required: true });
+  const startIn = input({ type: 'date', value: today, min: today, max: addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS), required: true });
+  const endIn = input({ type: 'date', value: addDays(today, Math.min(7, LIMITS.MAX_VACATION_DAYS) - 1), min: today, required: true });
   const start = field('First day away', startIn);
   const end = field('Last day away', endIn);
   const summary = h('p', { class: 'form-note', attrs: { 'aria-live': 'polite' } });
@@ -338,10 +335,10 @@ function vacationSheet(today, ctx) {
     for (const { m, b } of toggles) b.setAttribute('aria-pressed', String(picked.has(m.id)));
     all.textContent = picked.size === store.members.length ? 'Clear all' : 'Pick everyone';
     if (picked.size) whoErr.textContent = '';
-    // Keep the end on or after the start, and inside the 90-day limit.
+    // The trip length includes both the start and end days.
     if (startIn.value) {
       endIn.min = startIn.value;
-      endIn.max = addDays(startIn.value, MAX_TRIP_DAYS - 1);
+      endIn.max = addDays(startIn.value, LIMITS.MAX_VACATION_DAYS - 1);
       if (endIn.value && endIn.value < startIn.value) endIn.value = startIn.value;
     }
     const days = tripDays(startIn.value, endIn.value);
@@ -359,8 +356,8 @@ function vacationSheet(today, ctx) {
     start.setError(''); end.setError(''); whoErr.textContent = '';
     let bad = false;
     if (!picked.size) { whoErr.textContent = 'Pick at least one kid.'; bad = true; }
-    if (!startIn.value) { start.setError('Pick the first day.'); bad = true; } else if (startIn.value < today) { start.setError('Pick today or a later day.'); bad = true; } else if (startIn.value > addDays(today, MAX_LEAD_DAYS)) { start.setError('Pick a day within the next year.'); bad = true; }
-    if (!endIn.value) { end.setError('Pick the last day.'); bad = true; } else if (startIn.value && endIn.value < startIn.value) { end.setError('The last day can’t be before the first.'); bad = true; } else if (tripDays(startIn.value, endIn.value) > MAX_TRIP_DAYS) { end.setError(`A vacation can be up to ${MAX_TRIP_DAYS} days.`); bad = true; }
+    if (!startIn.value) { start.setError('Pick the first day.'); bad = true; } else if (startIn.value < today) { start.setError('Pick today or a later day.'); bad = true; } else if (startIn.value > addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)) { start.setError(`Pick a day within the next ${plural(LIMITS.MAX_VACATION_LEAD_DAYS, 'day')}.`); bad = true; }
+    if (!endIn.value) { end.setError('Pick the last day.'); bad = true; } else if (startIn.value && endIn.value < startIn.value) { end.setError('The last day can’t be before the first.'); bad = true; } else if (tripDays(startIn.value, endIn.value) > LIMITS.MAX_VACATION_DAYS) { end.setError(`A vacation can be up to ${plural(LIMITS.MAX_VACATION_DAYS, 'day')}.`); bad = true; }
     if (bad) return;
     try {
       await admin('POST', hpath('/vacations'), { start_date: startIn.value, end_date: endIn.value, member_ids: [...picked] });

@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buttons, click, installFetch, submit } from './harness.mjs';
+import { buttons, click, installFetch, submit, walk } from './harness.mjs';
 import { clearTokens } from '../app/js/api.js';
 import { LIMITS } from '../app/js/contract.gen.js';
+import { addDays } from '../app/js/util.js';
 import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_MEMBER, familyRoutes, field, installFamilyBrowser } from './family-app-boot.mjs';
 
 const hp = '/households/h-1';
@@ -70,7 +71,9 @@ for (const [action, sign] of [['Give stars', 1], ['Take stars', -1]]) {
     const error = wrap.querySelector('.field-error');
     const button = buttons(document.body, action)[0];
     const max = LIMITS.MAX_ADJUST_POINTS_MAGNITUDE;
-    const writes = () => calls.filter((req) => req.method === 'POST' && req.path !== '/auth/refresh');
+    const writes = () => calls.filter((req) => req.method !== 'GET' && req.path !== '/auth/refresh');
+    assert.equal(amount.min, LIMITS.MIN_ADJUST_POINTS_MAGNITUDE);
+    assert.equal(amount.max, max);
 
     amount.value = String(max + 1);
     await click(button);
@@ -84,3 +87,44 @@ for (const [action, sign] of [['Give stars', 1], ['Take stars', -1]]) {
     assert.equal(error.textContent, '');
   });
 }
+
+test('vacation enforces the Go lead time and inclusive trip length', async () => {
+  const { $app } = installFamilyBrowser();
+  clearTokens();
+  const path = `${hp}/vacations`;
+  const calls = installFetch({
+    ...familyRoutes(),
+    [`GET ${path}`]: () => [200, { items: [] }],
+    [`POST ${path}`]: ({ body }) => [201, { ...body, id: 'v-1' }],
+  });
+  await bootFamilyApp('#/grownups/family');
+  await click(walk($app).find((node) => node.tagName === 'BUTTON' && node.textContent.endsWith('Plan a vacation')));
+  const start = field(document.body, 'First day away');
+  const end = field(document.body, 'Last day away');
+  const startIn = start.querySelector('input');
+  const endIn = end.querySelector('input');
+  const form = document.body.querySelector('dialog').querySelector('form');
+  const today = startIn.value;
+  const lead = LIMITS.MAX_VACATION_LEAD_DAYS;
+  const days = LIMITS.MAX_VACATION_DAYS;
+  const writes = () => calls.filter((req) => req.method === 'POST' && req.path !== '/auth/refresh');
+  assert.equal(startIn.max, addDays(today, lead));
+  assert.equal(endIn.max, addDays(today, days - 1));
+
+  endIn.value = startIn.value = addDays(today, lead + 1);
+  await submit(form);
+  assert.equal(start.querySelector('.field-error').textContent, `Pick a day within the next ${lead} days.`);
+  assert.deepEqual(writes(), []);
+
+  startIn.value = addDays(today, lead);
+  endIn.value = addDays(startIn.value, days);
+  await submit(form);
+  assert.equal(end.querySelector('.field-error').textContent, `A vacation can be up to ${days} days.`);
+  assert.deepEqual(writes(), []);
+
+  endIn.value = addDays(startIn.value, days - 1);
+  await submit(form);
+  assert.deepEqual(writes().map((req) => [req.path, req.body]), [[path, {
+    start_date: startIn.value, end_date: endIn.value, member_ids: [FAMILY_MEMBER.id],
+  }]]);
+});
