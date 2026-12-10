@@ -14,10 +14,10 @@ import (
 )
 
 const (
-	// maxVacationDays is the longest vacation, both end dates included.
-	maxVacationDays = 90
-	// maxVacationLeadDays is how far after today a vacation may start.
-	maxVacationLeadDays = 365
+	// MaxVacationDays is the longest vacation, both end dates included.
+	MaxVacationDays = 90
+	// MaxVacationLeadDays is how far after today a vacation may start.
+	MaxVacationLeadDays = 365
 )
 
 // VacationService manages the administrator's vacations: household-local date
@@ -194,16 +194,16 @@ func (v *validator) vacation(in VacationInput, today time.Time) (start, end time
 		switch {
 		case start.Before(today):
 			v.fail("start_date", "can't be in the past")
-		case start.After(today.AddDate(0, 0, maxVacationLeadDays)):
-			v.fail("start_date", fmt.Sprintf("can't be more than %d days from today", maxVacationLeadDays))
+		case start.After(today.AddDate(0, 0, MaxVacationLeadDays)):
+			v.fail("start_date", fmt.Sprintf("can't be more than %d days from today", MaxVacationLeadDays))
 		}
 	}
 	if startOK && endOK {
 		switch {
 		case end.Before(start):
 			v.fail("end_date", "can't be before the start date")
-		case end.After(start.AddDate(0, 0, maxVacationDays-1)):
-			v.fail("end_date", fmt.Sprintf("a vacation can last at most %d days", maxVacationDays))
+		case end.After(start.AddDate(0, 0, MaxVacationDays-1)):
+			v.fail("end_date", fmt.Sprintf("a vacation can last at most %d days", MaxVacationDays))
 		}
 	}
 

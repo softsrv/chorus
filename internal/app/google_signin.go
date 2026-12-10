@@ -155,7 +155,7 @@ func (g *GoogleSignIn) resolveUser(ctx context.Context, info googleUserInfo, sig
 }
 
 // googleDisplayName uses Google's name when it passes the display-name rules,
-// otherwise the email's local part, capped to the 50-character limit.
+// otherwise the email's local part, capped to MaxDisplayNameRunes.
 func googleDisplayName(name, email string) string {
 	var v validator
 	if dn := v.displayName(name); v.err() == nil {
@@ -165,8 +165,8 @@ func googleDisplayName(name, email string) string {
 	if local == "" {
 		local = "QuestParty user"
 	}
-	if utf8.RuneCountInString(local) > 50 {
-		local = string([]rune(local)[:50])
+	if utf8.RuneCountInString(local) > MaxDisplayNameRunes {
+		local = string([]rune(local)[:MaxDisplayNameRunes])
 	}
 	return local
 }

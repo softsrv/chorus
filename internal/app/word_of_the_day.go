@@ -24,6 +24,10 @@ const (
 	WordOfTheDayName  = "Word of the Day"
 	WordOfTheDayNotes = "Use this word in a sentence with an adult."
 
+	// Numeric minima for Word of the Day settings.
+	MinWordOfTheDayPoints      = 0
+	MinWordOfTheDayStreakBonus = 0
+
 	// maxWordOfTheDayMembers bounds one request's member list.
 	maxWordOfTheDayMembers = 100
 )
@@ -90,8 +94,8 @@ func (s *QuestService) SetWordOfTheDay(ctx context.Context, userID, householdID 
 	var points, streak int32
 	ids := sortedUniqueIDs(in.MemberIDs)
 	if in.Enabled {
-		points = v.intField("points", in.Points, 0, 0)
-		streak = v.intField("streak_bonus", in.StreakBonus, 0, 0)
+		points = v.intField("points", in.Points, MinWordOfTheDayPoints, 0)
+		streak = v.intField("streak_bonus", in.StreakBonus, MinWordOfTheDayStreakBonus, 0)
 		switch {
 		case len(ids) == 0:
 			v.fail("member_ids", "Pick at least one kid.")
