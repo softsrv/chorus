@@ -37,8 +37,11 @@ Deploying untested images or pushing container images prior to test completion r
 - Pull requests validate both binary and containerized system tests before merge.
 - High test coverage and strict security/boundary checks are continuously enforced on every change.
 
+For undoing a deployed release, see [Rolling back](../../README.md#rolling-back).
+
 ## Enforced by
 
+- `internal/archtest/rollback_doc_test.go`: `TestRollbackDocDeclared` checks the rollback procedure against the production deploy declarations and approved command forms.
 - `.github/workflows/ci.yml`: check jobs `lint`, `go-lint` (`Go lint` step, with a 10-minute timeout), `unit`, `integration`, `systest`; the `ci` gate job (required status check, passes only if every check job succeeds); `docker-build-push` (needs `ci`); `docker-build-only`
 - `.github/workflows/ci.yml`: report-only job `main-review-policy` runs `.github/scripts/main-review-policy.mjs` to compare the documented approval count, code-owner review requirement, and whether required reviewers are configured with the active pull-request rules returned by GitHub's branch-rules API for `main`. It reports drift or an inability to verify those rules. It does not verify classic branch protection or required status checks, and its result does not gate merges or shipping.
 - `.github/workflows/docker-image.yml`: `build` job, `Build and test Docker image` step

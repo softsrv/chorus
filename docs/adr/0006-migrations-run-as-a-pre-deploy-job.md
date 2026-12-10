@@ -27,6 +27,7 @@ For a bad release that already deployed, see [Rolling back](../../README.md#roll
 
 ## Enforced by
 
+- `internal/archtest/rollback_doc_test.go`: `TestRollbackDocDeclared` checks that the rollback procedure stays linked and matches the production migration job and Makefile targets.
 - `cmd/app/migrate_test.go`: the embedded set matches `db/migrations` and golang-migrate reads every file; configuration errors exit non-zero.
 - `systest/migrate_test.go`: `TestSystem_MigrateCommand` runs the built binary (and, in the image jobs, the image) against an empty database: it reaches the latest version, a second run is a no-op, and the server works on the result.
 - `.github/workflows/ci.yml`: the `deploy` job's `Migrate the database` step runs before `Deploy to Cloud Run`.
