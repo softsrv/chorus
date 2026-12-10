@@ -1,8 +1,9 @@
 // Pure helpers: no DOM, no network, no storage. Unit tested in
 // web/jstest/app-util.test.mjs.
 
-export const BUDDIES = ['🦊', '🐼', '🐸', '🦄', '🐯', '🐨', '🐙', '🦁', '🐰', '🐻', '🐧', '🦖', '🐳', '🦉', '🐝', '🐢', '🦋', '🐶', '🐱', '🐲'];
-export const COLORS = ['grape', 'coral', 'sky', 'mint', 'sun', 'bubble', 'tangerine', 'teal'];
+import { AVATAR_BUDDIES as BUDDIES, AVATAR_COLORS as COLORS } from './contract.gen.js';
+
+export { BUDDIES, COLORS };
 
 // hash is a small, stable string hash (FNV-1a), so a member keeps the same
 // default buddy and color on every device.

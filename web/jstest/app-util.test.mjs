@@ -1,9 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { AVATAR_BUDDIES, AVATAR_COLORS } from '../app/js/contract.gen.js';
 import {
   BUDDIES, COLORS, ageRangeText, ageStars, earnsStars, agoText, defaultLook, emailLinkRoute, forMemberPlan, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, nextGoal, partitionQuests,
   parseAgeLimit, plural, questIcon, repeatText, rewardIcon, whenText,
 } from '../app/js/util.js';
+
+test('avatar helpers expose the generated choices in Go picker order', () => {
+  assert.equal(BUDDIES, AVATAR_BUDDIES);
+  assert.equal(COLORS, AVATAR_COLORS);
+});
 
 test('defaultLook is stable and drawn from the sets', () => {
   const a = defaultLook('01a23316-c78f-7aef-bd44-92b778becad1');
