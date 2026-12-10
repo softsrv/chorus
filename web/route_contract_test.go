@@ -15,7 +15,10 @@ import (
 	"testing"
 )
 
-const routeID = "{id}"
+const (
+	routeID  = "{id}"
+	apiMount = "/api/"
+)
 
 var routeWildcard = regexp.MustCompile(`^\{[a-zA-Z_][a-zA-Z_0-9]*\}$`)
 var browserRouteSegment = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
@@ -33,6 +36,9 @@ func routerRouteShapes(src []byte) (map[string]bool, error) {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Name.Name != "NewRouter" {
 			continue
+		}
+		if !routerMountsAPI(fn.Body) {
+			return nil, fmt.Errorf("router.go: NewRouter must mount the API mux with mux.Handle(%q, ...)", apiMount)
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			call, ok := n.(*ast.CallExpr)
@@ -58,7 +64,7 @@ func routerRouteShapes(src []byte) (map[string]bool, error) {
 				return false
 			}
 			method, pathname, ok := strings.Cut(pattern, " ")
-			if !ok || !strings.HasPrefix(pathname, "/api/v1/") {
+			if !ok || !strings.HasPrefix(pathname, apiMount) {
 				return true // No methodless catch-alls or other mounts.
 			}
 			segments := strings.Split(pathname[1:], "/")
@@ -82,6 +88,50 @@ func routerRouteShapes(src []byte) (map[string]bool, error) {
 		err = fmt.Errorf("no API mux routes found in NewRouter")
 	}
 	return routes, err
+}
+
+// Require an unconditional registration on the outer mux. A methodless
+// route on api itself (its JSON 404) does not forward browser traffic to it.
+func routerMountsAPI(body *ast.BlockStmt) bool {
+	for _, stmt := range body.List {
+		expr, ok := stmt.(*ast.ExprStmt)
+		if !ok {
+			continue
+		}
+		call, ok := expr.X.(*ast.CallExpr)
+		if !ok || len(call.Args) != 2 {
+			continue
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || sel.Sel.Name != "Handle" {
+			continue
+		}
+		mux, ok := sel.X.(*ast.Ident)
+		if !ok || mux.Name != "mux" {
+			continue
+		}
+		lit, ok := call.Args[0].(*ast.BasicLit)
+		if !ok || lit.Kind != token.STRING {
+			continue
+		}
+		if pattern, err := strconv.Unquote(lit.Value); err != nil || pattern != apiMount {
+			continue
+		}
+		// Follow the direct handler argument through unary middleware calls.
+		handler := call.Args[1]
+		for {
+			wrapper, ok := handler.(*ast.CallExpr)
+			if !ok || len(wrapper.Args) != 1 {
+				break
+			}
+			handler = wrapper.Args[0]
+		}
+		api, ok := handler.(*ast.Ident)
+		if ok && api.Name == "api" {
+			return true
+		}
+	}
+	return false
 }
 
 type browserRouteSource struct {
@@ -249,17 +299,47 @@ func (js browserRouteSource) pathname(ts []catchToken, site int, household strin
 // Path aliases in the live sources are semicolon-terminated local consts
 // (base and vacation path). Only preceding declarations in ancestor blocks
 // can resolve a use. Resolve each initializer at its own declaration site.
+// Within that block reserve the alias spelling for route reads: anything
+// else could bind or modify it. This intentionally fails closed, even for
+// unrelated same-name bindings in nested scopes, rather than guessing at
+// JS scoping rules for parameters, destructuring, hoisted var, etc.
+func (js browserRouteSource) unambiguousPathConst(decl, start, end int) bool {
+	name := js.tokens[decl].kind
+	for i := start; i < end; i++ {
+		if i == decl || js.tokens[i].kind != name {
+			continue
+		}
+		// `${alias}` is an interpolation, never a binding pattern.
+		if i > 0 && i+1 < end && js.tokens[i-1].kind == "{" && js.tokens[i+1].kind == "}" {
+			open := js.tokens[i-1].start
+			if open > 0 && js.src[open-1] == '$' {
+				continue
+			}
+		}
+		// A literal first argument rules out a parameter list.
+		if i >= 3 && i+1 < end && js.tokens[i-3].kind == "(" && js.tokens[i-1].kind == "," &&
+			(js.tokens[i+1].kind == "," || js.tokens[i+1].kind == ")") {
+			if _, ok := routeQuoted(js.text(js.tokens[i-2 : i-1])); ok {
+				continue
+			}
+		}
+		return false
+	}
+	return true
+}
+
 func (js browserRouteSource) pathConst(name string, site int, household string) (string, bool) {
 	if name != "base" && name != "path" {
 		return "", false
 	}
 	for depth := len(js.scopes[site]); depth >= 0; depth-- {
 		scope := js.scopes[site][:depth]
-		start := 0
+		start, stop := 0, len(js.tokens)
 		if depth > 0 {
-			start = scope[depth-1] + 1
+			open := scope[depth-1]
+			start, stop = open+1, catchGroupEnd(js.tokens, open)
 		}
-		for i := start; i+2 < len(js.tokens); i++ {
+		for i := start; i+2 < stop; i++ {
 			if !slices.Equal(js.scopes[i], scope) || js.tokens[i+1].kind != name {
 				continue
 			}
@@ -267,7 +347,12 @@ func (js browserRouteSource) pathConst(name string, site int, household string) 
 			case "let", "var":
 				return "", false
 			case "const":
-				if i >= site || js.tokens[i+2].kind != "=" {
+				if i >= site || js.tokens[i+2].kind != "=" || !js.unambiguousPathConst(i+1, start, stop) {
+					return "", false
+				}
+				// A for-loop initializer has a narrower scope than its
+				// containing block; do not treat it as a block-local const.
+				if i > 0 && js.tokens[i-1].kind == "(" {
 					return "", false
 				}
 				for end := i + 3; end < site; end++ {
@@ -412,7 +497,25 @@ func NewRouter() {
 	api.Handle("POST /api/v1/households/{householdID}/quests/{questID}/done", handler)
 	api.Handle("GET /api/v1/households/{householdID}/family-members/{memberID}/reward-history", handler)
 	api.HandleFunc("/api/", notFound)
+	mux.Handle("/api/", noStore(apiRL.Middleware(api)))
 }`
+	const mount = `mux.Handle("/api/", noStore(apiRL.Middleware(api)))`
+	for _, tc := range []struct{ name, replacement string }{
+		{"renamed mount", `mux.Handle("/backend/", noStore(apiRL.Middleware(api)))`},
+		{"removed mount", ""},
+		{"wrong handler", `mux.Handle("/api/", noStore(other))`},
+		{"method-specific mount", `mux.Handle("GET /api/", api)`},
+		{"nested mount", `if dev { mux.Handle("/api/", api) }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Keep the refresh registration and inner API catch-all intact.
+			src := strings.Replace(router, mount, tc.replacement, 1)
+			_, err := routerRouteShapes([]byte(src))
+			if err == nil || !strings.Contains(err.Error(), `must mount the API mux with mux.Handle("/api/",`) {
+				t.Fatalf("got %v, want a diagnostic for the missing API mount", err)
+			}
+		})
+	}
 	tests := []struct {
 		name, js, remove, want string
 	}{
@@ -430,6 +533,22 @@ func NewRouter() {
 		{"ctx hpath", "ctx.admin('GET', ctx.hpath('/quests/pending'))", "", ""},
 		{"local alias", "function outer() { const base = `/households/${hid}/quests`; function inner() { api('GET', `${base}/pending`); } }", "", ""},
 		{"unrelated alias", "function one() { const base = `/households/${hid}/quests`; } function two() { api('GET', `${base}/pending`); }", "", "cannot resolve"},
+		{"function parameter", `const base = '/auth/refresh'; function load(base) { return request('POST', base); } load('/auth/refersh');`, "", "cannot resolve"},
+		{"default parameter", `const base = '/auth/refresh'; function load(base = '/auth/refersh') { return request('POST', base); }`, "", "cannot resolve"},
+		{"destructured parameter", `const base = '/auth/refresh'; function load({ value: base }) { return request('POST', base); }`, "", "cannot resolve"},
+		{"arrow parameter", `const base = '/auth/refresh'; const load = base => request('POST', base);`, "", "cannot resolve"},
+		{"rest parameter", `const base = '/auth/refresh'; const load = (...base) => request('POST', base);`, "", "cannot resolve"},
+		{"method parameter", `const base = '/auth/refresh'; const loader = { load(base) { return request('POST', base); } };`, "", "cannot resolve"},
+		{"catch binding", `const base = '/auth/refresh'; try {} catch (base) { request('POST', base); }`, "", "cannot resolve"},
+		{"destructured declaration", `const base = '/auth/refresh'; { const [base] = ['/auth/refersh']; request('POST', base); }`, "", "cannot resolve"},
+		{"multiple declarators", `const base = '/auth/refresh'; { let tmp, base = '/auth/refersh'; request('POST', base); }`, "", "cannot resolve"},
+		{"hoisted var", `const base = '/auth/refresh'; function load() { if (ready) { var base = '/auth/refersh'; } request('POST', base); }`, "", "cannot resolve"},
+		{"let binding", `const base = '/auth/refresh'; { let base = '/auth/refersh'; request('POST', base); }`, "", "cannot resolve"},
+		{"function binding", `const base = '/auth/refresh'; { request('POST', base); function base() {} }`, "", "cannot resolve"},
+		{"class binding", `const base = '/auth/refresh'; { class base {} request('POST', base); }`, "", "cannot resolve"},
+		{"loop const out of scope", `for (const base = '/auth/refresh'; ready;) {} request('POST', base);`, "", "cannot resolve"},
+		{"loop binding", `const base = '/auth/refresh'; for (const base of routes) { request('POST', base); }`, "", "cannot resolve"},
+		{"unshadowed direct alias", `const base = '/auth/refresh'; function load(other) { return request('POST', base); }`, "", ""},
 		{"nested query", "api('GET', `/households/${hid}/quests/pending?limit=100${offset ? `&offset=${offset}` : ''}`)", "", ""},
 		{"expression after query", "api('GET', `/households/${hid}/quests/pending?limit=100` + `/extra`)", "", "cannot resolve"},
 		{"query in alias", "const base = `/households/${hid}/quests/pending?limit=100`; api('GET', `${base}/extra`)", "", ""},

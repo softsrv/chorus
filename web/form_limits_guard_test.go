@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -243,8 +242,6 @@ func checkFormLimitImport(text []string, name, module string, use func(int) bool
 	}
 }
 
-var formLengthNumber = regexp.MustCompile(`^(?:[0-9][0-9_]*(?:[eE][0-9_]+)?|0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+)$`)
-
 func directFormLengthLiteral(text []string, i int) bool {
 	switch strings.ToLower(strings.Trim(text[i], `"'`)) {
 	case "minlength", "maxlength":
@@ -274,7 +271,7 @@ func directFormLengthLiteral(text []string, i int) bool {
 		case "(", "+", "-", ".", "?", ":":
 			continue
 		}
-		if formLengthNumber.MatchString(strings.Trim(text[j], `"'`)) {
+		if number := strings.Trim(text[j], `"'`); number != "" && browserNumberToken.FindString(number) == number {
 			return true
 		}
 		if j+1 >= len(text) || (text[j+1] != "?" && text[j+1] != ":") {
@@ -282,6 +279,10 @@ func directFormLengthLiteral(text []string, i int) bool {
 		}
 	}
 	return false
+}
+
+func devLimitAttr(attribute string, value int) string {
+	return attribute + ": '" + strconv.Itoa(value) + "'"
 }
 
 func TestBrowserFormLimitsRejectDrift(t *testing.T) {
@@ -296,7 +297,7 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 	}{
 		{"event notes literal", "app/js/grownups.js", grownups, "rewardValues()) > LIMITS.MAX_QUEST_NOTES_RUNES", "rewardValues()) > " + strconv.Itoa(limits["MAX_QUEST_NOTES_RUNES"]), "event notes submit: expected LIMITS.MAX_QUEST_NOTES_RUNES"},
 		{"plain notes literal", "app/js/grownups.js", grownups, "LIMITS.MIN_QUEST_NOTES_RUNES, LIMITS.MAX_QUEST_NOTES_RUNES", "LIMITS.MIN_QUEST_NOTES_RUNES, " + strconv.Itoa(limits["MAX_QUEST_NOTES_RUNES"]), "plain notes submit:"},
-		{"numeric minimum literal", "app/js/grownups.js", grownups, "min: LIMITS.MIN_QUEST_POINTS", "min: 0", "points min: expected LIMITS.MIN_QUEST_POINTS"},
+		{"numeric minimum literal", "app/js/grownups.js", grownups, "min: LIMITS.MIN_QUEST_POINTS", "min: " + strconv.Itoa(limits["MIN_QUEST_POINTS"]), "points min: expected LIMITS.MIN_QUEST_POINTS"},
 		{"numeric expression", "app/js/grownups.js", grownups, "min: LIMITS.MIN_QUEST_POINTS", "min: LIMITS.MIN_QUEST_POINTS + 1", "points min:"},
 		{"wrong equal-valued key", "app/js/tools.js", tools, "min: LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS", "min: LIMITS.MIN_WORD_OF_THE_DAY_POINTS", "streak min: expected LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS"},
 		{"vacation lead render literal", "app/js/grownups.js", grownups, "max: addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)", "max: addDays(today, " + strconv.Itoa(limits["MAX_VACATION_LEAD_DAYS"]) + ")", "start max:"},
@@ -307,8 +308,8 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 		{"missing import", "app/js/grownups.js", grownups, "import { LIMITS } from './contract.gen.js';", "// import removed", "expected named import of LIMITS"},
 		{"shadowed import", "app/js/grownups.js", grownups, "function questSheet(q, ctx) {", "function questSheet(q, ctx) {\n const LIMITS = { MIN_QUEST_POINTS: 0 };", "unexpected LIMITS binding"},
 		{"destructured parameter shadows import", "app/js/grownups.js", grownups, "function questSheet(q, ctx) {", "function questSheet(q, { LIMITS }) {", "unexpected LIMITS binding"},
-		{"dev points min", "static/js/family.js", dev, "name: 'points', min: '1'", "name: 'points', min: '2'", "adjustPointsForm = points min:"},
-		{"dev reason cap", "static/js/family.js", dev, "name: 'reason', maxlength: '200'", "name: 'reason', maxlength: '201'", "adjustPointsForm = reason maxlength:"},
+		{"dev points min", "static/js/family.js", dev, devLimitAttr("name: 'points', min", limits["MIN_ADJUST_POINTS_MAGNITUDE"]), devLimitAttr("name: 'points', min", limits["MIN_ADJUST_POINTS_MAGNITUDE"]+1), "adjustPointsForm = points min:"},
+		{"dev reason cap", "static/js/family.js", dev, devLimitAttr("name: 'reason', maxlength", limits["MAX_ADJUST_REASON_RUNES"]), devLimitAttr("name: 'reason', maxlength", limits["MAX_ADJUST_REASON_RUNES"]+1), "adjustPointsForm = reason maxlength:"},
 		{"new app length with existing exception's value", "app/js/tools.js", tools, "const rows = state.settings.map", "const other = input({ maxLength: 60 });\n  const rows = state.settings.map", "unclassified form-length literal"},
 		{"new dev length", "static/js/family.js", dev, "name: 'direction', value: 'add'", "name: 'direction', value: 'add', 'minlength': '4'", "unclassified form-length literal"},
 		{"duplicated exception", "app/js/tools.js", tools, "const titleIn = input({ value: state.title, maxLength: 60, placeholder: 'Math practice' });", "{ const titleIn = input({ value: state.title, maxLength: 60, placeholder: 'Math practice' }); }\n  const titleIn = input({ value: state.title, maxLength: 60, placeholder: 'Math practice' });", "unclassified form-length literal"},
@@ -332,6 +333,13 @@ func TestBrowserFormLimitsLiteralSites(t *testing.T) {
 		want bool
 	}{
 		{`input({ maxlength: 4 })`, true},
+		{`input({ maxLength: 1e2 })`, true},
+		{`input({ maxLength: 1e+2 })`, true},
+		{`input({ maxLength: 1e-2 })`, true},
+		{`input({ maxLength: 1.5E+2 })`, true},
+		{`input({ maxLength: .5e+2 })`, true},
+		{`input({ maxLength: 0x1e + delta })`, true},
+		{`input({ maxLength: '1e+2' })`, true},
 		{`input({ "maxLength": "50" })`, true},
 		{`input({ attrs: { 'minlength': '4' } })`, true},
 		{`input({ minLength: isSignup ? 8 : undefined })`, true},

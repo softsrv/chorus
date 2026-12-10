@@ -207,7 +207,11 @@ func TestBrowserAPIFields(t *testing.T) {
 }
 
 func TestBrowserAPIFieldSpellings(t *testing.T) {
-	fields := readBrowserAPIFields(t)
+	// Fix the miniature inventory so deliberate typos stay undeclared even
+	// if the real Go inventory grows. TestBrowserAPIFields checks that inventory.
+	fields := map[string]bool{
+		"user": true, "fields": true, "error": true, "for_member_id": true, "refresh_token": true,
+	}
 	for _, client := range []string{"app", "static"} {
 		for _, tc := range []struct {
 			label, source string
@@ -242,6 +246,12 @@ func TestBrowserAPIFieldSpellings(t *testing.T) {
 
 func TestBrowserAPIFieldExceptionsAreSiteSpecific(t *testing.T) {
 	fields := readBrowserAPIFields(t)
+	// Exercise the exception boundaries even if some DTO declares one of
+	// these spellings. Only the shipped-source check uses the full inventory.
+	localFields := fields
+	delete(localFields, "target_pin")
+	delete(localFields, "client_id")
+	delete(localFields, "start_dtae")
 	const file = "static/js/auth.js"
 	const valid = `gis.initialize({ client_id: cfg.google_client_id, callback: onCredential });`
 	for _, tc := range []struct {
@@ -257,12 +267,6 @@ func TestBrowserAPIFieldExceptionsAreSiteSpecific(t *testing.T) {
 		{"error-map exception does not exempt request keys", "static/js/quests.js", `if (err.fields.target_pin) throw err; api('POST', p, { target_pin: pin });`, 1},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			// Keep the error-map boundary visible even if Go stops declaring
-			// target_pin as a request field.
-			localFields := make(map[string]bool, len(fields))
-			for field := range fields {
-				localFields[field] = field != "target_pin"
-			}
 			if got := browserAPIFieldProblems(tc.file, tc.src, localFields); len(got) != tc.count {
 				t.Fatalf("got %v, want %d diagnostics", got, tc.count)
 			}

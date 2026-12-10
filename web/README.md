@@ -58,16 +58,19 @@ UPDATE_CONTRACT=1 go test ./internal/http/handlers -run '^TestAPIContractFresh$'
 
 `go test ./web -run '^TestBrowserRoutes'` compares direct `api`, `publicApi`,
 `admin`, `ctx.admin`, `adminRequest`, and `request` calls in both browser
-clients with `NewRouter`'s API mux registrations, including both refresh
-calls and the prefixes used at `fetch`. The check reports the source location
-and rejects unresolved methods and paths. Use literal methods and written-out
-endpoint paths, including inside deferred callbacks, rather than computing an
-endpoint suffix from a button action.
+clients with `NewRouter`'s API mux registrations and its outer `/api/` mount,
+including both refresh calls and the prefixes used at `fetch`. The check
+reports the source location and rejects unresolved methods and paths. Use
+literal methods and written-out endpoint paths, including inside deferred
+callbacks, rather than computing an endpoint suffix from a button action.
 
 The guard understands literal and template paths, the grown-ups' `hpath`
 helper (also passed to tools as `ctx.hpath`), and block-local `const base`
-and `const path` aliases. It ignores query text and treats `hid`, `cid`, and
-`.id`/`.completion_id` member chains (optionally URL encoded) as ID segments.
+and `const path` aliases. Within a checked alias's declaring block, the alias
+name is reserved for direct route reads and template interpolations; another
+use makes the alias unresolved rather than risking a shadowed binding. The
+check ignores query text and treats `hid`, `cid`, and `.id`/`.completion_id`
+member chains (optionally URL encoded) as ID segments.
 Literal segments must match literal Go segments: catch-alls, redirects and ID
 wildcards cannot stand in for an endpoint. This is a source check of named
 calls, not general JavaScript data-flow analysis or a test of authentication.

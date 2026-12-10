@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -86,6 +87,10 @@ func browserCatchLocation(prefix string) (line, column int) {
 	return line, column
 }
 
+// Keep decimal literals (including exponent signs) and base-prefixed
+// integers intact for the source guards that inspect numeric values.
+var browserNumberToken = regexp.MustCompile(`^(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?)`)
+
 func browserCatchTokens(src string) []catchToken {
 	var tokens []catchToken
 	i := 0
@@ -157,6 +162,9 @@ func browserCatchTokens(src string) []catchToken {
 						code(true)
 					}
 				}
+			case c >= '0' && c <= '9' || c == '.' && i < len(src) && src[i] >= '0' && src[i] <= '9':
+				i = start + len(browserNumberToken.FindString(src[start:]))
+				emit(src[start:i], start)
 			case ident(ch):
 				i = start + width
 				for i < len(src) {

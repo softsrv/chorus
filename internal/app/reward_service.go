@@ -165,7 +165,7 @@ func validateReward(in RewardInput) (validReward, error) {
 	if !in.Cost.Set {
 		v.fail("cost", "is required")
 	} else {
-		out.cost = v.intField("cost", in.Cost, MinRewardCost, 0)
+		out.cost = v.intField("cost", in.Cost, 0, MinRewardCost)
 	}
 	return out, v.err()
 }

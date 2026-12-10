@@ -59,12 +59,12 @@ func validateQuest(in QuestInput, today time.Time, stored *db.HouseholdQuest) (v
 	var v validator
 	out := validQuest{
 		name:          v.text("name", in.Name, MinQuestNameRunes, MaxQuestNameRunes, false),
-		points:        v.intField("points", in.Points, MinQuestPoints, 0),
+		points:        v.intField("points", in.Points, 0, MinQuestPoints),
 		repeatDays:    v.intField("repeat_days", in.RepeatDays, 1, 1),
 		notes:         v.text("notes", in.Notes, MinQuestNotesRunes, MaxQuestNotesRunes, true),
 		shareable:     in.Shareable,
-		teamworkBonus: v.intField("teamwork_bonus", in.TeamworkBonus, MinTeamworkBonus, 0),
-		streakBonus:   v.intField("streak_bonus", in.StreakBonus, MinQuestStreakBonus, 0),
+		teamworkBonus: v.intField("teamwork_bonus", in.TeamworkBonus, 0, MinTeamworkBonus),
+		streakBonus:   v.intField("streak_bonus", in.StreakBonus, 0, MinQuestStreakBonus),
 		minAge:        optionalAge(&v, "min_age", in.MinAge),
 		maxAge:        optionalAge(&v, "max_age", in.MaxAge),
 	}
@@ -164,7 +164,7 @@ func optionalAge(v *validator, field string, f NumberField) pgtype.Int4 {
 	if !f.Set {
 		return pgtype.Int4{}
 	}
-	n := v.intField(field, f, MinQuestAge, 0)
+	n := v.intField(field, f, 0, MinQuestAge)
 	if _, bad := v.fields[field]; bad {
 		return pgtype.Int4{}
 	}

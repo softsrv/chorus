@@ -256,7 +256,7 @@ func validateCombo(in ComboInput) (validCombo, error) {
 	if !in.BonusPoints.Set {
 		v.fail("bonus_points", "is required")
 	} else {
-		out.bonusPoints = v.intField("bonus_points", in.BonusPoints, MinComboBonusPoints, 0)
+		out.bonusPoints = v.intField("bonus_points", in.BonusPoints, 0, MinComboBonusPoints)
 	}
 
 	distinct := make([]uuid.UUID, 0, len(in.QuestIDs))

@@ -94,8 +94,8 @@ func (s *QuestService) SetWordOfTheDay(ctx context.Context, userID, householdID 
 	var points, streak int32
 	ids := sortedUniqueIDs(in.MemberIDs)
 	if in.Enabled {
-		points = v.intField("points", in.Points, MinWordOfTheDayPoints, 0)
-		streak = v.intField("streak_bonus", in.StreakBonus, MinWordOfTheDayStreakBonus, 0)
+		points = v.intField("points", in.Points, 0, MinWordOfTheDayPoints)
+		streak = v.intField("streak_bonus", in.StreakBonus, 0, MinWordOfTheDayStreakBonus)
 		switch {
 		case len(ids) == 0:
 			v.fail("member_ids", "Pick at least one kid.")
