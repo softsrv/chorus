@@ -76,3 +76,46 @@ test('merge group uses the verified event base, not its immediate parent or chec
 
   assertVerdict(run(head, { EVENT_NAME: 'merge_group', MG_BASE: base }), base, 'event base');
 });
+
+function assertRejected(result, diagnostic) {
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, diagnostic);
+  // Every fixture evaluator writes an invocation record if it runs.
+  assert.equal(result.stdout, '');
+}
+
+test('pull request rejects a payload head that is not the second parent', t => {
+  const { commit, run } = fixture(t);
+  const first = commit('base', [], { 'ai-readiness.mjs': evaluator('base') });
+  const second = commit('PR head', [first], { 'ai-readiness.mjs': evaluator('PR head') });
+  const head = commit('merge', [first, second]);
+
+  assertRejected(run(head, { EVENT_NAME: 'pull_request', PR_HEAD: first }), /HEAD\^2 is .* but pull_request\.head\.sha is/);
+});
+
+test('merge group rejects an absent, unavailable, or non-ancestor event base', t => {
+  const { commit, run } = fixture(t);
+  const root = commit('root', [], { 'ai-readiness.mjs': evaluator('root') });
+  const other = commit('other branch', [root], { 'ai-readiness.mjs': evaluator('other branch') });
+  const head = commit('queue head', [root], { 'ai-readiness.mjs': evaluator('checkout') });
+
+  assertRejected(run(head, { EVENT_NAME: 'merge_group' }), /merge_group\.base_sha is absent/);
+  assertRejected(run(head, { EVENT_NAME: 'merge_group', MG_BASE: '1'.repeat(root.length) }), /merge_group\.base_sha .* cannot be fetched/);
+  assertRejected(run(head, { EVENT_NAME: 'merge_group', MG_BASE: other }), /merge_group\.base_sha .* is not an ancestor of HEAD/);
+});
+
+test('a principles-only base cannot borrow the checkout evaluator', t => {
+  const { commit, run } = fixture(t);
+  const base = commit('principles only', [], { 'principles.json': '{}' });
+  const head = commit('checkout adds its own evaluator', [base], { 'ai-readiness.mjs': evaluator('checkout') });
+
+  assertRejected(run(head, { EVENT_NAME: 'merge_group', MG_BASE: base }), /\.qb\/principles\.json is on the base branch without \.qb\/ai-readiness\.mjs/);
+});
+
+test('the initial-install base can use the evaluator bundled beside the script', t => {
+  const { commit, run } = fixture(t);
+  const base = commit('before installation', []);
+  const head = commit('installation', [base], { 'ai-readiness.mjs': evaluator('bundled') });
+
+  assertVerdict(run(head, { EVENT_NAME: 'merge_group', MG_BASE: base }), base, 'bundled');
+});
