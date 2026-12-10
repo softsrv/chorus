@@ -30,3 +30,26 @@ on `window`, `self` and `globalThis` with a file and line. This covers dotted,
 optional and computed access, including in template substitutions. It is a
 token check, not a parser or an analysis of dynamic keys, escaped spellings,
 or reflective data flow. Comments and literal text alone are not accesses.
+
+## API field spellings
+
+`go test ./web -run '^TestBrowserAPIField'` checks the embedded `.js` files
+under `app/js` and `static/js` against `API_FIELDS` in `app/js/contract.gen.js`.
+It reports the client file (relative to `web/`), line, byte column and unknown
+field. The default Go test suite runs this check in CI for both clients.
+
+The guard checks lowercase snake_case dotted and optional selectors and
+explicit `key:` or `'key':` spellings. In both `api.js` files it also checks
+selectors on the `t`, `body` and `data` receivers for token and error fields.
+This is a spelling inventory, not an endpoint schema: it does not check
+computed keys, shorthand properties, escaped spellings, other single-word
+names or test fixtures. Open validation map lookups are not wire declarations;
+any exception for an explicit access or client-only key is tied to its file
+and token sequence in `contract_guard_test.go`.
+
+After changing a Go JSON field declaration, regenerate the inventory from the
+repository root with:
+
+```sh
+UPDATE_CONTRACT=1 go test ./internal/http/handlers -run '^TestAPIContractFresh$' -count=1
+```
