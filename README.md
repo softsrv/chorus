@@ -58,6 +58,8 @@ Production migrates itself on deploy: the binary's `app migrate` command (`cmd/a
 
 In the applied migration `000027_household_vacations`, completions recorded before the migration keep `quest_completions.streak_run_count` NULL (legacy: a reject replays them as before vacations); nothing is backfilled. Its down migration drops the vacation tables and the saved run counts; back up that data before reverting the schema.
 
+For an already deployed bad release, see [Rolling back](#rolling-back).
+
 ## CI and images
 
 GitHub Actions (`.github/workflows/ci.yml`) runs the full test suite and system tests against Postgres on pushes to `main` and on every pull request, as parallel jobs (`lint`, `go-lint`, `unit`, `integration`, `systest`) gated by a final `ci` job, which is the required status check. The PR image build runs alongside them; the `main` image build and push waits for `ci`. CI runs gitleaks via `make secret-scan` and `.gitleaks.toml` holds the dev/test allowlist. Fixtures and config must use obviously fake values or be added to `.gitleaks.toml` on purpose. Both image jobs (PR build-only and `main` build-push) run `make test-system-image` to build the image and test `trriplejay/chorus:sha-<commit>` beside Postgres and a capture SMTP server. Only the `main` job logs in to Docker Hub and pushes the tested image (SHA tag first, then `trriplejay/chorus:latest`), and only after those tests pass. The repo needs the secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD` (a Docker Hub access token).
@@ -97,6 +99,23 @@ resource.type="cloud_run_job" AND resource.labels.job_name="chorus-migrate"
 Filter by level with `jsonPayload.level="ERROR"`: the JSON handler writes `level` and `msg`, not `severity` and `message`. `jsonPayload.request_id` ties together the records of one request. Not everything is JSON: a configuration error before the logger is set up is plain text, so it arrives as `textPayload`. The service logs it through slog's default handler to stderr (`mustLoadConfig`, before `setupLogger`), and the job writes it to stdout as text (`runMigrate` in `cmd/app/migrate.go`). The filters above find both streams. Locally the logger writes text at Debug to the terminal.
 
 A new Cloud Run service or job needs its own filter here, as a fenced block holding only that filter. `TestLogPlaceDeclared` checks this section against the deploy files and CI's region (`CLOUDSDK_RUN_REGION` in the `deploy` job of `ci.yml`, the one place the region is set).
+
+### Rolling back
+
+**Deployed bad release: shift traffic first.** With authorized access to the production project, open the Cloud Run service `chorus`. Use that project for the CLI and set `CLOUDSDK_RUN_REGION` to the value in the `deploy` job in [ci.yml](.github/workflows/ci.yml). Check the current traffic split in Cloud Run, list the revisions, and identify the immediately previous known-good revision from the rollout history. Record its image's `sha-<commit>` tag (match the image digest to the successful `main` deploy if needed); don't assume the next revision in the list was serving. Replace `<revision>` with that revision's name before running the traffic update:
+
+```sh
+gcloud run revisions list --service chorus
+gcloud run services update-traffic chorus --to-revisions=<revision>=100
+```
+
+Verify in Cloud Run that the chosen revision receives all traffic, then smoke-test the production URL. The [ADR 0007](docs/adr/0007-overlap-safe-migrations.md) overlap guarantee applies only to the revision serving when the migration ran, not to arbitrary older revisions. If the immediately previous revision is not known good or is not compatible with the current schema, fix forward; do not stop the service. If the new schema can stay, the traffic shift is enough to restore service without changing the database. Treat the traffic pin as temporary: coordinate with anyone deploying to `main`, and check the traffic split after the next deploy rather than assuming it will preserve the pin.
+
+**Redeploy the earlier SHA when needed.** Use the earlier image from the repository `us-central1-docker.pkg.dev/softsrv-206519/dockerhub/trriplejay/chorus` with tag `sha-<commit>`, not `latest`. If the bad release added no migrations and the database is clean at a version the earlier image contains, re-run the earlier successful `main` workflow's deploy job so it uses that run's original SHA. After the deploy, verify the revision's image and traffic in Cloud Run and smoke-test the production URL. If the deploy can't be re-run, use a revert through the normal `main` pipeline if safe, or fix forward; a revert produces a new SHA, not the earlier image.
+
+The pre-deploy migration job `chorus-migrate` runs the selected image's `app migrate` before replacing the service. It only migrates up: if the database is at a version that the earlier image (or a revert build) doesn't embed, golang-migrate cannot find that version and the deploy fails before service replacement. Keep traffic on the known-good revision; if redeployment is necessary, roll the schema down safely before re-running the earlier deploy or merging a revert that removes migrations.
+
+**Failed pre-deploy migration: don't shift traffic.** The service was not replaced and the existing revision is still serving. Check the migration job logs and follow the dirty-version recovery in [Migrations](#migrations) if the version is dirty. That's schema repair, not rollback of a deployed release.
 
 ## Review
 

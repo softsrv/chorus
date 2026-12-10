@@ -23,6 +23,8 @@ accepted (item 3 only superseded by [0007](0007-overlap-safe-migrations.md); sup
 - The binary carries the migration SQL and golang-migrate's Postgres driver.
 - The deployer service account needs permission to create, update and run Cloud Run jobs.
 
+For a bad release that already deployed, see [Rolling back](../../README.md#rolling-back); `app migrate` never rolls the schema back.
+
 ## Enforced by
 
 - `cmd/app/migrate_test.go`: the embedded set matches `db/migrations` and golang-migrate reads every file; configuration errors exit non-zero.
