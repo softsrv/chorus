@@ -37,7 +37,12 @@ func muxReferenceProblems(files map[string]string) []string {
 		}
 		local := ""
 		for _, spec := range file.Imports {
-			if path, _ := strconv.Unquote(spec.Path.Value); path != "net/http" {
+			path, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("%s: import path %s: %v", positions.Position(spec.Pos()), spec.Path.Value, err))
+				continue
+			}
+			if path != "net/http" {
 				continue
 			}
 			switch {

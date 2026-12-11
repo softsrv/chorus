@@ -106,7 +106,7 @@ func mustPanic(t *testing.T, label, want string, f func()) {
 			t.Errorf("%s: no panic; want one containing %q", label, want)
 			return
 		}
-		if msg, _ := got.(string); !strings.Contains(msg, want) {
+		if msg, ok := got.(string); !ok || !strings.Contains(msg, want) {
 			t.Errorf("%s: panic %v; want one containing %q", label, got, want)
 		}
 	}()
