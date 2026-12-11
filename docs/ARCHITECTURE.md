@@ -33,7 +33,7 @@ The core application packages implement business logic, HTTP routing, and data a
   - `internal/users`: User model helpers (imports no chorus package)
   - `internal/email`: Email delivery and mailer abstractions (imports no chorus package)
 - **Test-Only Packages:**
-  - `internal/testnet`: Test-only helper to refuse outbound dials (`RefuseExternal`)
+  - `internal/testnet`: Test-only helper to refuse outbound dials (`RefuseExternal` for HTTP, `DialContext` for the mailer's SMTP dial)
   - `internal/archtest`: Architectural boundary tests enforcing allowed import rules
 
 ### 3. `web`
