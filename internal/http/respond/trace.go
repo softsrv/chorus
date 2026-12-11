@@ -23,8 +23,10 @@ func WithTrace(ctx context.Context, t *Trace) context.Context {
 }
 
 func traceFrom(ctx context.Context) *Trace {
-	t, _ := ctx.Value(traceKey{}).(*Trace)
-	return t
+	if t, ok := ctx.Value(traceKey{}).(*Trace); ok {
+		return t
+	}
+	return nil
 }
 
 // TraceDecoded records the type a request body is decoded into (dst's
@@ -48,8 +50,8 @@ func wrote(ctx context.Context, status int, v any) {
 
 func (t *Trace) add(list *[]reflect.Type, v any) {
 	typ := reflect.TypeOf(v)
-	for typ != nil && typ.Kind() == reflect.Pointer {
-		typ = typ.Elem()
+	if typ != nil && typ.Kind() == reflect.Pointer {
+		typ = typ.Elem() // a decode target is &x; record x's type
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
