@@ -7,6 +7,7 @@ import (
 	"go/token"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,19 +27,27 @@ import (
 // The database half forbids by default too: every identifier of pgx, pgxpool,
 // pgconn, stdlib, golang-migrate's migrate/v4 (and its database/pgx/v5
 // driver) and database/sql that is not on the closed pgxAllowed list is a
-// violation, called or not. The list holds only entry points that take an
+// violation, called or not. Every other package under the pgx and migrate
+// modules (migrate's database and source packages with their Open, other
+// drivers, pgproto3, any later subpackage) is watched with an empty list, so
+// all of its identifiers are refused; only pgtype, value types with no route
+// to a connection, is left out. The list holds only entry points that take an
 // already-built config (pgxpool.NewWithConfig, pgx.ConnectConfig,
-// stdlib.OpenDB, migrate.NewWithInstance) and the types and sentinels the tree
-// uses, so every route that connects, parses a URL or opens by name
-// (pgx.Connect, ParseConfig, ParseConfigWithOptions, ConnectWithOptions,
-// pgxpool.New, migrate.New, sql.Open, and any a later release adds) is refused
-// until a human adds it. A test gets its pool from testnet.NewPool or
-// testnet.PoolConfig. The seam files in pgxSeamFiles build configs from a URL
-// themselves and are exempt.
+// stdlib.OpenDB, migrate.NewWithInstance), iofs.New (a migration source from
+// an fs.FS) and the types and sentinels the tree uses, so every route that
+// connects, parses a URL or opens by name (pgx.Connect, ParseConfig,
+// ParseConfigWithOptions, ConnectWithOptions, pgxpool.New, migrate.New,
+// database.Open, sql.Open, and any a later release adds) is refused until a
+// human adds it. A test gets its pool from testnet.NewPool or
+// testnet.PoolConfig. The seam files in dialAllowList build configs from a
+// URL themselves and are exempt.
+//
+// The scan reads every .go file in the module whatever its build constraints,
+// tags or GOOS/GOARCH suffix, so a file behind an opt-in tag is held to the
+// same rule.
 //
 // Not watched: net/http (RefuseExternal covers the default transport),
-// net/textproto, net/rpc, and drivers opened by name through a blank import
-// (migrate's database.Open). systest/ is excluded: it imports no chorus
+// net/textproto and net/rpc. systest/ is excluded: it imports no chorus
 // package and refuses egress with its own proxy.
 
 // nonDialing lists, per watched import path, the identifiers that cannot open
@@ -65,6 +74,35 @@ var pgxAllowed = map[string][]string{
 	"github.com/golang-migrate/migrate/v4":                 {"ErrDirty", "ErrNilVersion", "ErrNoChange", "Migrate", "NewWithInstance"},
 	"github.com/golang-migrate/migrate/v4/database/pgx/v5": {"Config", "WithInstance"},
 	"database/sql":                                         {"DB", "ErrNoRows", "Row", "Rows", "Tx"},
+	// iofs.New builds a migration source from an fs.FS; it opens no database.
+	"github.com/golang-migrate/migrate/v4/source/iofs": {"New"},
+}
+
+// pgxModules are the database module roots whose every package is watched:
+// a package under one of them that pgxAllowed does not list (migrate's
+// database.Open, source.Open, another driver, a pgx subpackage a later release
+// adds) has an empty allowed list, so all of its identifiers are refused.
+var pgxModules = []string{"github.com/jackc/pgx/v5", "github.com/golang-migrate/migrate/v4"}
+
+// pgxNoConnect lists the packages under pgxModules that hold only value types
+// and codecs, with no route to a connection, and so are not watched.
+var pgxNoConnect = []string{"github.com/jackc/pgx/v5/pgtype"}
+
+// pgxRule reports whether the database rule watches import path ip and, if
+// so, the closed list of identifiers a file outside the seams may use.
+func pgxRule(ip string) (allowed []string, watched bool) {
+	if a, ok := pgxAllowed[ip]; ok {
+		return a, true
+	}
+	if slices.Contains(pgxNoConnect, ip) {
+		return nil, false
+	}
+	for _, m := range pgxModules {
+		if strings.HasPrefix(ip, m+"/") {
+			return nil, true
+		}
+	}
+	return nil, false
 }
 
 // pgxSeamIdent is the dialAllow identifier that exempts one file from the
@@ -137,7 +175,7 @@ func dialViolations(rel, module, src string, allow []dialAllow) (bad []string, u
 			return nil, nil, uerr
 		}
 		_, watched := nonDialing[ip]
-		if _, isPgx := pgxAllowed[ip]; isPgx {
+		if _, isPgx := pgxRule(ip); isPgx {
 			watched = true
 		}
 		// The email import is watched in every test file: outside internal/email
@@ -183,7 +221,7 @@ func dialViolations(rel, module, src string, allow []dialAllow) (bad []string, u
 			}
 			return true
 		}
-		if allowed, isPgx := pgxAllowed[ip]; isPgx {
+		if allowed, isPgx := pgxRule(ip); isPgx {
 			if slices.Contains(allowed, ident) {
 				return true
 			}
@@ -281,10 +319,12 @@ func emailTestMailerViolations(f *ast.File, local map[string]string, emailPath s
 	return bad
 }
 
-// scanDials runs dialViolations over every Go file under root that builds
-// with tags and returns the messages and the allow entries used.
-func scanDials(root, module string, tags []string, allow []dialAllow) (bad []string, used []dialAllow, files int, err error) {
-	err = walkGoFiles(root, tags, func(p, rel string) error {
+// scanDials runs dialViolations over every Go file under root, whatever its
+// build constraints, tags or GOOS/GOARCH filename suffix (a file only an
+// opt-in tag selects can still dial when that tag is used), and returns the
+// messages and the allow entries used.
+func scanDials(root, module string, allow []dialAllow) (bad []string, used []dialAllow, files int, err error) {
+	err = walkAllGoFiles(root, func(p, rel string) error {
 		if strings.HasPrefix(rel, "systest/") {
 			return nil
 		}
@@ -397,6 +437,15 @@ func TestNoDirectDials(t *testing.T) {
 		{name: "pgx driver identifier not on the allowed list", rel: "internal/x/a_test.go", src: imp(`var _ = pgxmigrate.Open`, `pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"`), want: []string{"pgx.Open"}},
 		{name: "allow entry for another file does not exempt", rel: "internal/x/a_test.go", src: imp(`var _ = pgxpool.New`, poolImp), allow: pgxSeam, want: []string{"pgxpool.New "}},
 		{name: "two database violations", rel: "internal/x/a_test.go", src: imp("var _ = pgx.Connect\nvar _ = pgxpool.New", pgxImp, poolImp), want: []string{"pgx.Connect ", "pgxpool.New "}},
+		// every other package of the pgx and migrate modules is closed by default
+		{name: "migrate database.Open", rel: "internal/x/a_test.go", src: imp(`var _, _ = database.Open("pgx5://u@h/db")`, `"github.com/golang-migrate/migrate/v4/database"`), want: []string{"database.Open"}},
+		{name: "aliased migrate database.Open", rel: "internal/x/a_test.go", src: imp(`var _ = mdb.Open`, `mdb "github.com/golang-migrate/migrate/v4/database"`), want: []string{"database.Open"}},
+		{name: "migrate source.Open", rel: "internal/x/a_test.go", src: imp(`var _ = source.Open`, `"github.com/golang-migrate/migrate/v4/source"`), want: []string{"source.Open"}},
+		{name: "another migrate driver", rel: "internal/x/a_test.go", src: imp(`var _ = postgres.WithInstance`, `"github.com/golang-migrate/migrate/v4/database/postgres"`), want: []string{"postgres.WithInstance"}},
+		{name: "pgx driver Postgres.Open route", rel: "internal/x/a_test.go", src: imp(`var _ pgxmigrate.Postgres`, `pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"`), want: []string{"pgx.Postgres"}},
+		{name: "a pgx subpackage nobody listed", rel: "internal/x/a_test.go", src: imp(`var _ = pgproto3.NewFrontend`, `"github.com/jackc/pgx/v5/pgproto3"`), want: []string{"pgproto3.NewFrontend"}},
+		{name: "dot-import of migrate database", rel: "internal/x/a_test.go", src: imp(`var _ = Open`, `. "github.com/golang-migrate/migrate/v4/database"`), want: []string{"dot-import"}},
+		{name: "iofs identifier not on the list", rel: "internal/x/a_test.go", src: imp(`var _ = iofs.WithInstance`, `"github.com/golang-migrate/migrate/v4/source/iofs"`), want: []string{"iofs.WithInstance"}},
 
 		// the database routes that take a built config pass
 		{name: "testnet.NewPool", rel: "internal/x/a_integration_test.go", src: imp(`var _ = testnet.NewPool`, testnetImp)},
@@ -408,6 +457,9 @@ func TestNoDirectDials(t *testing.T) {
 		{name: "database types and sentinels", rel: "internal/x/a.go", src: imp("var _ = pgx.ErrNoRows\nvar _ *pgconn.PgError\nvar _ = migrate.ErrNoChange\nvar _ pgx.Tx", pgxImp, connImp, migrateImp)},
 		{name: "forbidden call inside an allow-listed file", rel: "internal/testnet/pgx.go", src: imp(`var _, _ = pgxpool.ParseConfig("u")`, poolImp), allow: pgxSeam},
 		{name: "systest database use is excluded", rel: "systest/a_test.go", src: imp(`var _ = pgx.Connect`, pgxImp)},
+		{name: "iofs.New builds a source from an fs.FS", rel: "cmd/app/migrate_test.go", src: imp(`var _, _ = iofs.New(nil, ".")`, `"github.com/golang-migrate/migrate/v4/source/iofs"`)},
+		{name: "pgtype value types are not watched", rel: "internal/x/a.go", src: imp(`var _ pgtype.Text`, `"github.com/jackc/pgx/v5/pgtype"`)},
+		{name: "blank import of a migrate driver", rel: "internal/x/a.go", src: imp(``, `_ "github.com/golang-migrate/migrate/v4/database/pgx/v5"`)},
 
 		// claim 1.11: tests outside internal/email never build the real mailer
 		{name: "app test wires NewSMTPMailer", rel: "internal/app/a_test.go", src: imp(`var _ = email.NewSMTPMailer`, `"example.com/chorus/internal/email"`), want: []string{"email.NewSMTPMailer"}},
@@ -471,26 +523,66 @@ func TestNoDirectDials(t *testing.T) {
 		}
 	})
 
-	// The real tree: every tag set, test and non-test files.
+	// The tree scan reads files no tag set selects: an opt-in tag, an ignore
+	// constraint and a foreign GOOS/GOARCH suffix are all scanned, through the
+	// real walk, not only the pure checker.
+	t.Run("fixture: tree scan ignores build constraints", func(t *testing.T) {
+		dir := t.TempDir()
+		files := map[string]string{
+			"internal/x/opt_test.go":      "//go:build someoptintag\n\n" + imp(`var _ = pgx.Connect`, pgxImp),
+			"internal/x/ignored.go":       "//go:build ignore\n\n" + imp(`var _ = database.Open`, `"github.com/golang-migrate/migrate/v4/database"`),
+			"internal/x/plan9_mips64.go":  imp(`var _ = net.Dial`, `"net"`),
+			"internal/x/clean_windows.go": imp(`var _ = pgx.ErrNoRows`, pgxImp),
+			"systest/x/excluded_test.go":  "//go:build systest\n\n" + imp(`var _ = pgx.Connect`, pgxImp),
+			"internal/x/testdata/skip.go": imp(`var _ = net.Dial`, `"net"`),
+			"internal/x/notgo.txt":        "pgx.Connect",
+		}
+		for rel, src := range files {
+			p := filepath.Join(dir, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		bad, _, n, err := scanDials(dir, module, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != 4 {
+			t.Errorf("scanned %d files, want 4 (systest, testdata and non-Go excluded)", n)
+		}
+		sort.Strings(bad)
+		want := []string{"internal/x/ignored.go:", "internal/x/opt_test.go:", "internal/x/plan9_mips64.go:"}
+		if len(bad) != len(want) {
+			t.Fatalf("want %d violations, got %d: %v", len(want), len(bad), bad)
+		}
+		for i, w := range want {
+			if !strings.HasPrefix(bad[i], w) {
+				t.Errorf("violation %d = %q, want it in %s", i, bad[i], w)
+			}
+		}
+	})
+
+	// The real tree: every .go file, whatever its build constraints.
 	root, mod := moduleRoot(t)
 	usedAll := map[dialAllow]bool{}
-	for _, tags := range tagSets {
-		t.Run("tree tags="+strings.Join(tags, ","), func(t *testing.T) {
-			bad, used, files, err := scanDials(root, mod, tags, dialAllowList)
-			if err != nil {
-				t.Fatalf("scan: %v", err)
-			}
-			if files == 0 {
-				t.Fatal("scanned no files; the scan is not seeing the module")
-			}
-			for _, b := range bad {
-				t.Error(b)
-			}
-			for _, u := range used {
-				usedAll[u] = true
-			}
-		})
-	}
+	t.Run("tree: every file under any build constraint", func(t *testing.T) {
+		bad, used, files, err := scanDials(root, mod, dialAllowList)
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if files == 0 {
+			t.Fatal("scanned no files; the scan is not seeing the module")
+		}
+		for _, b := range bad {
+			t.Error(b)
+		}
+		for _, u := range used {
+			usedAll[u] = true
+		}
+	})
 	t.Run("tree: every allow-list entry is still used", func(t *testing.T) {
 		var stale []string
 		for _, a := range dialAllowList {
