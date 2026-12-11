@@ -161,14 +161,6 @@ func walkGoFiles(root string, tags []string, visit func(abs, rel string) error) 
 	return walkGoTree(root, ctx.MatchFile, visit)
 }
 
-// walkAllGoFiles calls visit for every .go file under root whatever its build
-// constraints, filename GOOS/GOARCH suffix or tags: a source policy that must
-// hold under any build sees every file, not only those one tag set selects.
-// It skips the same directories as walkGoFiles.
-func walkAllGoFiles(root string, visit func(abs, rel string) error) error {
-	return walkGoTree(root, func(string, string) (bool, error) { return true, nil }, visit)
-}
-
 // walkGoTree is the shared walk: every .go file under root that match accepts,
 // skipping hidden, underscore, testdata, vendor and node_modules directories.
 func walkGoTree(root string, match func(dir, name string) (bool, error), visit func(abs, rel string) error) error {

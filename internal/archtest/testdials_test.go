@@ -324,6 +324,14 @@ func emailTestMailerViolations(f *ast.File, local map[string]string, emailPath s
 	return bad
 }
 
+// walkAllGoFiles calls visit for every .go file under root whatever its build
+// constraints, filename GOOS/GOARCH suffix or tags: a source policy that must
+// hold under any build sees every file, not only those one tag set selects.
+// It skips the same directories as walkGoFiles.
+func walkAllGoFiles(root string, visit func(abs, rel string) error) error {
+	return walkGoTree(root, func(string, string) (bool, error) { return true, nil }, visit)
+}
+
 // scanDials runs dialViolations over every Go file under root, whatever its
 // build constraints, tags or GOOS/GOARCH filename suffix (a file only an
 // opt-in tag selects can still dial when that tag is used), and returns the
