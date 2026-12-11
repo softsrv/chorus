@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -59,6 +61,64 @@ func TestDecodeJSON(t *testing.T) {
 			}
 			if !tc.wantOK && rr.Code != tc.wantStatus {
 				t.Errorf("status: got %d, want %d (body %s)", rr.Code, tc.wantStatus, rr.Body)
+			}
+		})
+	}
+}
+
+func TestHistoryPage(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name       string
+		query      string
+		wantLimit  int32
+		wantOffset int32
+	}{
+		{"defaults", "", 50, 0},
+		{"in range", "?limit=7&offset=3", 7, 3},
+		{"zero limit", "?limit=0", 1, 0},
+		{"negative limit", "?limit=-5", 1, 0},
+		{"limit above 100", "?limit=101", 100, 0},
+		{"limit beyond int32", "?limit=4294967346", 100, 0},
+		{"negative offset", "?offset=-1", 50, 0},
+		{"negative offset beyond int32", "?offset=-4294967296", 50, 0},
+		{"offset at MaxInt32", "?offset=2147483647", 50, math.MaxInt32},
+		{"offset at 2^31", "?offset=2147483648", 50, math.MaxInt32},
+		{"offset at 2^32", "?offset=4294967296", 50, math.MaxInt32},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := httptest.NewRequest(http.MethodGet, "/"+tc.query, nil)
+			limit, offset, err := historyPage(r)
+			if err != nil {
+				t.Fatalf("historyPage(%q): %v", tc.query, err)
+			}
+			if limit != tc.wantLimit || offset != tc.wantOffset {
+				t.Errorf("historyPage(%q) = (%d, %d), want (%d, %d)", tc.query, limit, offset, tc.wantLimit, tc.wantOffset)
+			}
+		})
+	}
+
+	invalid := []struct {
+		query string
+		field string
+	}{
+		{"?limit=abc", "limit"},
+		{"?offset=1.5", "offset"},
+	}
+	for _, tc := range invalid {
+		t.Run("invalid "+tc.field, func(t *testing.T) {
+			t.Parallel()
+			r := httptest.NewRequest(http.MethodGet, "/"+tc.query, nil)
+			_, _, err := historyPage(r)
+			var validation *app.ValidationError
+			if !errors.As(err, &validation) {
+				t.Fatalf("historyPage(%q) error = %v, want *app.ValidationError", tc.query, err)
+			}
+			if len(validation.Fields) != 1 || validation.Fields[tc.field] == "" {
+				t.Errorf("historyPage(%q) error fields = %v, want an error on %q only", tc.query, validation.Fields, tc.field)
 			}
 		})
 	}
