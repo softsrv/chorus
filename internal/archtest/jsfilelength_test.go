@@ -41,6 +41,9 @@ func jsFileLengthProblems(root string) ([]string, error) {
 		return nil, fmt.Errorf("%s: git ls-files returned no tracked JavaScript files (.js, .mjs, .cjs)", root)
 	}
 
+	if err := jsSizeCacheInputs(root, paths); err != nil {
+		return nil, err
+	}
 	exempt, err := jsSizeExemptions(root, paths)
 	if err != nil {
 		return nil, err
@@ -59,6 +62,61 @@ func jsFileLengthProblems(root string) ([]string, error) {
 		}
 	}
 	return problems, nil
+}
+
+func jsSizeCacheInputs(root string, paths []string) error {
+	// Git's subprocess reads are invisible to the Go test cache. The index
+	// covers the tracked inventory and staged attributes, including nested
+	// .gitattributes newly staged since the last run.
+	// Record Git's index location overrides as well as the resolved file.
+	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_INDEX_FILE"} {
+		os.LookupEnv(key)
+	}
+	index, err := jsSizeGitPath(root, "index")
+	if err != nil {
+		return err
+	}
+	if _, err := os.ReadFile(index); err != nil {
+		return fmt.Errorf("read Git index for JavaScript size check (ensure the checkout has a readable index): %w", err)
+	}
+
+	infoAttrs, err := jsSizeGitPath(root, "info/attributes")
+	if err != nil {
+		return err
+	}
+	attrs := map[string]bool{infoAttrs: true}
+	for _, path := range paths {
+		for dir := filepath.Dir(filepath.FromSlash(path)); ; dir = filepath.Dir(dir) {
+			file := filepath.Join(root, dir, ".gitattributes")
+			if attrs[file] {
+				break // This directory and its ancestors were already visited.
+			}
+			attrs[file] = true
+			if dir == "." {
+				break
+			}
+		}
+	}
+	for file := range attrs {
+		// Absent and staged-only files are valid. Observe the path even
+		// when absent, without changing what check-attr --cached reads.
+		if _, err := os.Stat(file); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("inspect Git attributes for JavaScript size check: %w", err)
+		}
+	}
+	return nil
+}
+
+func jsSizeGitPath(root, name string) (string, error) {
+	out, err := jsSizeGit(root, "", "rev-parse", "--path-format=absolute", "--git-path", name)
+	if err != nil {
+		return "", err
+	}
+	path := strings.TrimSuffix(strings.TrimSuffix(out, "\n"), "\r")
+	if !filepath.IsAbs(path) {
+		return "", fmt.Errorf("%s: git rev-parse --git-path %s did not return an absolute path: %q", root, name, path)
+	}
+	return path, nil
 }
 
 func jsSizeExemptions(root string, paths []string) (map[string]bool, error) {
@@ -154,6 +212,26 @@ negative.cjs -linguist-generated linguist-vendored=false
 			"negative.cjs: 1000 lines (must be under 1000)",
 			"plain.js: 1000 lines (must be under 1000)",
 		})
+	})
+
+	t.Run("index cache input", func(t *testing.T) {
+		root := t.TempDir()
+		pinGit(t, root, "init", "-q")
+		for _, tc := range []struct {
+			name string
+			path string
+		}{
+			{"missing index", "missing index"},
+			{"index is a directory", ".git"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("GIT_INDEX_FILE", tc.path)
+				err := jsSizeCacheInputs(root, []string{"nested/check.cjs"})
+				if err == nil || !strings.Contains(err.Error(), "read Git index for JavaScript size check") || !strings.Contains(err.Error(), filepath.Join(root, tc.path)) {
+					t.Fatalf("cache input error = %v, want a read error naming the resolved index %q", err, filepath.Join(root, tc.path))
+				}
+			})
+		}
 	})
 
 	t.Run("missing inputs", func(t *testing.T) {
