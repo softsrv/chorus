@@ -24,6 +24,7 @@ import (
 	"github.com/softsrv/chorus/internal/auth"
 	"github.com/softsrv/chorus/internal/db"
 	internalhttp "github.com/softsrv/chorus/internal/http"
+	"github.com/softsrv/chorus/internal/testnet"
 )
 
 // The shared harness for the integration tests: a real router over a real
@@ -80,7 +81,7 @@ func newTestServerWith(t *testing.T, configure func(*internalhttp.RouterConfig))
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	pool, err := testnet.NewPool(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
