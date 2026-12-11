@@ -126,12 +126,17 @@ source check of the dev client only; the app client is not checked.
 
 `TestBrowserPayloadScope` keeps the app client's tests and fixtures out of any
 typed check: no script that is or reaches `jstest/family-app-boot.mjs`
-(through any chain of relative imports, `.mjs`, `.js` or `.cjs`, each resolved
-from the importing file's repo-relative path, so a chain that leaves `jstest`
-or the checkout's `web/` and comes back is followed) may
-reach `jstest/typed-fetch.mjs` or `jstest/wire-check.mjs`, and `harness.mjs`
-may reach neither. A dynamic `import()` whose path is not a literal fails the
-scan.
+(through any chain of relative imports, `.mjs`, `.js` or `.cjs`, that stays
+inside `web/`) may reach `jstest/typed-fetch.mjs` or `jstest/wire-check.mjs`,
+and `harness.mjs` may reach neither. Each specifier is resolved from the
+importing file's repo-relative path, so a chain through a module elsewhere in
+`web/` (beside `jstest`) is followed, and so is one specifier that spells a
+path through the checkout root back into `web/` (`../../web/jstest/x.mjs`).
+The scan reads only `web/`: a module that resolves outside `web/` is a leaf and
+is not followed, so a chain that passes through a module outside `web/` (say a
+helper under `.github/` that imports back into `web/jstest`) is not checked.
+That is the check's known, accepted limit. A dynamic `import()` whose path is
+not a literal fails the scan.
 
 `installTypedFetch` (`jstest/typed-fetch.mjs`) serves a route registry it owns
 (`typedRoutes`): every handler key is checked against `API_ROUTES` the moment

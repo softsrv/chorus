@@ -145,8 +145,10 @@ func browserJSFile(name string) bool {
 // base of the checkout (web), so a relative specifier is resolved, as Node
 // and internal/archtest do, from the importing file's repo-relative path:
 // '../../web/jstest/x.mjs' from web/jstest/a.mjs is web/jstest/x.mjs, the
-// same file. Only then is scope decided: a target outside base is a leaf.
-// Relative imports of a missing file and dynamic imports with no literal
+// same file. Only then is scope decided: a target outside base is a leaf,
+// never read or followed, so a chain through a module outside web/ is not
+// checked. That is the deliberate boundary of claim 1.8, said in
+// web/README.md. Relative imports of a missing file and dynamic imports with no literal
 // path are problems.
 func browserJSGraph(root fs.FS, base string) (map[string][]string, []string) {
 	graph := map[string][]string{}
@@ -172,6 +174,10 @@ func browserJSGraph(root fs.FS, base string) (map[string][]string, []string) {
 				spec = spec[:cut]
 			}
 			target, inside := strings.CutPrefix(path.Join(base, path.Dir(file), spec), base+"/")
+			// A target outside web/ is a leaf by design: the scan reads only
+			// web/, so it never follows that module's own imports, even one
+			// leading back into web/jstest. This is the stated limit of the
+			// claim (web/README.md), not an oversight.
 			if !inside || !browserJSFile(target) {
 				continue
 			}
@@ -209,9 +215,10 @@ func browserJSReach(graph map[string][]string, start string) map[string]bool {
 // browserPayloadScopeProblems is the scope rule over every script in root
 // (the checkout's web directory), whose dir holds the test files: harness.mjs (installFetch) reaches neither
 // checker, and nothing that is or reaches family-app-boot.mjs reaches (or
-// is) one. The graph spans all of root, so a chain that leaves dir (an
-// import of '../jstest/x.mjs', a helper beside dir) is followed; names are
-// reported relative to dir.
+// is) one. The graph spans all of root, so a chain that leaves dir but stays
+// inside web/ (an import of '../jstest/x.mjs', a helper beside dir) is
+// followed; a chain through a module outside web/ is not (a known limit, see
+// browserJSGraph). Names are reported relative to dir.
 func browserPayloadScopeProblems(root fs.FS, dir string) []string {
 	graph, problems := browserJSGraph(root, browserWebRoot)
 	in := func(name string) string { return path.Join(dir, name) }
@@ -395,8 +402,9 @@ func TestBrowserPayloadScope(t *testing.T) {
 			"c.test.mjs is or reaches family-app-boot.mjs and reaches wire-check.mjs",
 			"d.test.mjs is or reaches family-app-boot.mjs and reaches typed-fetch.mjs",
 		}},
-		// A specifier that leaves web through the checkout root and comes back is
-		// resolved from the importer's repo-relative path, as Node resolves it.
+		// One specifier that leaves web through the checkout root and comes back
+		// is resolved from the importer's repo-relative path, as Node resolves
+		// it. A chain through a separate module outside web is not followed.
 		{"app test imports wire-check through the checkout root and back into web", map[string]string{
 			jstestHarness: "", jstestAppBoot: "", jstestWireFile: "", jstestTypedFile: "",
 			"a.test.mjs":  app + "import '../../web/jstest/wire-check.mjs';\n",
@@ -415,6 +423,12 @@ func TestBrowserPayloadScope(t *testing.T) {
 		}, []string{"family-app-boot.mjs: imports ../../web/jstest/gone.mjs, which does not exist"}},
 		{"a path into another directory of the checkout is a leaf", map[string]string{
 			jstestHarness: "import '../../webx/jstest/wire-check.mjs';\nimport '../../../web/jstest/wire-check.mjs';\n", jstestAppBoot: "",
+		}, nil},
+		// The deliberate boundary of claim 1.8: a module outside web is a leaf,
+		// so whatever it imports is not followed and nothing is reported.
+		{"a chain through a module outside web is not followed (known limit)", map[string]string{
+			jstestHarness: "import '../../.github/scripts/shared.mjs';\n", jstestAppBoot: "", jstestTypedFile: "",
+			"a.test.mjs": app + "import '../../.github/scripts/shared.mjs';\n",
 		}, nil},
 		{"an outside test using a checker without the app boot is allowed", map[string]string{
 			jstestHarness: "", jstestAppBoot: "", jstestTypedFile: "",
