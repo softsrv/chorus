@@ -275,19 +275,22 @@ func TestAPI_FamilyMembersAndAdminPin(t *testing.T) {
 		t.Errorf("adjust with wrong header: got %q, want wrong_pin", errResp.Error.Code)
 	}
 	adminHdr := map[string]string{"X-Admin-PIN": "4321"}
-	var adjusted struct {
+	type adjustedMember struct {
 		ID     uuid.UUID `json:"id"`
+		Name   string    `json:"name"`
 		Points int32     `json:"points"`
 	}
+	var adjusted adjustedMember
 	s.expectWithHeaders(http.StatusOK, "POST", adjPath, u.AccessToken, adminHdr,
 		map[string]any{"points": 10, "reason": "helped grandma"}, &adjusted)
-	if adjusted.ID != m1.ID || adjusted.Points != 10 {
-		t.Errorf("adjust +10: got %+v, want member %v at 10 points", adjusted, m1.ID)
+	if want := (adjustedMember{ID: m1.ID, Name: "Samantha", Points: 10}); adjusted != want {
+		t.Errorf("adjust +10: got %+v, want %+v", adjusted, want)
 	}
+	var adjustedDown adjustedMember
 	s.expectWithHeaders(http.StatusOK, "POST", adjPath, u.AccessToken, adminHdr,
-		map[string]any{"points": -4, "reason": ""}, &adjusted)
-	if adjusted.Points != 6 {
-		t.Errorf("adjust -4 with blank reason: points %d, want 6", adjusted.Points)
+		map[string]any{"points": -4, "reason": ""}, &adjustedDown)
+	if want := (adjustedMember{ID: m1.ID, Name: "Samantha", Points: 6}); adjustedDown != want {
+		t.Errorf("adjust -4 with blank reason: got %+v, want %+v", adjustedDown, want)
 	}
 	// Refusals: removing more than the total, a non-whole, zero or oversized
 	// amount, and a reason that is too long, each a 422 on its field.
@@ -315,13 +318,15 @@ func TestAPI_FamilyMembersAndAdminPin(t *testing.T) {
 			t.Errorf("adjust %s: want a field error on %s, got %+v", name, field, vErr)
 		}
 	}
-	var m1Hist struct {
+	type memberHistory struct {
 		Items []struct {
-			Kind   string `json:"kind"`
-			Reason string `json:"reason"`
-			Points int32  `json:"points"`
+			ID     uuid.UUID `json:"id"`
+			Kind   string    `json:"kind"`
+			Reason string    `json:"reason"`
+			Points int32     `json:"points"`
 		} `json:"items"`
 	}
+	var m1Hist memberHistory
 	m1HistPath := m1Path + "/points-history"
 	s.expectWithHeaders(http.StatusOK, "GET", m1HistPath, u.AccessToken, adminHdr, nil, &m1Hist)
 	if len(m1Hist.Items) != 2 ||
@@ -335,6 +340,21 @@ func TestAPI_FamilyMembersAndAdminPin(t *testing.T) {
 	s.expect(http.StatusOK, "GET", m1Path, u.AccessToken, nil, &m1After)
 	if m1After.Points != 6 || (len(m1Hist.Items) == 2 && m1After.Points != m1Hist.Items[0].Points+m1Hist.Items[1].Points) {
 		t.Errorf("member total %d, want 6 and the sum of its history", m1After.Points)
+	}
+
+	status, malformedErr := s.rawDo("POST", adjPath, u.AccessToken, "application/json", adminHdr, `{"points": `)
+	if status != http.StatusBadRequest {
+		t.Errorf("malformed adjustment: got status %d (%+v), want 400", status, malformedErr)
+	}
+	var afterMalformed adjustedMember
+	s.expect(http.StatusOK, "GET", m1Path, u.AccessToken, nil, &afterMalformed)
+	if afterMalformed.Points != m1After.Points {
+		t.Errorf("malformed adjustment changed points: before %d, after %d", m1After.Points, afterMalformed.Points)
+	}
+	var historyAfterMalformed memberHistory
+	s.expectWithHeaders(http.StatusOK, "GET", m1HistPath, u.AccessToken, adminHdr, nil, &historyAfterMalformed)
+	if !slices.Equal(historyAfterMalformed.Items, m1Hist.Items) {
+		t.Errorf("malformed adjustment changed history: before %+v, after %+v", m1Hist.Items, historyAfterMalformed.Items)
 	}
 
 	for _, tc := range []struct {
@@ -368,6 +388,19 @@ func TestAPI_FamilyMembersAndAdminPin(t *testing.T) {
 		if fields := pageErr.Error.Fields; len(fields) != 1 || fields[field] == "" {
 			t.Errorf("points history with invalid %s: want only an error on %s, got %+v", field, field, fields)
 		}
+	}
+
+	var adjustedWithReason adjustedMember
+	s.expectWithHeaders(http.StatusOK, "POST", adjPath, u.AccessToken, adminHdr,
+		map[string]any{"points": -5, "reason": "left toys out"}, &adjustedWithReason)
+	if want := (adjustedMember{ID: m1.ID, Name: "Samantha", Points: 1}); adjustedWithReason != want {
+		t.Errorf("adjust -5 with reason: got %+v, want %+v", adjustedWithReason, want)
+	}
+	var historyWithReason memberHistory
+	s.expectWithHeaders(http.StatusOK, "GET", m1HistPath, u.AccessToken, adminHdr, nil, &historyWithReason)
+	if items := historyWithReason.Items; len(items) != 3 || items[0].Kind != "admin" ||
+		items[0].Points != -5 || items[0].Reason != "left toys out" || !slices.Equal(items[1:], m1Hist.Items) {
+		t.Errorf("history after adjustment with reason: got %+v, want a -5 admin adjustment for left toys out followed by the previous rows", items)
 	}
 
 	// Create without header -> 403 admin_pin_required
