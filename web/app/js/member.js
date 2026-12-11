@@ -4,7 +4,7 @@ import { avatar, celebrate, confirmSheet, empty, errorText, look, loading, pinPa
 import { BUDDIES, COLORS, ageStars, agoText, cheer, earnsStars, eventRestingText, eventWindowText, greeting, historyIcon, historyText, isEvent, localToday, nextGoal, parseQuestNotes, partitionQuests, plural, questIcon, repeatText, rewardIcon, whenText } from './util.js';
 import { memberBody, memberById, memberHeaders, store } from './store.js';
 import { unlockMember } from './home.js';
-import { go, route } from './nav.js';
+import { ROUTES, go, route } from './nav.js';
 
 const POLL_MS = 45000;
 let pollTimer = null;
@@ -22,8 +22,8 @@ export async function memberView(root, memberId) {
   stopMemberPolling();
   const token = ++viewToken;
   const member = memberById(memberId);
-  if (!member) { go('#/home'); return; }
-  if (!store.memberPins.has(member.id) && !(await unlockMember(member))) { go('#/home'); return; }
+  if (!member) { go(ROUTES.home); return; }
+  if (!store.memberPins.has(member.id) && !(await unlockMember(member))) { go(ROUTES.home); return; }
   if (token !== viewToken) return;
 
   const hid = store.household.id;
@@ -84,7 +84,7 @@ export async function memberView(root, memberId) {
       readHistory(),
       readPending(),
     ]);
-    if (!me) { go('#/home'); return; }
+    if (!me) { go(ROUTES.home); return; }
     v.quests = quests;
     v.rewards = (rewards.items || []).slice().sort((a, b) => a.cost - b.cost);
     v.upcoming = upcoming.items || [];
@@ -161,7 +161,7 @@ export async function memberView(root, memberId) {
       v.member = saved;
       draw();
     }),
-    switchMember: () => go('#/home'),
+    switchMember: () => go(ROUTES.home),
     examine: (q) => wordSheet(q, `theme-${look(v.member).color}`),
   };
 

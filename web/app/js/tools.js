@@ -14,6 +14,7 @@ import { busy, emoji, field, h, input, mount } from './dom.js';
 import { avatar, confirmSheet, errorText, toast } from './ui.js';
 import { store } from './store.js';
 import { OPERATIONS, PAGES, PER_PAGE, defaultSettings, generate, pages, symbolFor, validateSettings } from './worksheet.js';
+import { grownupsRoute } from './nav.js';
 
 const OP_EMOJI = { add: '➕', sub: '➖', mul: '✖️', div: '➗' };
 
@@ -62,7 +63,7 @@ function wordOfTheDayTool(ctx, saved, bdays) {
     picks.length ? h('div', { class: 'pick-list' }, picks) : h('p', { class: 'muted', text: 'Add your kids in the Family tab first.' }),
     h('div', { class: 'tiny muted', text: 'Each kid gets their own daily quest with a word picked for their age.' }),
     missing.length > 0 && h('div', { class: 'tiny muted' },
-      `Add a birthday for ${missing.map((m) => m.name).join(', ')} in the `, h('a', { href: '#/grownups/family', text: 'Family tab' }), ' to include them.'),
+      `Add a birthday for ${missing.map((m) => m.name).join(', ')} in the `, h('a', { href: grownupsRoute('family'), text: 'Family tab' }), ' to include them.'),
     kidsErr);
   kids.setError = (msg) => { kidsErr.textContent = msg || ''; };
 
