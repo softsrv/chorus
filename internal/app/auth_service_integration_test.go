@@ -103,7 +103,13 @@ func testAuthService(t *testing.T, pool *pgxpool.Pool, mailer *captureMailer) *a
 		AppBaseURL:     "http://localhost:8080",
 		AppName:        "QuestParty",
 	})
-	t.Cleanup(svc.Shutdown)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := svc.Shutdown(ctx); err != nil {
+			t.Errorf("drain auth email: %v", err)
+		}
+	})
 	return svc
 }
 
@@ -197,7 +203,12 @@ func TestIntegration_RegisterDuplicateEmail(t *testing.T) {
 	if err := svc.Register(ctx, email, "second-password-123", "Second", ""); err != nil {
 		t.Fatalf("duplicate Register should return nil, got %v", err)
 	}
-	svc.Shutdown() // flush background sends
+	// Flush background sends before inspecting the mailbox.
+	drainCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := svc.Shutdown(drainCtx); err != nil {
+		t.Fatalf("drain auth email: %v", err)
+	}
 	if n := mailer.count(email, "Your QuestParty account"); n != 1 {
 		t.Errorf("expected 1 account-exists email, got %d", n)
 	}
