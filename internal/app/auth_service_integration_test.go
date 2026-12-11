@@ -20,6 +20,7 @@ import (
 
 	"github.com/softsrv/chorus/internal/app"
 	"github.com/softsrv/chorus/internal/db"
+	"github.com/softsrv/chorus/internal/testnet"
 )
 
 // testDB connects to the database pointed to by TEST_DATABASE_URL.
@@ -30,7 +31,7 @@ func testDB(t *testing.T) *pgxpool.Pool {
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	pool, err := testnet.NewPool(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
