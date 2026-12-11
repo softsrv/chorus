@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -43,7 +44,10 @@ func agePointsPercent(birthday pgtype.Date, day time.Time) int32 {
 	if !birthday.Valid {
 		return agePointsFullPercent
 	}
-	age := memberAgeOn(birthday.Time, day)
+	return agePointsPercentAtAge(memberAgeOn(birthday.Time, day))
+}
+
+func agePointsPercentAtAge(age int) int32 {
 	switch {
 	case age >= agePointsAdultAge:
 		return 0
@@ -52,6 +56,14 @@ func agePointsPercent(birthday pgtype.Date, day time.Time) int32 {
 	default:
 		return int32(agePointsFullPercent + agePointsPercentPerYear*(age-agePointsBaseAge))
 	}
+}
+
+// AgeStarsHint explains how the star values a grown-up sets are paid.
+func AgeStarsHint() string {
+	lastChildAge := agePointsAdultAge - 1
+	multiplier := float64(agePointsPercentAtAge(lastChildAge)) / agePointsFullPercent
+	return fmt.Sprintf("What a %d-year-old earns. Each year older earns %d%% more, up to %g× at %d. Grown-ups (%d and up) earn none.",
+		agePointsBaseAge, agePointsPercentPerYear, multiplier, lastChildAge, agePointsAdultAge)
 }
 
 // ScaleAgePoints is points at percent, rounded to the nearest whole star

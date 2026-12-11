@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -36,6 +37,22 @@ func TestAgePointsPercent(t *testing.T) {
 		if got := agePointsPercent(tc.birthday, day); got != tc.want {
 			t.Errorf("%s: agePointsPercent = %d, want %d", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestAgeStarsHint(t *testing.T) {
+	day := date(2026, time.June, 15)
+	percent := func(age int) int32 {
+		return agePointsPercent(pgtype.Date{Time: day.AddDate(-age, 0, 0), Valid: true}, day)
+	}
+	base := percent(agePointsBaseAge)
+	annualIncrease := percent(agePointsBaseAge+1) - base
+	lastChildAge := agePointsAdultAge - 1
+	multiplier := float64(percent(lastChildAge)) / float64(base)
+	want := fmt.Sprintf("What a %d-year-old earns. Each year older earns %d%% more, up to %g× at %d. Grown-ups (%d and up) earn none.",
+		agePointsBaseAge, annualIncrease, multiplier, lastChildAge, agePointsAdultAge)
+	if got := AgeStarsHint(); got != want {
+		t.Errorf("AgeStarsHint() = %q, want %q", got, want)
 	}
 }
 
