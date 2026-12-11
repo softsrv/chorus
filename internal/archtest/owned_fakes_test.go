@@ -22,19 +22,39 @@ import (
 // module, not external embeddings, aliases or dot imports. It also checks
 // external test packages (foo_test), without treating them as package foo.
 // Unqualified references are resolved against package declarations, not lexical scope.
-// An owned seam must mention a module-qualified type or a package-level
-// struct from its own package in a method signature. In particular,
-// handlers.accountAuthServicer (only UUID and standard-library types) is
-// outside this rule, as are SMTP, pgx, and net/http seams with no module types.
+//
+// A seam is owned when a method signature (its own or an embedded seam's,
+// transitively) mentions a module-qualified type or a package-level struct
+// from its own package, or when a non-test module type declares receiver
+// methods covering every method name of its transitive method set. The second
+// rule catches seams whose signatures carry only UUID and standard-library
+// types, such as handlers.accountAuthServicer, implemented by app.AuthService.
+// A seam with no module implementer (SMTP, pgx and net/http seams) is not owned.
+//
+// The guard takes no exception for a particular fake: nothing names a file and
+// a test type to excuse it, so every test type found to fake an owned seam is a
+// problem. outsideBoundarySeams is a different thing: it names seams (never
+// test types) that sit at an outside boundary, each with its reason, so the
+// mail doubles that CLAUDE.md requires outside internal/email stay allowed. A
+// listed seam is rejected, and its fakes still flagged, when it is owned by
+// signature or when a module type outside its package covers its methods. An
+// entry that matches no seam, or gives no reason, is reported too, so a stale
+// allowance fails. All of this is name-based: promoted methods, anonymous
+// interfaces, aliases and signature mismatches are outside it.
 func TestTestsDoNotFakeOwnedServices(t *testing.T) {
 	t.Run("fixtures", testOwnedFakeFixtures)
 	t.Run("module", func(t *testing.T) {
 		root, module := moduleRoot(t)
-		// The module takes no exceptions: every detected fake is a problem.
-		for _, problem := range checkOwnedFakes(t, root, module, nil) {
+		for _, problem := range checkOwnedFakes(t, root, module) {
 			t.Error(problem)
 		}
 	})
+}
+
+// outsideBoundarySeams lists seams, module-relative package path and name, that
+// sit at an outside boundary, each with its reason. It never names a fake.
+var outsideBoundarySeams = map[string]string{
+	"internal/email.Mailer": "SMTP boundary: CLAUDE.md requires tests outside internal/email to fake the mailer, never build the real one",
 }
 
 type ownedFakeSite struct {
@@ -59,13 +79,13 @@ type ownedFakeFile struct {
 	imports map[string]string // local import name -> path
 }
 
-func checkOwnedFakes(t *testing.T, root, module string, exceptions map[ownedFakeSite]string) []string {
+func checkOwnedFakes(t *testing.T, root, module string) []string {
 	t.Helper()
 	files, err := readOwnedFakeFiles(root, module)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ownedFakeProblems(findOwnedFakes(files, module), exceptions)
+	return ownedFakeProblems(findOwnedFakes(files, module, outsideBoundarySeams))
 }
 
 func readOwnedFakeFiles(root, module string) ([]ownedFakeFile, error) {
@@ -143,7 +163,19 @@ type ownedFakeSeam struct {
 	owned    bool
 }
 
-func findOwnedFakes(files []ownedFakeFile, module string) map[ownedFakeSite]string {
+type ownedFakeSeamInfo struct {
+	methods map[string]bool // transitive method names
+	owned   bool            // owned by signature, directly or through an embedded seam
+}
+
+// ownedFakeFindings is what the guard decides: every test type that fakes an
+// owned seam, and every invalid entry of the outside-boundary seam list.
+type ownedFakeFindings struct {
+	fakes   map[ownedFakeSite]string
+	invalid []string
+}
+
+func findOwnedFakes(files []ownedFakeFile, module string, outside map[string]string) ownedFakeFindings {
 	packageNames := make(map[string]string)
 	structs := make(map[ownedFakeType]bool)
 	for _, f := range files {
@@ -188,14 +220,96 @@ func findOwnedFakes(files []ownedFakeFile, module string) map[ownedFakeSite]stri
 			}
 		})
 	}
-	return matchOwnedFakes(files, packageNames, expandOwnedFakeSeams(seams))
+	info := expandOwnedFakeSeams(seams)
+	owned, invalid := decideOwnedFakeSeams(info, ownedFakeImplementers(files, packageNames), module, outside)
+	return ownedFakeFindings{matchOwnedFakes(files, packageNames, owned), invalid}
+}
+
+// ownedFakeImplementers collects, per non-test type, the receiver method names
+// it declares. Promoted methods are not seen.
+func ownedFakeImplementers(files []ownedFakeFile, packageNames map[string]string) map[ownedFakeType]map[string]bool {
+	impls := make(map[ownedFakeType]map[string]bool)
+	for _, f := range files {
+		if f.isTest() {
+			continue
+		}
+		for _, decl := range f.ast.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || len(fn.Recv.List) == 0 {
+				continue
+			}
+			key := f.typeRef(fn.Recv.List[0].Type, packageNames)
+			if impls[key] == nil {
+				impls[key] = make(map[string]bool)
+			}
+			impls[key][fn.Name.Name] = true
+		}
+	}
+	return impls
+}
+
+// coveringOwnedFakeImplementer returns the smallest label of a non-test type
+// whose receiver methods cover want, ignoring types in skipPkg when it is set.
+func coveringOwnedFakeImplementer(want map[string]bool, impls map[ownedFakeType]map[string]bool, skipPkg string) string {
+	found := ""
+	for impl, have := range impls {
+		if impl.pkg.path == skipPkg || !coversOwnedFakeMethods(have, want) {
+			continue
+		}
+		if label := impl.pkg.path + "." + impl.name; found == "" || label < found {
+			found = label
+		}
+	}
+	return found
+}
+
+// decideOwnedFakeSeams returns the owned seams with their method names, and
+// the invalid entries of the outside-boundary list. A seam is owned by
+// signature, or when a non-test module type covers its methods. A valid list
+// entry waives only the implementer rule, and only for a seam that is not
+// owned by signature and has no implementer outside its own package.
+func decideOwnedFakeSeams(info map[ownedFakeType]ownedFakeSeamInfo, impls map[ownedFakeType]map[string]bool, module string, outside map[string]string) (map[ownedFakeType]map[string]bool, []string) {
+	owned := make(map[ownedFakeType]map[string]bool)
+	var invalid []string
+	listed := make(map[string]bool)
+	for key, seam := range info {
+		id := strings.TrimPrefix(key.pkg.path, module+"/") + "." + key.name
+		reason, isListed := outside[id]
+		if isListed {
+			listed[id] = true
+		}
+		valid := isListed
+		switch {
+		case isListed && reason == "":
+			valid = false
+			invalid = append(invalid, fmt.Sprintf("outside-boundary seam %s: has no reason; give one or remove it", id))
+		case isListed && seam.owned:
+			valid = false
+			invalid = append(invalid, fmt.Sprintf("outside-boundary seam %s: owned by signature (its own or an embedded seam's); it cannot be listed", id))
+		case isListed:
+			if impl := coveringOwnedFakeImplementer(seam.methods, impls, key.pkg.path); impl != "" {
+				valid = false
+				invalid = append(invalid, fmt.Sprintf("outside-boundary seam %s: implemented by module type %s outside its package; it cannot be listed", id, impl))
+			}
+		}
+		if seam.owned || (!valid && coveringOwnedFakeImplementer(seam.methods, impls, "") != "") {
+			owned[key] = seam.methods
+		}
+	}
+	for id := range outside {
+		if !listed[id] {
+			invalid = append(invalid, fmt.Sprintf("outside-boundary seam %s: matches no seam; remove it", id))
+		}
+	}
+	slices.Sort(invalid)
+	return owned, slices.Compact(invalid)
 }
 
 // Collect transitive named embeddings, including methods of a non-owned
 // interface embedded by an owned one. Track visited keys for source cycles
 // (e.g. declarations from different build variants).
-func expandOwnedFakeSeams(seams map[ownedFakeType]*ownedFakeSeam) map[ownedFakeType]map[string]bool {
-	owned := make(map[ownedFakeType]map[string]bool)
+func expandOwnedFakeSeams(seams map[ownedFakeType]*ownedFakeSeam) map[ownedFakeType]ownedFakeSeamInfo {
+	all := make(map[ownedFakeType]ownedFakeSeamInfo)
 	for key := range seams {
 		methods := make(map[string]bool)
 		seen := make(map[ownedFakeType]bool)
@@ -216,11 +330,9 @@ func expandOwnedFakeSeams(seams map[ownedFakeType]*ownedFakeSeam) map[ownedFakeT
 			}
 		}
 		visit(key)
-		if isOwned {
-			owned[key] = methods
-		}
+		all[key] = ownedFakeSeamInfo{methods, isOwned}
 	}
-	return owned
+	return all
 }
 
 func matchOwnedFakes(files []ownedFakeFile, packageNames map[string]string, seams map[ownedFakeType]map[string]bool) map[ownedFakeSite]string {
@@ -442,21 +554,14 @@ func testOwnedFakeFixtures(t *testing.T) {
 `,
 		"vendor/ignored/broken_test.go": "not Go source",
 	}
-	for name, src := range files {
-		filename := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(filename), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filename, []byte(src), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeOwnedFakeFixtures(t, root, files)
 
 	parsed, err := readOwnedFakeFiles(root, module)
 	if err != nil {
 		t.Fatal(err)
 	}
-	matches := findOwnedFakes(parsed, module)
+	findings := findOwnedFakes(parsed, module, nil)
+	matches := findings.fakes
 	t.Run("detects_owned_fakes_and_allows_external_doubles", func(t *testing.T) {
 		want := map[ownedFakeSite]string{
 			{"handlers/service_test.go", "Replica"}:     module + "/handlers.Fetcher (embedded)",
@@ -473,42 +578,152 @@ func testOwnedFakeFixtures(t *testing.T) {
 			t.Errorf("detected test types = %v, want %v", matches, want)
 		}
 	})
-	t.Run("exception_matches_site_and_must_stay_live", func(t *testing.T) {
-		exceptions := map[ownedFakeSite]string{
-			{"handlers/service_test.go", "Replica"}: "legacy",
-			{"handlers/service_test.go", "Partial"}: "legacy", // exists, but no longer matches
-		}
-		problems := ownedFakeProblems(matches, exceptions)
+	t.Run("every_detected_fake_is_a_problem_and_nothing_excuses_one", func(t *testing.T) {
+		// ownedFakeProblems takes only the findings: no (file, type) input exists.
+		problems := ownedFakeProblems(findings)
 		if len(problems) != len(matches) {
-			t.Errorf("expected one live exception and one stale exception; got %q", problems)
-		}
-		for _, problem := range problems {
-			if strings.HasPrefix(problem, "handlers/service_test.go: test type Replica ") {
-				t.Errorf("live exception did not suppress diagnostic: %s", problem)
-			}
+			t.Errorf("got %d problems for %d detected fakes: %q", len(problems), len(matches), problems)
 		}
 		for _, want := range []string{
+			"handlers/service_test.go: test type Replica fakes owned seam " + module + "/handlers.Fetcher (embedded); use the real service or fake the external dependency",
 			"handlers/external_test.go: test type Replica fakes owned seam " + module + "/handlers.LocalService; use the real service or fake the external dependency",
-			"handlers/service_test.go: stale owned-fake exception for Partial (legacy); remove it",
 		} {
 			if !slices.Contains(problems, want) {
 				t.Errorf("missing diagnostic %q in %q", want, problems)
 			}
 		}
 	})
+	t.Run("stdlib_only_seams_and_outside_boundary_list", testOwnedFakeSeamList)
 }
 
-func ownedFakeProblems(matches map[ownedFakeSite]string, exceptions map[ownedFakeSite]string) []string {
-	var problems []string
-	for site, seam := range matches {
-		if _, excepted := exceptions[site]; !excepted {
-			problems = append(problems, fmt.Sprintf("%s: test type %s fakes owned seam %s; use the real service or fake the external dependency", site.file, site.name, seam))
+// ownedFakeSeamListFixtures: stdlib-only seams, told apart by who implements them.
+var ownedFakeSeamListFixtures = map[string]string{
+	"svc/svc.go": `package svc
+ type Account interface { Login(id string) error; Logout() }
+ type Pinger interface { Ping() error }
+`,
+	"app/app.go": `package app
+ type AuthService struct{}
+ func (*AuthService) Login(id string) error { return nil }
+ func (*AuthService) Logout() {}
+ type Pusher struct{}
+ func (Pusher) Notify(msg string) {}
+`,
+	"mail/mail.go": `package mail
+ type Profile struct{}
+ type Mailer interface { Send(to string) error }
+ type SMTPMailer struct{}
+ func (*SMTPMailer) Send(to string) error { return nil }
+ type Roster interface { Load() Profile }
+ type Wrapped interface { Roster; Name() string }
+ type Notifier interface { Notify(msg string) }
+ type Relay interface { Notifier }
+`,
+	"fakes/fakes_test.go": `package fakes
+ import "example.test/choir/svc"
+ type FakeAccount struct{}
+ func (FakeAccount) Login(string) error { return nil }
+ func (FakeAccount) Logout() {}
+ type Wrap struct { svc.Account }
+ type HalfAccount struct{}
+ func (HalfAccount) Login(string) error { return nil }
+ type PingFake struct{}
+ func (PingFake) Ping() error { return nil }
+ type Box struct{}
+ func (Box) Send(string) error { return nil }
+ type RosterBox struct{}
+ func (RosterBox) Load() {}
+ type WrappedBox struct{}
+ func (WrappedBox) Load() {}
+ func (WrappedBox) Name() string { return "" }
+ type NotifyBox struct{}
+ func (NotifyBox) Notify(string) {}
+`,
+}
+
+func testOwnedFakeSeamList(t *testing.T) {
+	const module = "example.test/choir"
+	root := t.TempDir()
+	writeOwnedFakeFixtures(t, root, ownedFakeSeamListFixtures)
+	parsed, err := readOwnedFakeFiles(root, module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reason = "outside boundary"
+	flagged := func(file, name, seam string) string {
+		return file + ": test type " + name + " fakes owned seam " + module + "/" + seam + "; use the real service or fake the external dependency"
+	}
+	account := flagged("fakes/fakes_test.go", "FakeAccount", "svc.Account")
+	wrap := flagged("fakes/fakes_test.go", "Wrap", "svc.Account (embedded)")
+	box := flagged("fakes/fakes_test.go", "Box", "mail.Mailer")
+	roster := flagged("fakes/fakes_test.go", "RosterBox", "mail.Roster")
+	wrapped := flagged("fakes/fakes_test.go", "WrappedBox", "mail.Roster")
+	notify := flagged("fakes/fakes_test.go", "NotifyBox", "mail.Notifier")
+	for _, tc := range []struct {
+		name    string
+		outside map[string]string
+		want    []string
+	}{
+		{"unlisted_seam_with_module_implementers_is_owned", nil,
+			[]string{account, wrap, box, roster, wrapped, notify}},
+		{"listed_mailer_with_same_package_implementer_passes",
+			map[string]string{"mail.Mailer": reason},
+			[]string{account, wrap, roster, wrapped, notify}},
+		{"listed_seam_owned_by_signature_is_invalid_and_still_flagged",
+			map[string]string{"mail.Roster": reason},
+			[]string{account, wrap, box, roster, wrapped, notify,
+				"outside-boundary seam mail.Roster: owned by signature (its own or an embedded seam's); it cannot be listed"}},
+		{"listed_seam_owned_through_an_embedded_seam_is_invalid",
+			map[string]string{"mail.Wrapped": reason},
+			[]string{account, wrap, box, roster, wrapped, notify,
+				"outside-boundary seam mail.Wrapped: owned by signature (its own or an embedded seam's); it cannot be listed"}},
+		{"listed_seam_implemented_in_another_package_is_invalid",
+			map[string]string{"mail.Notifier": reason},
+			[]string{account, wrap, box, roster, wrapped, notify,
+				"outside-boundary seam mail.Notifier: implemented by module type " + module + "/app.Pusher outside its package; it cannot be listed"}},
+		{"listed_seam_covered_through_its_embedded_seam_is_invalid",
+			map[string]string{"mail.Relay": reason},
+			[]string{account, wrap, box, roster, wrapped, notify,
+				"outside-boundary seam mail.Relay: implemented by module type " + module + "/app.Pusher outside its package; it cannot be listed"}},
+		{"entry_matching_no_seam_is_stale",
+			map[string]string{"mail.Gone": reason},
+			[]string{account, wrap, box, roster, wrapped, notify,
+				"outside-boundary seam mail.Gone: matches no seam; remove it"}},
+		{"entry_without_a_reason_is_invalid_and_waives_nothing",
+			map[string]string{"mail.Mailer": ""},
+			[]string{account, wrap, box, roster, wrapped, notify,
+				"outside-boundary seam mail.Mailer: has no reason; give one or remove it"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ownedFakeProblems(findOwnedFakes(parsed, module, tc.outside))
+			want := slices.Clone(tc.want)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("problems = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func writeOwnedFakeFixtures(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for name, src := range files {
+		filename := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(filename), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filename, []byte(src), 0o600); err != nil {
+			t.Fatal(err)
 		}
 	}
-	for site, reason := range exceptions {
-		if _, matched := matches[site]; !matched {
-			problems = append(problems, fmt.Sprintf("%s: stale owned-fake exception for %s (%s); remove it", site.file, site.name, reason))
-		}
+}
+
+// ownedFakeProblems reports every detected fake and every invalid entry of the
+// outside-boundary seam list. Nothing excuses a fake.
+func ownedFakeProblems(findings ownedFakeFindings) []string {
+	problems := slices.Clone(findings.invalid)
+	for site, seam := range findings.fakes {
+		problems = append(problems, fmt.Sprintf("%s: test type %s fakes owned seam %s; use the real service or fake the external dependency", site.file, site.name, seam))
 	}
 	slices.Sort(problems)
 	return problems
