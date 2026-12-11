@@ -68,12 +68,12 @@ test('a reset link sets the new password, signs this device out and goes to sign
 });
 
 test('a reset with a too-short password shows the field error and keeps the form', async () => {
-  installFetch({ 'POST /auth/reset-password': () => [422, { error: { code: 'validation_failed', message: 'Invalid input.', fields: { password: 'must be at least 8 characters' } } }] });
+  installFetch({ 'POST /auth/reset-password': () => [422, { error: { code: 'validation_failed', message: 'Invalid input.', fields: { password: 'must be at least 8 bytes' } } }] });
   await openLink('/reset-password?token=tok-r');
   passwordInput().value = 'short';
   await submit(form());
 
-  assert.match(text(), /Must be at least 8 characters\./);
+  assert.match(text(), /Must be at least 8 bytes\./);
   assert.ok(form(), 'the form stays up');
 });
 
