@@ -174,8 +174,15 @@ func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct
 			return err
 		}
 		for _, opt := range strings.Split(opts, ",") {
-			if opt == "omitempty" || opt == "omitzero" {
+			switch opt {
+			case "":
+			case "omitempty", "omitzero":
 				name += "?"
+			default:
+				// ,string quotes a number or bool, and any other option is one
+				// the encoder has no rule for: fail rather than publish the
+				// field's Go type as its wire type.
+				return fmt.Errorf("%s (%s): json option %q changes the wire encoding, which the encoder has no rule for", where, field.Type, opt)
 			}
 		}
 		if _, dup := out[name]; dup {
@@ -339,6 +346,16 @@ func TestWireTypeRejectsUnmappable(t *testing.T) {
 	type unnamedEmbed struct {
 		Inner struct{ A int } `json:"inner"`
 	}
+	// questListResponse.NextOffset with ,string would send "20", not 20.
+	type quotedNumber struct {
+		NextOffset *int `json:"next_offset,omitempty,string"`
+	}
+	type quotedBool struct {
+		Flag bool `json:"flag,string"`
+	}
+	type unknownOption struct {
+		Name string `json:"name,inline"`
+	}
 	for _, tc := range []struct {
 		label string
 		typ   reflect.Type
@@ -360,6 +377,9 @@ func TestWireTypeRejectsUnmappable(t *testing.T) {
 		{"options-only tag", reflect.TypeFor[optionsOnly](), "optionsOnly.Name"},
 		{"duplicate name", reflect.TypeFor[duplicate](), "duplicate.B"},
 		{"unnamed struct field", reflect.TypeFor[unnamedEmbed](), "unnamedEmbed.Inner: unnamed struct"},
+		{"quoted number", reflect.TypeFor[quotedNumber](), `quotedNumber.NextOffset (*int): json option "string"`},
+		{"quoted bool", reflect.TypeFor[quotedBool](), `quotedBool.Flag (bool): json option "string"`},
+		{"unknown option", reflect.TypeFor[unknownOption](), `unknownOption.Name (string): json option "inline"`},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			enc := newWireEncoder()
