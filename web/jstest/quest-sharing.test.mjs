@@ -348,11 +348,18 @@ test('sharing CLM-11: a 409 age_restricted from share reloads the list, shows th
 
 test('sharing CLM-12: share picker decides eligibility only from ineligible_member_ids, ignores birthdays, and only includes household members', async () => {
   // Sam holds quest. Leo is NOT in ineligible_member_ids; Ava is.
-  // The member list carries no birthday (memberResponse declares none), so
-  // eligibility can only come from ineligible_member_ids.
+  // The member list carries no birthday (memberResponse declares none); the
+  // household's birthdays read (birthdayJSON) contradicts the server's list:
+  // Ava is 12 (inside 10–14) and Leo is 6 (outside it). The picker must follow
+  // ineligible_member_ids, never these birthdays.
   // Ineligible_member_ids has an outsider id not in household members.
   ageHousehold();
   srv.members = [SAM, AVA, LEO];
+  srv.extra[`GET ${HP}/family-members/birthdays`] = () => [200, { items: [
+    { member_id: SAM.id, birthday: '2013-01-01', age: 12 },
+    { member_id: AVA.id, birthday: '2013-01-01', age: 12 },
+    { member_id: LEO.id, birthday: '2019-01-01', age: 6 },
+  ] }];
   srv.quests = [quest({
     id: 'q-share', name: 'Board game', available: false, claimed_by: SAM.id, shareable: true,
     min_age: 10, max_age: 14, ineligible_member_ids: [AVA.id, 'outsider-id-123'],

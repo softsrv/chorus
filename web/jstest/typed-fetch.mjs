@@ -5,8 +5,11 @@
 // afterEach below, so a client that swallows the request error cannot hide it.
 //
 // A request to a route with no stub handler gets installFetch's 404 and its
-// body is not checked. A handler for a route missing from API_ROUTES is
-// reported when a request reaches it.
+// body is not checked. A handler registered for a route missing from
+// API_ROUTES is reported when it is installed, whether or not a request
+// reaches it (one added to the routes object later, when a request reaches
+// it). A request body is checked before its handler runs, so a handler that
+// throws cannot hide a request violation.
 
 import { afterEach } from 'node:test';
 import { installFetch } from './harness.mjs';
@@ -39,16 +42,19 @@ export function deliberatelyMalformed(body, why) {
   return body;
 }
 
-function check(handler, contract) {
+const unknownMessage = (key) => `${key}: handler registered for a route missing from API_ROUTES`;
+
+function check(key, handler, contract, reported) {
   return (req) => {
     const where = `${req.method} ${req.path}`;
     const found = findRoute(req.method, req.path, contract.routes);
-    const result = handler(req);
     if (!found) {
-      violations.push(`${where}: handler registered for a route missing from API_ROUTES`);
-      return result;
+      // Reported once: at install, or here for a handler added after it.
+      if (!reported.has(key)) { reported.add(key); violations.push(unknownMessage(key)); }
+      return handler(req);
     }
     for (const p of checkRequest(found.route, req.body, contract)) violations.push(`${where} request ${p}`);
+    const result = handler(req);
     const [status, body] = result;
     if (status >= 200 && status < 300 && !(body !== null && typeof body === 'object' && malformed.has(body))) {
       for (const p of checkResponse(found.route, status, body, contract)) violations.push(`${where} response ${status} ${p}`);
@@ -57,11 +63,23 @@ function check(handler, contract) {
   };
 }
 
+// unknownRoutes lists each registered handler key that names no route in the
+// contract, so a mistyped key for a path no test request reaches still fails.
+function unknownRoutes(routes, contract = REAL) {
+  return Object.keys(routes).filter((key) => {
+    if (typeof routes[key] !== 'function') return false;
+    const space = key.indexOf(' ');
+    return space < 0 || !findRoute(key.slice(0, space), key.slice(space + 1), contract.routes);
+  });
+}
+
 export function installTypedFetch(routes, contract = REAL) {
+  const reported = new Set(unknownRoutes(routes, contract));
+  for (const key of reported) violations.push(unknownMessage(key));
   return installFetch(new Proxy({}, {
     get(_, key) {
       const handler = routes[key];
-      return typeof key === 'string' && typeof handler === 'function' ? check(handler, contract) : handler;
+      return typeof key === 'string' && typeof handler === 'function' ? check(key, handler, contract, reported) : handler;
     },
   }));
 }

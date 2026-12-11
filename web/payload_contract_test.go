@@ -21,8 +21,10 @@ import (
 // reads each body, where it is written as an object literal, against the route's
 // request type in API_ROUTES/API_TYPES (contract.gen.js, generated from Go):
 // every key must be a field of that type, and a literal value must be of that
-// field's kind. It is a source check, not dataflow: a body it cannot read is
-// allowed only where browserPayloadUnresolvedBodies names it.
+// field's kind. A dom.js form's values sent as the body, or spread into it,
+// are read from the form's field specs. It is a source check, not dataflow: a
+// body or spread it cannot read is allowed only where
+// browserPayloadUnresolvedBodies names it.
 
 // browserPayloadContract is API_ROUTES' request types and API_TYPES' fields.
 type browserPayloadContract struct {
@@ -123,7 +125,9 @@ func parseBrowserPayloadContract(src string) (browserPayloadContract, error) {
 type browserUnresolvedBody struct{ file, route, body string }
 
 // browserPayloadUnresolvedBodies is the closed list of bodies that are not an
-// object literal (or a local toBody) and so are not checked here. count is how
+// object literal (or a local toBody, or a dom.js form's values) and so are
+// not checked here, and of spreads inside a body whose keys cannot be read
+// (body is then the spread's text, "...x"). count is how
 // many sites send exactly that body to that route in that file; an entry that
 // matches fewer sites is stale, a site beyond it is unnamed. why says what
 // stands behind the body instead.
@@ -131,20 +135,16 @@ var browserPayloadUnresolvedBodies = map[browserUnresolvedBody]struct {
 	count int
 	why   string
 }{
-	// Form values: the field names are the form's, not written at the call.
-	{"static/js/account.js", "PUT /me", "v"}:                 {1, "profile form values"},
-	{"static/js/account.js", "POST /me/password", "v"}:       {1, "change-password form values"},
-	{"static/js/account.js", "DELETE /me", "v"}:              {2, "delete-account form values"},
-	{"static/js/app.js", "POST /households", "v"}:            {1, "household form values"},
-	{"static/js/auth.js", "POST /auth/forgot-password", "v"}: {1, "forgot-password form values"},
 	// Bodies built in a local before the call.
 	{"static/js/family.js", "POST /households/{id}/family-members/{id}/points-adjustments", "body"}: {1, "a points/reason object built just above the call"},
 	{"static/js/family.js", "POST /households/{id}/family-members", "body"}:                         {1, "a name object that gains pin when one is typed"},
 	// The act wrappers pass the active member's { member_id, pin } (household.js
 	// activeMemberAction) or the approve/reject body ({}) through to the call.
-	{"static/js/quests.js", "POST /households/{id}/quests/{id}/accept", "body"}:              {1, "act() passes { member_id, pin }"},
-	{"static/js/quests.js", "POST /households/{id}/quests/{id}/done", "body"}:                {1, "act() passes { member_id, pin }"},
-	{"static/js/quests.js", "POST /households/{id}/quests/{id}/abandon", "body"}:             {1, "act() passes { member_id, pin }"},
+	{"static/js/quests.js", "POST /households/{id}/quests/{id}/accept", "body"}:  {1, "act() passes { member_id, pin }"},
+	{"static/js/quests.js", "POST /households/{id}/quests/{id}/done", "body"}:    {1, "act() passes { member_id, pin }"},
+	{"static/js/quests.js", "POST /households/{id}/quests/{id}/abandon", "body"}: {1, "act() passes { member_id, pin }"},
+	// A spread of a local: its keys are not written at the call.
+	{"static/js/quests.js", "POST /households/{id}/quests/{id}/share", "...body"}:            {1, "activeMemberAction() result, { member_id, pin }"},
 	{"static/js/quests.js", "POST /households/{id}/quest-completions/{id}/approve", "body"}:  {1, "act() passes the approve body"},
 	{"static/js/quests.js", "POST /households/{id}/quest-completions/{id}/reject", "body"}:   {1, "act() passes the reject body"},
 	{"static/js/quests.js", "POST /households/{id}/reward-redemptions/{id}/approve", "body"}: {1, "actReward() passes the approve body"},
@@ -155,44 +155,88 @@ var browserPayloadUnresolvedBodies = map[browserUnresolvedBody]struct {
 var browserBodyKey = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
 
 // browserBodyField is one `key: value` of a body, value empty for shorthand.
+// kind is set instead of value for a key a form's values send: the kind of
+// value that form field holds.
 type browserBodyField struct {
 	tok   catchToken
 	name  string
 	value []catchToken
+	kind  string
 }
 
 func wholeGroup(ts []catchToken, open string) bool {
 	return len(ts) >= 2 && ts[0].kind == open && catchGroupEnd(ts, 0) == len(ts)-1
 }
 
+// browserConditional splits `cond ? a : b` at its top-level ? and matching
+// :, skipping ?. and ??.
+func browserConditional(ts []catchToken) (yes, no []catchToken, ok bool) {
+	question, depth := -1, 0
+	for i := 0; i < len(ts); i++ {
+		switch ts[i].kind {
+		case "(", "[", "{":
+			if i = catchGroupEnd(ts, i); i < 0 {
+				return nil, nil, false
+			}
+		case "?":
+			if i+1 < len(ts) && (ts[i+1].kind == "?" || ts[i+1].kind == ".") {
+				i++
+				continue
+			}
+			if question < 0 {
+				question = i
+			} else {
+				depth++
+			}
+		case ":":
+			if question < 0 {
+				continue
+			}
+			if depth > 0 {
+				depth--
+				continue
+			}
+			return ts[question+1 : i], ts[i+1:], true
+		}
+	}
+	return nil, nil, false
+}
+
+// spreadFields reads the keys a spread operand adds: an object literal's, a
+// conditional's whose branches are each readable, or a form's values. Any
+// other operand cannot be read.
+func (js browserRouteSource) spreadFields(operand []catchToken) (fields []browserBodyField, bad []catchToken, ok bool) {
+	operand = unwrapCatchParens(operand)
+	if wholeGroup(operand, "{") {
+		fields, bad, spreads := js.bodyFields(operand)
+		return fields, bad, len(spreads) == 0
+	}
+	if values, ok := js.formValues(operand); ok {
+		return values, nil, true
+	}
+	yes, no, ok := browserConditional(operand)
+	if !ok {
+		return nil, nil, false
+	}
+	yesFields, yesBad, yesOK := js.spreadFields(yes)
+	noFields, noBad, noOK := js.spreadFields(no)
+	return append(yesFields, noFields...), append(yesBad, noBad...), yesOK && noOK
+}
+
 // bodyFields reads the members of an object literal's `{...}` tokens. A
-// spread of a conditional adds the keys of its object branches; any other
-// spread adds none. bad holds the members whose key cannot be read.
-func (js browserRouteSource) bodyFields(obj []catchToken) (fields []browserBodyField, bad []catchToken) {
+// spread adds the keys spreadFields reads; a spread it cannot read is
+// returned in spreads, whole. bad holds the members whose key cannot be read.
+func (js browserRouteSource) bodyFields(obj []catchToken) (fields []browserBodyField, bad []catchToken, spreads [][]catchToken) {
 	for _, piece := range splitTopLevel(obj[1 : len(obj)-1]) {
 		switch {
 		case len(piece) == 0:
 		case len(piece) >= 3 && piece[0].kind == "." && piece[1].kind == "." && piece[2].kind == ".":
-			operand := unwrapCatchParens(piece[3:])
-			for i := 0; i < len(operand); i++ {
-				switch operand[i].kind {
-				case "(", "[":
-					i = catchGroupEnd(operand, i)
-				case "{":
-					end := catchGroupEnd(operand, i)
-					if end < 0 {
-						return fields, append(bad, piece[0])
-					}
-					if i == 0 || operand[i-1].kind == "?" || operand[i-1].kind == ":" {
-						nested, nestedBad := js.bodyFields(operand[i : end+1])
-						fields, bad = append(fields, nested...), append(bad, nestedBad...)
-					}
-					i = end
-				}
-				if i < 0 {
-					return fields, append(bad, piece[0])
-				}
+			nested, nestedBad, ok := js.spreadFields(piece[3:])
+			if !ok {
+				spreads = append(spreads, piece)
+				continue
 			}
+			fields, bad = append(fields, nested...), append(bad, nestedBad...)
 		case len(piece) == 1 && browserBodyKey.MatchString(piece[0].kind):
 			fields = append(fields, browserBodyField{tok: piece[0], name: piece[0].kind})
 		case len(piece) >= 3 && piece[1].kind == ":":
@@ -208,7 +252,129 @@ func (js browserRouteSource) bodyFields(obj []catchToken) (fields []browserBodyF
 			bad = append(bad, piece[0])
 		}
 	}
-	return fields, bad
+	return fields, bad, spreads
+}
+
+// index is the position in js.tokens of a token taken from it.
+func (js browserRouteSource) index(tok catchToken) int {
+	i := sort.Search(len(js.tokens), func(i int) bool { return js.tokens[i].start >= tok.start })
+	if i < len(js.tokens) && js.tokens[i] == tok {
+		return i
+	}
+	return -1
+}
+
+// formValues reads a body that is the values a dom.js form() hands its
+// onSubmit: the single identifier v of `form({ fields: [...], onSubmit:
+// async (v) => ... })`, used inside that arrow. Each field spec with a
+// literal name is a key; checkbox sends a bool, multiselect an array, note
+// nothing, and every other input a string. A form whose fields are not an
+// array of object literals with literal names cannot be read.
+func (js browserRouteSource) formValues(body []catchToken) ([]browserBodyField, bool) {
+	if len(body) != 1 || !browserBodyKey.MatchString(body[0].kind) {
+		return nil, false
+	}
+	site := js.index(body[0])
+	if site < 0 {
+		return nil, false
+	}
+	toks := js.tokens
+	for i := site - 1; i >= 2; i-- {
+		if toks[i].kind != "=>" {
+			continue
+		}
+		// The arrow must bind the body's name among its parameters.
+		start := i - 1
+		switch {
+		case toks[start].kind == body[0].kind:
+		case toks[start].kind == ")":
+			open := start - 1
+			for open >= 0 && toks[open].kind != "(" {
+				open--
+			}
+			if open < 0 || !slices.ContainsFunc(toks[open+1:start], func(t catchToken) bool { return t.kind == body[0].kind }) {
+				continue
+			}
+			start = open
+		default:
+			continue
+		}
+		if start > 0 && toks[start-1].kind == "async" {
+			start--
+		}
+		if start < 2 || toks[start-1].kind != ":" || toks[start-2].kind != "onSubmit" {
+			return nil, false // a nearer arrow binds the name: not the form's values
+		}
+		scope := js.scopes[start-2]
+		if len(scope) == 0 {
+			return nil, false
+		}
+		open := scope[len(scope)-1]
+		end := catchGroupEnd(toks, open)
+		if end < site || open < 2 || toks[open-1].kind != "(" || toks[open-2].kind != "form" {
+			return nil, false
+		}
+		if i+1 < len(toks) && toks[i+1].kind == "{" {
+			if bodyEnd := catchGroupEnd(toks, i+1); bodyEnd < site {
+				return nil, false
+			}
+		}
+		return js.formFields(toks[open : end+1])
+	}
+	return nil, false
+}
+
+// formFields reads the `fields: [...]` member of a form() options object.
+func (js browserRouteSource) formFields(options []catchToken) ([]browserBodyField, bool) {
+	for _, piece := range splitTopLevel(options[1 : len(options)-1]) {
+		if len(piece) < 3 || piece[0].kind != "fields" || piece[1].kind != ":" {
+			continue
+		}
+		list := piece[2:]
+		if !wholeGroup(list, "[") {
+			return nil, false
+		}
+		var fields []browserBodyField
+		for _, spec := range splitTopLevel(list[1 : len(list)-1]) {
+			if len(spec) == 0 {
+				continue
+			}
+			if !wholeGroup(spec, "{") {
+				return nil, false
+			}
+			field := browserBodyField{kind: "string"}
+			for _, member := range splitTopLevel(spec[1 : len(spec)-1]) {
+				if len(member) != 3 || member[1].kind != ":" || (member[0].kind != "name" && member[0].kind != "type") {
+					continue
+				}
+				text, ok := routeQuoted(js.text(member[2:]))
+				if !ok || member[2].kind != "literal" {
+					return nil, false
+				}
+				if member[0].kind == "name" {
+					field.tok, field.name = member[2], text
+					continue
+				}
+				switch text {
+				case "checkbox":
+					field.kind = "bool"
+				case "multiselect":
+					field.kind = "array"
+				case "note":
+					field.kind = ""
+				}
+			}
+			if field.kind == "" {
+				continue
+			}
+			if field.name == "" {
+				return nil, false
+			}
+			fields = append(fields, field)
+		}
+		return fields, true
+	}
+	return nil, false
 }
 
 // singleTemplate reports whether ts is exactly one template literal.
@@ -237,6 +403,7 @@ func (js browserRouteSource) literalKind(v []catchToken) (string, bool) {
 	isNumber := func(tok catchToken) bool {
 		return browserNumberToken.FindString(tok.kind) == tok.kind && tok.kind != ""
 	}
+	v = unwrapCatchParens(v)
 	switch {
 	case len(v) == 1 && v[0].kind == "null":
 		return "null", true
@@ -340,8 +507,8 @@ func (js browserRouteSource) payloadProblems(contract browserPayloadContract, ta
 		if !call.resolved || len(call.args) < 3 || len(call.args[2]) == 0 {
 			continue
 		}
-		body := call.args[2]
-		if len(body) == 1 && (body[0].kind == "null" || body[0].kind == "undefined") {
+		body := unwrapCatchParens(call.args[2])
+		if browserNoBody(body) {
 			continue
 		}
 		route := call.method + " " + call.pathname
@@ -353,17 +520,32 @@ func (js browserRouteSource) payloadProblems(contract browserPayloadContract, ta
 		case request == "":
 			problems = append(problems, call.where+": "+route+" takes no body, but one is sent")
 			continue
-		}
-		obj, ok := js.bodyObject(call.site, body)
-		if !ok {
-			key := browserUnresolvedBody{js.file, route, js.text(body)}
-			used[key]++
-			if used[key] > table[key] {
-				problems = append(problems, fmt.Sprintf("%s: body %s of %s cannot be read; name it in browserPayloadUnresolvedBodies", call.where, key.body, route))
-			}
+		case len(body) == 1 && body[0].kind == "null":
+			// api.js sends JSON.stringify(null): a body, but not the object the route reads.
+			problems = append(problems, fmt.Sprintf("%s: body null is sent to %s, which reads a %s object", call.where, route, request))
 			continue
 		}
-		fields, bad := js.bodyFields(obj)
+		unresolved := func(text, what string) {
+			key := browserUnresolvedBody{js.file, route, text}
+			used[key]++
+			if used[key] > table[key] {
+				problems = append(problems, fmt.Sprintf("%s: %s %s of %s cannot be read; name it in browserPayloadUnresolvedBodies", call.where, what, key.body, route))
+			}
+		}
+		var fields []browserBodyField
+		var bad []catchToken
+		var spreads [][]catchToken
+		if obj, ok := js.bodyObject(call.site, body); ok {
+			fields, bad, spreads = js.bodyFields(obj)
+		} else if values, ok := js.formValues(body); ok {
+			fields = values
+		} else {
+			unresolved(js.text(body), "body")
+			continue
+		}
+		for _, spread := range spreads {
+			unresolved(js.text(spread), "spread")
+		}
 		for _, tok := range bad {
 			problems = append(problems, fmt.Sprintf("%s: a member of the %s body cannot be read", js.at(tok), route))
 		}
@@ -373,12 +555,24 @@ func (js browserRouteSource) payloadProblems(contract browserPayloadContract, ta
 				problems = append(problems, fmt.Sprintf("%s: body key %q is not a field of %s (%s)", js.at(field.tok), field.name, request, route))
 				continue
 			}
+			if field.kind != "" {
+				if !browserLiteralFits(field.kind, typ) {
+					problems = append(problems, fmt.Sprintf("%s: body key %q is a form field sending a %s, but %s.%s is %s", js.at(field.tok), field.name, field.kind, request, field.name, typ))
+				}
+				continue
+			}
 			if kind, literal := js.literalKind(field.value); literal && !browserLiteralFits(kind, typ) {
 				problems = append(problems, fmt.Sprintf("%s: body key %q is a %s literal (%s), but %s.%s is %s", js.at(field.tok), field.name, kind, js.text(field.value), request, field.name, typ))
 			}
 		}
 	}
 	return problems
+}
+
+// browserNoBody reports whether a body argument is undefined, which api.js
+// sends as no body at all. null is not: JSON.stringify sends it as "null".
+func browserNoBody(body []catchToken) bool {
+	return len(body) == 1 && body[0].kind == "undefined" || len(body) >= 2 && body[0].kind == "void"
 }
 
 // browserPayloadProblems checks every file (name -> source) against the
@@ -467,6 +661,7 @@ func TestBrowserPayloadRejectDrift(t *testing.T) {
 	}
 	const pin = "api('POST', `/things/${t.id}/pin`, "
 	const toBodyOf = "function f() { const toBody = (v) => ({ name: v.name, %s }); return api('POST', '/things', toBody(v)); }"
+	const formOf = "form({ fields: [%s], submit: 'Go', onSubmit: async (v) => { await api('POST', '/things', %s); } })"
 	unresolved := browserUnresolvedBody{"static/js/x.js", "POST /things/{id}/pin", "payload"}
 	tests := []struct {
 		name, js string
@@ -480,7 +675,20 @@ func TestBrowserPayloadRejectDrift(t *testing.T) {
 		{"quoted unknown key", `api('POST', '/things', { 'nmae': 'a' })`, nil, []string{`"nmae" is not a field`}},
 		{"unknown shorthand key", `const pinn = 1; api('POST', '/things', { name: 'a', pinn })`, nil, []string{`"pinn" is not a field`}},
 		{"known shorthand key", `api('POST', '/things', { name, ok })`, nil, nil},
-		{"unknown key after a spread", `api('POST', '/things', { ...v, nmae: 1 })`, nil, []string{`"nmae" is not a field`}},
+		{"unknown key after a spread", `api('POST', '/things', { ...v, nmae: 1 })`, nil, []string{`"nmae" is not a field`, `spread ...v of POST /things cannot be read`}},
+		{"named spread", `api('POST', '/things', { ...v, name: 'a' })`, map[browserUnresolvedBody]int{{"static/js/x.js", "POST /things", "...v"}: 1}, nil},
+		{"spread of a call", `api('POST', '/things', { ...pick(v), name: 'a' })`, nil, []string{`spread ...pick(v) of POST /things cannot be read`}},
+		{"conditional spread with an unreadable branch", `api('POST', '/things', { ...(c ? v : { ok: true }) })`, nil, []string{`spread ...(c ? v : { ok: true }) of POST /things cannot be read`}},
+		// Form values, as the body or spread into it (auth.js login).
+		{"form values spread: keys match", fmt.Sprintf(formOf, `{ name: 'name', label: 'N' }, { name: 'ok', type: 'checkbox' }, { name: 'ids', type: 'multiselect' }, { type: 'note', text: 'x' }`, `{ ...v, points: 1 }`), nil, nil},
+		{"form values spread: renamed field", fmt.Sprintf(formOf, `{ name: 'nmae', label: 'N' }`, `{ ...v, points: 1 }`), nil, []string{`body key "nmae" is not a field of thing`}},
+		{"form values as the body: renamed field", fmt.Sprintf(formOf, `{ name: 'name' }, { name: 'emial', type: 'email' }`, `v`), nil, []string{`body key "emial" is not a field of thing`}},
+		{"form values: a text input on a bool field", fmt.Sprintf(formOf, `{ name: 'ok', label: 'OK' }`, `v`), nil, []string{`body key "ok" is a form field sending a string, but thing.ok is bool`}},
+		{"form values: a checkbox on a string field", fmt.Sprintf(formOf, `{ name: 'name', type: 'checkbox' }`, `v`), nil, []string{`form field sending a bool, but thing.name is string`}},
+		{"form with computed field names cannot be read", fmt.Sprintf(formOf, `{ name: key }`, `{ ...v }`), nil, []string{`spread ...v of POST /things cannot be read`}},
+		{"form with a built fields list cannot be read", "form({ fields: specs, onSubmit: async (v) => { await api('POST', '/things', v); } })", nil, []string{`body v of POST /things cannot be read`}},
+		{"an inner arrow rebinding v is not the form's values", fmt.Sprintf(formOf, `{ name: 'name' }`, `x`) + "; form({ fields: [{ name: 'name' }], onSubmit: async (v) => { list.map((v) => api('POST', '/things', v)); } })", nil, []string{`body v of POST /things cannot be read`, `body x of POST /things cannot be read`}},
+		{"v outside onSubmit is not form values", "const v = {}; api('POST', '/things', v)", nil, []string{`body v of POST /things cannot be read`}},
 		{"unknown key in a conditional spread", `api('POST', '/things', { ...(v ? {} : { bogus: 1 }), name: 'a' })`, nil, []string{`"bogus" is not a field`}},
 		{"known key in a conditional spread", `api('POST', '/things', { ...(v ? {} : { points: 1 }), name: 'a' })`, nil, nil},
 		{"computed key", `api('POST', '/things', { [k]: 1 })`, nil, []string{`a member of the POST /things body cannot be read`}},
@@ -491,11 +699,25 @@ func TestBrowserPayloadRejectDrift(t *testing.T) {
 		{"body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `, { force: true })`, nil, []string{`DELETE /things/{id} takes no body`}},
 		{"identifier body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `, body)`, nil, []string{`takes no body`}},
 		{"no body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `)`, nil, nil},
+		{"undefined body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `, undefined)`, nil, nil},
+		{"void body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `, void 0)`, nil, nil},
+		{"null body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `, null)`, nil, []string{`DELETE /things/{id} takes no body`}},
+		{"parenthesised null body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `, (null))`, nil, []string{`takes no body`}},
+		{"null body on a route that reads an object", `api('POST', '/things', null)`, nil, []string{`body null is sent to POST /things, which reads a thing object`}},
+		{"null body on an unknown route", `api('PUT', '/things', null)`, nil, []string{`API_ROUTES has no PUT /things`}},
+		{"parenthesised object body is read", `api('POST', '/things', ({ nmae: 'a' }))`, nil, []string{`"nmae" is not a field`}},
 		{"unknown route", `api('PUT', '/things', { name: 'a' })`, nil, []string{`API_ROUTES has no PUT /things`}},
 		{"empty body type takes no keys", `api('POST', ` + "`/things/${t.id}/empty`" + `, { a: 1 })`, nil, []string{`"a" is not a field of emptyBody`}},
 		{"empty body type takes {}", `api('POST', ` + "`/things/${t.id}/empty`" + `, {})`, nil, nil},
 		// 1.2: literal kinds.
 		{"string on integer", `api('POST', '/things', { points: 'x' })`, nil, []string{`"points" is a string literal ('x'), but thing.points is integer|null`}},
+		{"grouped string on integer", `api('POST', '/things', { points: ('x') })`, nil, []string{`"points" is a string literal (('x')), but thing.points is integer|null`}},
+		{"doubly grouped number on string", pin + `{ pin: ((5)) })`, nil, []string{`is a integer literal`}},
+		{"grouped negative number on string", pin + `{ pin: (-5) })`, nil, []string{`pinBody.pin is string|null`}},
+		{"grouped null on non-nullable", `api('POST', '/things', { name: (null) })`, nil, []string{`is a null literal`}},
+		{"grouped bool, template, array and object", "api('POST', '/things', { name: (true), points: (`${n}`), ok: ([]), ids: ({}) })", nil, []string{`"name" is a bool literal`, `"points" is a string literal`, `"ok" is a array literal`, `"ids" is a object literal`}},
+		{"grouped string via toBody", fmt.Sprintf(toBodyOf, "points: ('x')"), nil, []string{`is a string literal (('x'))`}},
+		{"grouped computed value is not a literal", `api('POST', '/things', { points: (a + 1), name: ('a') })`, nil, nil},
 		{"number on string", pin + `{ pin: 5 })`, nil, []string{`"pin" is a integer literal (5), but pinBody.pin is string|null`}},
 		{"negative number on string", pin + `{ pin: -5 })`, nil, []string{`pinBody.pin is string|null`}},
 		{"fraction on integer", `api('POST', '/things', { points: 1.5 })`, nil, []string{`is a number literal (1.5)`}},
@@ -690,9 +912,9 @@ func browserJSFile(name string) bool {
 }
 
 // browserJSGraph reads every script under root (any directory depth) and
-// returns each one's imports that stay inside root, by root-relative path.
-// A target outside root is a leaf. Relative imports of a missing file and
-// dynamic imports with no literal path are problems.
+// returns each one's imports, by root-relative path. A target outside root
+// is a leaf. Relative imports of a missing file and dynamic imports with no
+// literal path are problems.
 func browserJSGraph(root fs.FS) (map[string][]string, []string) {
 	graph := map[string][]string{}
 	var problems []string
@@ -751,28 +973,42 @@ func browserJSReach(graph map[string][]string, start string) map[string]bool {
 	return seen
 }
 
-// browserPayloadScopeProblems is the scope rule: harness.mjs (installFetch)
-// reaches neither checker, and nothing that is or reaches family-app-boot.mjs
-// reaches (or is) one.
-func browserPayloadScopeProblems(root fs.FS) []string {
+// browserPayloadScopeProblems is the scope rule over every script in root,
+// whose dir holds the test files: harness.mjs (installFetch) reaches neither
+// checker, and nothing that is or reaches family-app-boot.mjs reaches (or
+// is) one. The graph spans all of root, so a chain that leaves dir (an
+// import of '../jstest/x.mjs', a helper beside dir) is followed; names are
+// reported relative to dir.
+func browserPayloadScopeProblems(root fs.FS, dir string) []string {
 	graph, problems := browserJSGraph(root)
-	for _, file := range []string{jstestHarness, jstestAppBoot} {
+	in := func(name string) string { return path.Join(dir, name) }
+	rel := func(file string) string {
+		if dir == "." {
+			return file
+		}
+		if name, ok := strings.CutPrefix(file, dir+"/"); ok {
+			return name
+		}
+		return strings.Repeat("../", strings.Count(dir, "/")+1) + file
+	}
+	harness, appBoot := in(jstestHarness), in(jstestAppBoot)
+	for _, file := range []string{harness, appBoot} {
 		if _, ok := graph[file]; !ok {
-			problems = append(problems, file+" is missing, so the scope rule would hold vacuously")
+			problems = append(problems, rel(file)+" is missing, so the scope rule would hold vacuously")
 		}
 	}
-	checkers := []string{jstestTypedFile, jstestWireFile}
+	checkers := []string{in(jstestTypedFile), in(jstestWireFile)}
 	for _, file := range slices.Sorted(maps.Keys(graph)) {
 		reach := browserJSReach(graph, file)
 		for _, checker := range checkers {
 			if !reach[checker] && file != checker {
 				continue
 			}
-			if file == jstestHarness {
-				problems = append(problems, fmt.Sprintf("%s reaches %s: installFetch must stay unchecked", file, checker))
+			if file == harness {
+				problems = append(problems, fmt.Sprintf("%s reaches %s: installFetch must stay unchecked", rel(file), rel(checker)))
 			}
-			if file == jstestAppBoot || reach[jstestAppBoot] {
-				problems = append(problems, fmt.Sprintf("%s is or reaches %s and reaches %s: app tests and fixtures stay unchecked", file, jstestAppBoot, checker))
+			if file == appBoot || reach[appBoot] {
+				problems = append(problems, fmt.Sprintf("%s is or reaches %s and reaches %s: app tests and fixtures stay unchecked", rel(file), rel(appBoot), rel(checker)))
 			}
 		}
 	}
@@ -781,11 +1017,7 @@ func browserPayloadScopeProblems(root fs.FS) []string {
 }
 
 func TestBrowserPayloadScope(t *testing.T) {
-	root, err := fs.Sub(os.DirFS("."), "jstest")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, problem := range browserPayloadScopeProblems(root) {
+	for _, problem := range browserPayloadScopeProblems(os.DirFS("."), "jstest") {
 		t.Error(problem)
 	}
 
@@ -798,8 +1030,9 @@ func TestBrowserPayloadScope(t *testing.T) {
 		{"clean tree", map[string]string{
 			jstestHarness: "export const installFetch = 1;\n", jstestAppBoot: "import { installFetch } from './harness.mjs';\n",
 			"a.test.mjs": app, "dev.test.mjs": "import './typed-fetch.mjs';\n",
-			jstestTypedFile: "import { installFetch } from './harness.mjs';\nimport { w } from './wire-check.mjs';\n",
-			jstestWireFile:  "import { API_ROUTES } from '../app/js/contract.gen.js';\n",
+			jstestTypedFile:           "import { installFetch } from './harness.mjs';\nimport { w } from './wire-check.mjs';\n",
+			jstestWireFile:            "import { API_ROUTES } from '../app/js/contract.gen.js';\n",
+			"/app/js/contract.gen.js": "",
 		}, nil},
 		{"app test imports typed-fetch", map[string]string{
 			jstestHarness: "", jstestAppBoot: "", jstestTypedFile: "",
@@ -885,21 +1118,54 @@ func TestBrowserPayloadScope(t *testing.T) {
 		}, nil},
 		{"importing contract.gen.js is not flagged", map[string]string{
 			jstestHarness: "import { LIMITS } from '../app/js/contract.gen.js';\n", jstestAppBoot: app + "import '../app/js/contract.gen.js';\n",
+			"/app/js/contract.gen.js": "",
 		}, nil},
 		{"a static test importing typed-fetch is allowed", map[string]string{
 			jstestHarness: "", jstestAppBoot: "", jstestTypedFile: "", "dev.test.mjs": "import { installTypedFetch } from './typed-fetch.mjs';\n",
 		}, nil},
 		{"app-client imports beyond jstest are leaves", map[string]string{
 			jstestHarness: "await import(`../static/js/app.js?run=${n}`);\n", jstestAppBoot: "await import('../app/js/store.js');\nawait import(`../app/js/app.js?boot=${n}`);\n",
+			"/static/js/app.js": "", "/app/js/store.js": "", "/app/js/app.js": "",
+		}, nil},
+		// Chains that leave jstest (a leading / is a path from web/, outside jstest).
+		{"jstest app test imports wire-check as ../jstest/wire-check.mjs", map[string]string{
+			jstestHarness: "", jstestAppBoot: "", jstestWireFile: "",
+			"a.test.mjs": app + "import '../jstest/wire-check.mjs';\n",
+		}, []string{"a.test.mjs is or reaches family-app-boot.mjs and reaches wire-check.mjs"}},
+		{"app test beside jstest imports wire-check through ../jstest", map[string]string{
+			jstestHarness: "", jstestAppBoot: "", jstestWireFile: "",
+			"/apptest/a.test.mjs": "import '../jstest/family-app-boot.mjs';\nimport '../jstest/wire-check.mjs';\n",
+		}, []string{"../apptest/a.test.mjs is or reaches family-app-boot.mjs and reaches wire-check.mjs"}},
+		{"jstest app test reaches typed-fetch through an outside helper", map[string]string{
+			jstestHarness: "", jstestAppBoot: "", jstestTypedFile: "",
+			"/helpers/h.mjs": "import '../jstest/typed-fetch.mjs';\n",
+			"a.test.mjs":     app + "import '../helpers/h.mjs';\n",
+		}, []string{"a.test.mjs is or reaches family-app-boot.mjs and reaches typed-fetch.mjs"}},
+		{"harness reaches wire-check through an outside helper", map[string]string{
+			jstestHarness: "import '../shared/w.mjs';\n", jstestAppBoot: "", jstestWireFile: "",
+			"/shared/w.mjs": "export * from '../jstest/wire-check.mjs';\n",
+		}, []string{"harness.mjs reaches wire-check.mjs"}},
+		{"outside helper importing a missing jstest file", map[string]string{
+			jstestHarness: "", jstestAppBoot: "",
+			"/shared/w.mjs": "import '../jstest/gone.mjs';\n",
+		}, []string{"shared/w.mjs: imports ../jstest/gone.mjs, which does not exist"}},
+		{"an outside test using a checker without the app boot is allowed", map[string]string{
+			jstestHarness: "", jstestAppBoot: "", jstestTypedFile: "",
+			"/dev.test.mjs": "import './jstest/typed-fetch.mjs';\n",
 		}, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			files := fstest.MapFS{}
 			for name, src := range tc.files {
+				if outside, ok := strings.CutPrefix(name, "/"); ok {
+					name = outside
+				} else {
+					name = "jstest/" + name
+				}
 				files[name] = &fstest.MapFile{Data: []byte(src)}
 			}
-			got := browserPayloadScopeProblems(files)
+			got := browserPayloadScopeProblems(files, "jstest")
 			if len(got) != len(tc.want) {
 				t.Fatalf("problems = %q, want %d matching %q", got, len(tc.want), tc.want)
 			}

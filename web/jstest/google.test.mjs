@@ -223,7 +223,7 @@ const CAL_SENTINEL = 'SENTINEL-google-said-invalid_grant';
 
 let codeClient; // recorded calls into the stubbed GIS oauth2 library
 
-async function openAccount(connectHandler) {
+async function openAccount(connectHandler, statusHandler = () => [200, { status: 'not_connected' }]) {
   codeClient = { configs: [], requested: 0 };
   window.google.accounts.oauth2 = {
     initCodeClient: (cfg) => {
@@ -238,7 +238,7 @@ async function openAccount(connectHandler) {
     'GET /auth/config': () => [200, srv.config],
     'POST /auth/refresh': () => [200, TOKENS],
     'GET /me/sessions': () => [200, { items: [] }],
-    'GET /me/google-calendar': () => [200, { status: 'not_connected' }],
+    'GET /me/google-calendar': statusHandler,
     'GET /me/google-calendar/calendars': () => [200, { items: [] }],
     'GET /households': () => [200, { items: [] }],
     'POST /me/google-calendar/connect': connectHandler,
@@ -320,23 +320,24 @@ test('CLM-4: a popup error or a response without a code shows the fixed message 
   assert.ok(connectButton(), 'card unchanged');
 });
 
+// A lost connect response is a fetch that rejects: the connect handler throws
+// (installFetch's fetch rejects with it), while every reply still goes through
+// the typed fixtures and their response checks.
+const lostConnect = () => { throw new Error('network down'); };
+const statusReads = () => calls.filter((c) => c.method === 'GET' && c.path === '/me/google-calendar').length;
+
 test('CLM-4: a lost connect response, after the server stored the connection, still shows the connected card', async () => {
-  let statusReads = 0;
-  await openAccount(() => [200, { status: 'connected', access: 'read_write' }]);
-  // The connect request never returns (network error); the status read does.
-  const ok = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    if (init.method === 'POST' && url.endsWith('/me/google-calendar/connect')) throw new Error('network down');
-    if (init.method === 'GET' && url.endsWith('/me/google-calendar')) {
-      statusReads += 1;
-      return { ok: true, status: 200, json: async () => ({ status: 'connected', access: 'read_only' }) };
-    }
-    return ok(url, init);
-  };
+  let stored = false;
+  await openAccount(
+    () => { stored = true; return lostConnect(); },
+    () => [200, stored ? { status: 'connected', access: 'read_only' } : { status: 'not_connected' }],
+  );
+  const readsBefore = statusReads();
   await click(connectButton());
   await codeClient.configs[0].callback({ code: 'c-lost' });
   await settle();
-  assert.equal(statusReads, 1, 'the status was asked for after the lost response');
+  assert.equal(connectPosts().length, 1, 'the connect request was sent');
+  assert.equal(statusReads() - readsBefore, 1, 'the status was asked for after the lost response');
   const card = calCard().textContent;
   assert.match(card, /Connected/);
   assert.match(card, /Read-only access/);
@@ -345,15 +346,13 @@ test('CLM-4: a lost connect response, after the server stored the connection, st
 });
 
 test('CLM-4: a lost connect response when the server has no connection shows the failure and keeps the card', async () => {
-  await openAccount(() => [200, { status: 'connected', access: 'read_write' }]);
-  const ok = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    if (init.method === 'POST' && url.endsWith('/me/google-calendar/connect')) throw new Error('network down');
-    return ok(url, init); // GET /me/google-calendar answers not_connected
-  };
+  await openAccount(lostConnect); // GET /me/google-calendar answers not_connected
+  const readsBefore = statusReads();
   await click(connectButton());
   await codeClient.configs[0].callback({ code: 'c-lost-2' });
   await settle();
+  assert.equal(connectPosts().length, 1, 'the connect request was sent');
+  assert.equal(statusReads() - readsBefore, 1, 'the status was asked for after the lost response');
   assert.match(calCard().textContent, new RegExp(CAL_FAIL.replace(/\./g, '\\.')));
   assert.ok(connectButton(), 'card unchanged');
 });
