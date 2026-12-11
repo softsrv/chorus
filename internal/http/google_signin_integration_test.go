@@ -182,7 +182,7 @@ func newGoogleTestServer(t *testing.T, opts googleOpts) *testServer {
 	mail := &mailbox{text: map[string]string{}}
 	authSvc := app.NewAuthService(q, pool, mail, app.AuthServiceConfig{
 		JWTSecret: secret, AccessExpiry: 15 * time.Minute, RefreshExpiry: 24 * time.Hour,
-		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "QuestParty",
+		BCryptCost: 4, PasswordMinLen: app.PasswordMinBytesFloor, AppBaseURL: "http://chorus.test", AppName: "QuestParty",
 	})
 	cleanupAuthEmail(t, authSvc)
 
@@ -733,9 +733,10 @@ func TestGoogle_DisabledAndConfig(t *testing.T) {
 	off := newGoogleTestServer(t, googleOpts{})
 
 	type authConfig struct {
-		GoogleSignIn   bool   `json:"google_sign_in"`
-		GoogleCalendar bool   `json:"google_calendar"`
-		GoogleClientID string `json:"google_client_id"`
+		GoogleSignIn     bool   `json:"google_sign_in"`
+		GoogleCalendar   bool   `json:"google_calendar"`
+		GoogleClientID   string `json:"google_client_id"`
+		PasswordMinBytes int    `json:"password_min_bytes"`
 	}
 	readConfig := func(s *testServer) (authConfig, string) {
 		status, _, raw := s.get("/api/v1/auth/config")
@@ -749,7 +750,7 @@ func TestGoogle_DisabledAndConfig(t *testing.T) {
 		return c, raw
 	}
 
-	if c, raw := readConfig(off); c != (authConfig{}) {
+	if c, raw := readConfig(off); c != (authConfig{PasswordMinBytes: app.PasswordMinBytesFloor}) {
 		t.Errorf("disabled config = %s, want sign-in and calendar off, no client id", raw)
 	}
 	var e apiError
@@ -781,12 +782,15 @@ func TestGoogle_DisabledAndConfig(t *testing.T) {
 
 	all := []string{webClientID, iosClientID, androidClientID}
 	on := newGoogleTestServer(t, googleOpts{keys: keys, clientIDs: all})
-	if c, raw := readConfig(on); c != (authConfig{GoogleSignIn: true, GoogleClientID: webClientID}) {
-		t.Errorf("enabled config without calendar = %s", raw)
+	wantOn := authConfig{GoogleSignIn: true, GoogleClientID: webClientID, PasswordMinBytes: app.PasswordMinBytesFloor}
+	if c, raw := readConfig(on); c != wantOn {
+		t.Errorf("enabled config without calendar = %s, want %+v", raw, wantOn)
 	}
 	cal := newGoogleTestServer(t, googleOpts{keys: keys, clientIDs: all, calendar: true})
 	c, raw := readConfig(cal)
-	if c != (authConfig{GoogleSignIn: true, GoogleCalendar: true, GoogleClientID: webClientID}) {
+	wantCal := wantOn
+	wantCal.GoogleCalendar = true
+	if c != wantCal {
 		t.Errorf("enabled config with calendar = %s", raw)
 	}
 	for _, secretish := range []string{fakeSecret, iosClientID, androidClientID} {

@@ -1,10 +1,23 @@
-import { ApiError, DEVICE_NAME, api, clearTokens, publicApi, session, setTokens } from './api.js';
+import { ApiError, DEVICE_NAME, api, authConfig, clearTokens, publicApi, session, setTokens } from './api.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { brand, errorText, toast } from './ui.js';
 import { ROUTES, go } from './nav.js';
 import { LIMITS } from './contract.gen.js';
 import { textProblem } from './form-limits.js';
+import { passwordGuidance, passwordProblem } from './form-limits.js';
 import { goTrim } from './util.js';
+
+function newPasswordPolicy() {
+  const hint = h('div', { class: 'tiny muted', attrs: { role: 'status' }, text: 'Checking this server’s password minimum…' });
+  const ready = authConfig().then((cfg) => {
+    const min = cfg?.password_min_bytes;
+    return Number.isInteger(min) && min >= LIMITS.PASSWORD_MIN_BYTES_FLOOR ? min : null;
+  }, () => null).then((min) => {
+    hint.textContent = passwordGuidance(min);
+    return min;
+  });
+  return { hint, ready };
+}
 
 // ── Landing ───────────────────────────────────────────────────────────────
 export function landingView(root) {
@@ -37,13 +50,14 @@ export function authView(root, mode) {
 
   const name = field('Your name', input({ name: 'display_name', autocomplete: 'name', placeholder: 'e.g. Alex', required: true }));
   const email = field('Email', input({ name: 'email', type: 'email', autocomplete: 'email', inputMode: 'email', placeholder: 'you@example.com', required: true }));
-  const password = field('Password', input({ name: 'password', type: 'password', autocomplete: isSignup ? 'new-password' : 'current-password', required: true, minLength: isSignup ? 8 : undefined, maxLength: 72 }), isSignup ? 'At least 8 characters.' : null);
+  const policy = isSignup ? newPasswordPolicy() : null;
+  const password = field('Password', input({ name: 'password', type: 'password', autocomplete: isSignup ? 'new-password' : 'current-password', required: true }));
   const fields = { display_name: name, email, password };
   const val = (f) => f.querySelector('input').value;
 
   const submit = h('button', { class: 'btn btn-big btn-block btn-grape', type: 'submit', text: isSignup ? 'Create my family' : 'Sign in' });
   const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(submit, send); } },
-    formError, isSignup && name, email, password, submit);
+    formError, isSignup && name, email, password, policy?.hint, submit);
 
   async function send() {
     showFormError('');
@@ -54,17 +68,24 @@ export function authView(root, mode) {
     const nameMsg = isSignup && textProblem(displayName, LIMITS.MIN_DISPLAY_NAME_RUNES, LIMITS.MAX_DISPLAY_NAME_RUNES, 'Please add your name.');
     let bad = Boolean(nameMsg);
     if (nameMsg) name.setError(nameMsg);
-    const emailMsg = emailProblem(val(email));
+    const address = val(email).trim();
+    const emailMsg = emailProblem(address);
     if (emailMsg) { email.setError(emailMsg); bad = true; }
-    if (!val(password)) { password.setError('Please enter your password.'); bad = true; } else if (isSignup && val(password).length < 8) { password.setError('Use at least 8 characters.'); bad = true; }
+    const credential = val(password);
+    if (!credential) { password.setError('Please enter your password.'); bad = true; }
     if (bad) return;
+    if (policy) {
+      const problem = passwordProblem(credential, await policy.ready);
+      if (!root.contains(form)) return;
+      if (problem) { password.setError(problem); return; }
+    }
     try {
       if (isSignup) {
-        await publicApi('POST', '/auth/register', { email: val(email).trim(), password: val(password), display_name: displayName, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '' });
-        checkInboxView(root, val(email).trim());
+        await publicApi('POST', '/auth/register', { email: address, password: credential, display_name: displayName, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '' });
+        if (root.contains(form)) checkInboxView(root, address);
         return;
       }
-      setTokens(await publicApi('POST', '/auth/login', { email: val(email).trim(), password: val(password), device_name: DEVICE_NAME }));
+      setTokens(await publicApi('POST', '/auth/login', { email: address, password: credential, device_name: DEVICE_NAME }));
       go(ROUTES.home);
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {
@@ -200,14 +221,19 @@ export async function verifyLinkView(root, token) {
 export function resetView(root, token) {
   if (!token) { linkTroubleView(root, 'reset'); return; }
   const formError = h('div', { class: 'form-error hidden', attrs: { role: 'alert' } });
-  const password = field('New password', input({ name: 'password', type: 'password', autocomplete: 'new-password', required: true, minLength: 8, maxLength: 72 }), 'At least 8 characters.');
+  const policy = newPasswordPolicy();
+  const password = field('New password', input({ name: 'password', type: 'password', autocomplete: 'new-password', required: true }));
   const submit = h('button', { class: 'btn btn-big btn-block btn-grape', type: 'submit', text: 'Save my new password' });
-  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => { e.preventDefault(); busy(submit, send); } }, formError, password, submit);
+  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => { e.preventDefault(); busy(submit, send); } }, formError, password, policy.hint, submit);
   async function send() {
     formError.classList.add('hidden');
     password.setError('');
+    const credential = password.querySelector('input').value;
+    const problem = passwordProblem(credential, await policy.ready);
+    if (!root.contains(form)) return;
+    if (problem) { password.setError(problem); return; }
     try {
-      await publicApi('POST', '/auth/reset-password', { token, password: password.querySelector('input').value });
+      await publicApi('POST', '/auth/reset-password', { token, password: credential });
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) password.setError(sentence(err.fields.password || errorText(err)));
       else if (err instanceof ApiError && err.status === 400) linkTroubleView(root, 'reset', err);

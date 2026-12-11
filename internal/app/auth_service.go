@@ -21,6 +21,12 @@ import (
 	"github.com/softsrv/chorus/internal/users"
 )
 
+// PasswordMinBytesFloor is the default and lowest configurable minimum for new passwords.
+const PasswordMinBytesFloor = 8
+
+// PasswordMaxBytes is the maximum length in UTF-8 bytes for new passwords.
+const PasswordMaxBytes = users.MaxPasswordBytes
+
 const (
 	maxFailedLoginAttempts = 10
 	lockDuration           = time.Hour
@@ -106,6 +112,9 @@ func NewAuthService(q *db.Queries, pool pgxBeginner, mailer email.Mailer, cfg Au
 		dummyHash: dummyHash,
 	}
 }
+
+// PasswordMinBytes reports the minimum UTF-8 byte length enforced for new passwords.
+func (s *AuthService) PasswordMinBytes() int { return s.cfg.PasswordMinLen }
 
 // Shutdown waits for the current busy period of background email work to end,
 // or returns ctx.Err() if the caller stops waiting. It neither cancels sends
@@ -697,9 +706,9 @@ func (s *AuthService) notifyPasswordChanged(ctx context.Context, userID uuid.UUI
 // passwordProblem converts a users.ValidatePassword error into a field message.
 func passwordProblem(err error, minLen int) string {
 	if errors.Is(err, users.ErrPasswordTooLong) {
-		return "must be at most 72 bytes"
+		return fmt.Sprintf("must be at most %d bytes", PasswordMaxBytes)
 	}
-	return fmt.Sprintf("must be at least %d characters", minLen)
+	return fmt.Sprintf("must be at least %d bytes", minLen)
 }
 
 // isUniqueViolation reports whether err is a Postgres unique-constraint violation.

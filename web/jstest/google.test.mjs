@@ -63,6 +63,21 @@ test('CLM-1: with google_sign_in on, login and register each render the GIS butt
   assert.ok(gis.initialize.every((o) => o.client_id === CLIENT_ID));
 });
 
+test('a missing password minimum is retried without losing the last Google settings', async () => {
+  let reads = 0;
+  installFetch({ 'GET /auth/config': () => {
+    reads += 1;
+    return reads === 1 ? [200, srv.config] : [503, {}];
+  } });
+  await loadApp();
+  assert.equal(buttonSlots().length, 1);
+  await click(tab('Register'));
+  assert.equal(reads, 2);
+  assert.equal(buttonSlots().length, 1);
+  assert.equal(gis.initialize[1].client_id, CLIENT_ID);
+  assert.match(text(), /Default minimum: \d+ bytes \(this server may require more\)/);
+});
+
 test('CLM-1: with google_sign_in off, neither tab has a button container and GIS is never initialised', async () => {
   srv.config = { google_sign_in: false, google_calendar: false, google_client_id: '' };
   await loadApp();

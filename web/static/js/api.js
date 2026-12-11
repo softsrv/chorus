@@ -102,7 +102,19 @@ export async function publicApi(method, path, body) {
 }
 
 export async function authConfig() {
-  return publicApi('GET', '/auth/config');
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => { resolve(null); controller.abort(); }, 2000);
+  });
+  try {
+    return await Promise.race([request('GET', '/auth/config', undefined, { auth: false, signal: controller.signal }), deadline]);
+  } catch (err) {
+    logFallback('auth-config-unavailable', err instanceof ApiError ? err.status : undefined);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // googleSignIn exchanges a Google ID token (the credential Google's sign-in
@@ -113,7 +125,7 @@ export async function googleSignIn(idToken, deviceName = DEVICE_NAME) {
   return t;
 }
 
-async function request(method, path, body, { auth, headers: extra = {} }) {
+async function request(method, path, body, { auth, headers: extra = {}, signal }) {
   const headers = { ...extra, Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (auth && accessToken) headers.Authorization = `Bearer ${accessToken}`;
@@ -125,6 +137,7 @@ async function request(method, path, body, { auth, headers: extra = {} }) {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal,
     });
   } catch (err) {
     onLog({ method, path, status: 0, ms: 0, request: body, response: String(err) });
