@@ -5,6 +5,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { installFetch, settle, submit, walk } from './harness.mjs';
 import { LIMITS } from '../app/js/contract.gen.js';
+import { go, ROUTES } from '../app/js/nav.js';
 import { bootFamilyApp, installFamilyBrowser } from './family-app-boot.mjs';
 
 const REFRESH_KEY = 'chorus.app.refresh_token';
@@ -97,7 +98,7 @@ test('reset applies configured byte bounds without altering the submitted passwo
 });
 
 test('pending reset configuration cannot replace a newer view', async () => {
-  const calls = installFetch({ 'POST /auth/reset-password': () => [204, null] });
+  const calls = installFetch({ 'POST /auth/reset-password': () => [422, { error: { fields: { password: 'minimum checked by server' } } }] });
   const fetch = globalThis.fetch;
   let release;
   globalThis.fetch = (url, options) => url.endsWith('/auth/config')
@@ -107,7 +108,11 @@ test('pending reset configuration cannot replace a newer view', async () => {
   passwordInput().value = 'short';
   await submit(form());
   assert.ok(calls.some(({ path, body }) => path === '/auth/reset-password' && body.password === 'short'));
-  await openLink('#/signin');
+  assert.match(text(), /Minimum checked by server\./);
+  go(ROUTES.signin);
+  window.dispatchEvent(new Event('hashchange'));
+  await settle();
+  assert.match(text(), /Welcome back!/);
   const current = form();
   passwordInput().value = 'new input';
   release({ status: 200, ok: true, json: async () => ({ password_min_length: 13 }) });

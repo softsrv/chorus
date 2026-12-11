@@ -17,14 +17,14 @@ var authLimitChecks = map[string][]struct {
 		{formLimitSite{"function resetView", "reset password input", "const password = field('New password', @input({ name: 'password', type: 'password', autocomplete: 'new-password', required: true })@,"}, "input({ name: 'password', type: 'password', autocomplete: 'new-password', required: true, minLength: 8 })"},
 		{formLimitSite{"function loadPasswordMinimum", "minimum config read", "const minimum = @(await authConfig())?.password_min_length@;"}, "8"},
 		{formLimitSite{"function loadPasswordMinimum", "minimum config range", "minimum <= @LIMITS.MAX_PASSWORD_BYTES@) {"}, "%max%"},
-		{formLimitSite{"function loadPasswordMinimum", "minimum guidance", "hint.textContent = @`At least ${minimum} bytes.`@;"}, "'At least 8 bytes.'"},
+		{formLimitSite{"function loadPasswordMinimum", "minimum guidance", "if (Number.isSafeInteger(minimum) && minimum > 0 && minimum <= LIMITS.MAX_PASSWORD_BYTES) {\n      hint.textContent = @`At least ${minimum} bytes.`@;"}, "'At least 8 bytes.'"},
 		{formLimitSite{"function passwordProblem", "UTF-8 measurement", "const bytes = @passwordEncoder.encode(value).length@;"}, "value.length"},
 		{formLimitSite{"function passwordProblem", "password ceiling", "if (bytes > @LIMITS.MAX_PASSWORD_BYTES@) return"}, "%max%"},
 		{formLimitSite{"function passwordProblem", "ceiling message", "if (bytes > LIMITS.MAX_PASSWORD_BYTES) return @`Use at most ${LIMITS.MAX_PASSWORD_BYTES} bytes.`@;"}, "'Use at most %max% bytes.'"},
 		{formLimitSite{"function passwordProblem", "password minimum", "if (minimum !== undefined && bytes < @minimum@) return"}, "8"},
 		{formLimitSite{"function passwordProblem", "minimum message", "if (minimum !== undefined && bytes < minimum) return @`Use at least ${minimum} bytes.`@;"}, "'Use at least 8 bytes.'"},
 		{formLimitSite{"function authView", "signup config wiring", "if (isSignup) @loadPasswordMinimum(password).then((value) => { minimum = value; })@;"}, "localMinimum(password)"},
-		{formLimitSite{"function resetView", "reset config wiring", "password.querySelector('input').focus(); @loadPasswordMinimum(password).then((value) => { minimum = value; })@;"}, "localMinimum(password)"},
+		{formLimitSite{"function resetView", "reset config wiring", "password.querySelector('input').focus();\n  @loadPasswordMinimum(password).then((value) => { minimum = value; })@;"}, "localMinimum(password)"},
 		{formLimitSite{"function authView/function send", "auth submit", "const passwordMsg = @passwordProblem(secret, minimum)@;"}, "localPasswordProblem(secret, 8)"},
 		{formLimitSite{"function resetView/function send", "reset submit", "const passwordMsg = @passwordProblem(secret, minimum)@;"}, "localPasswordProblem(secret, 8)"},
 	},
@@ -52,7 +52,7 @@ var authLimitChecks = map[string][]struct {
 		{formLimitSite{"function checkPin", "dev PIN validation", "if (!@PIN_RE.test(pin)@) {"}, `/^\d{%pin%}$/.test(pin)`},
 		{formLimitSite{"function checkPin", "dev PIN message", "fields: { [field]: @`must be exactly ${PIN_DIGITS} digits`@ }"}, "'must be exactly %pin% digits'"},
 		{formLimitSite{"function pinForm", "dev PIN placeholder", "autocomplete: 'off', placeholder: @`${PIN_DIGITS} digits`@ }"}, "'%pin% digits'"},
-		{formLimitSite{"function pinForm", "dev PIN submit", "onSubmit: async (v) => { @checkPin(v.pin)@;"}, "localCheckPin(v.pin)"},
+		{formLimitSite{"function pinForm", "dev PIN submit", "onSubmit: async (v) => {\n      @checkPin(v.pin)@;"}, "localCheckPin(v.pin)"},
 	},
 	"static/js/family.js": {
 		{formLimitSite{"function renderFamily", "dev member PIN label", "{ name: 'pin', label: @`PIN (optional, ${PIN_DIGITS} digits)`@,"}, "'PIN (optional, %pin% digits)'"},
@@ -79,8 +79,15 @@ func checkAuthLimitBindings(file string, text []string, problem func(int, string
 	switch file {
 	case "app/js/auth.js":
 		importName("authConfig", "./api.js", "(")
+		countName("authConfig", 2)
 		countName("loadPasswordMinimum", 3)
 		countName("passwordProblem", 3)
+		for i, word := range text {
+			switch strings.ToLower(strings.Trim(word, `"'`)) {
+			case "minlength", "maxlength":
+				problem(i, "auth password inputs cannot use native length attributes")
+			}
+		}
 	case "app/js/grownups.js":
 		countName("pinPattern", 3)
 		countName("validPin", 3)

@@ -52,12 +52,21 @@ test('sign-in accepts a short nonempty password but not one byte over the ceilin
   assert.deepEqual(calls.map(({ path, body }) => [path, body.password]), [['/auth/login', 'a']]);
 });
 
-test('signup stays usable during a stalled config body and ignores it after the deadline', async () => {
+test('signup treats a non-numeric configured minimum as unavailable', async () => {
+  const { $app } = installFamilyBrowser();
+  installFetch({ 'GET /auth/config': () => [200, { password_min_length: '13' }] });
+  await bootFamilyApp('#/signup', { signedIn: false });
+  assert.match(field($app, 'Password').textContent, /server checks the minimum/i);
+});
+
+test('signup stays usable during a stalled config body and ignores it after the deadline', async (t) => {
   const { $app } = installFamilyBrowser();
   const calls = installFetch({ 'POST /auth/register': () => [202, {}] });
   const fetch = globalThis.fetch;
   let expire, release, signal;
+  const schedule = globalThis.setTimeout;
   globalThis.setTimeout = (fn, ms) => { if (ms === 3000) expire = fn; };
+  t.after(() => { globalThis.setTimeout = schedule; });
   globalThis.fetch = (url, options) => {
     if (!url.endsWith('/auth/config')) return fetch(url, options);
     signal = options.signal;
@@ -93,7 +102,7 @@ for (const mode of ['add', 'edit', 'admin']) {
     await bootFamilyApp(mode === 'admin' ? '#/grownups/settings' : '#/grownups/family');
     if (mode === 'add') await click(walk($app).find((n) => n.tagName === 'BUTTON' && n.textContent.endsWith('Add a kid')));
     if (mode === 'edit') await click(buttons($app, 'Edit')[0]);
-    const pin = field(document.body, { add: 'Secret code (optional)', edit: 'New secret code (optional)', admin: 'Grown-up PIN' }[mode]);
+    const pin = field(mode === 'admin' ? $app : document.body, { add: 'Secret code (optional)', edit: 'New secret code (optional)', admin: 'Grown-up PIN' }[mode]);
     const input = pin.querySelector('input');
     const count = LIMITS.PIN_DIGITS;
     assert.equal(input.maxLength, count);

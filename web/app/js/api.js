@@ -78,8 +78,8 @@ export async function api(method, path, body, { headers } = {}) {
   }
 }
 
-export function publicApi(method, path, body) {
-  return request(method, path, body, {});
+export function publicApi(method, path, body, { signal } = {}) {
+  return request(method, path, body, { signal });
 }
 
 export async function authConfig() {
@@ -92,7 +92,7 @@ export async function authConfig() {
     }, 3000);
   });
   try {
-    return await Promise.race([request('GET', '/auth/config', undefined, { signal: controller.signal }), deadline]);
+    return await Promise.race([publicApi('GET', '/auth/config', undefined, { signal: controller.signal }), deadline]);
   } finally {
     clearTimeout(timer);
   }

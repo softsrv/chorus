@@ -175,7 +175,14 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 			at += start + len(prefix)
 		}
 		expected := formLimitTokens(bound + after)
-		if !scoped || start < 0 || at+len(expected) > hi || !slices.Equal(text[at:at+len(expected)], expected) {
+		matches := scoped && start >= 0 && at+len(expected) <= hi && slices.Equal(text[at:at+len(expected)], expected)
+		if matches && strings.Contains(bound, "`") {
+			// The shared scanner visits substitutions but omits template text.
+			// Check the exact span too, so changing the copy cannot pass.
+			last := tokens[at+len(formLimitTokens(bound))-1]
+			matches = src[tokens[at].start:last.end] == bound
+		}
+		if !matches {
 			if !exception { // A removed exception is fine; a new literal is not.
 				problem(at, fmt.Sprintf("%s %s: expected %s%s", site.form, site.field, bound, source))
 			}

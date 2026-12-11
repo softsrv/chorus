@@ -34,6 +34,7 @@ function routes() {
     }],
     'GET /households': () => [200, { items: [{ id: H, name: 'Home', timezone: 'UTC', role: 'admin' }] }],
     [`GET ${HP}/admin-pin`]: () => [200, { set: srv.adminPinSet }],
+    [`POST ${HP}/family-members`]: (q) => srv.addMember(q),
     [`POST ${HP}/admin-pin/verify`]: (q) => (q.body.pin === srv.adminPin ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.')),
     [`GET ${HP}/quests`]: () => [200, { items: srv.quests, next_offset: null }],
     [`GET ${HP}/combos`]: () => [200, { items: [] }],
@@ -70,6 +71,7 @@ beforeEach(() => {
     adminPinSet: false,
     adminPin: '9999',
     members: withHistory.members,
+    addMember: () => err(500, 'unexpected', 'no add member stub'),
     birthdays: () => [200, { items: [] }],
     history: (_, m) => [200, { items: srv.fixture.pointsHistory[m.id] }],
     rewardHistory: () => [200, { items: [] }],
@@ -106,12 +108,7 @@ const unlock = async (pin) => {
 };
 test('dev member and household PIN forms use the generated width', async () => {
   const { PIN_DIGITS: count } = LIMITS;
-  const fetch = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    const response = await fetch(url, init);
-    if (url.endsWith(`${HP}/family-members`) && init.method === 'POST') return { status: 204, ok: true };
-    return response;
-  };
+  srv.addMember = () => [204, null];
   await loadApp();
   await openFamily();
   const add = buttons(env.$app, 'Add member')[0].parentNode;
