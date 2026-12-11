@@ -123,6 +123,9 @@ type QuestView struct {
 	EventState          string
 	EventDone           bool
 	Word                *Word
+	// MemberStars is one entry per household member: what they earn for the
+	// quest today (addMemberStars). Never nil once decorated.
+	MemberStars []MemberStar
 }
 
 // Shared reports whether more than one member is on the quest.
@@ -225,10 +228,13 @@ func viewOfListRow(r db.ListHouseholdQuestsRow) QuestView {
 }
 
 // decorate adds what a quest row alone does not say to every view: the
-// members its age range leaves out (addIneligible) and a Word of the Day
-// quest's word today (addWords).
+// members its age range leaves out (addIneligible), each member's scaled
+// stars (addMemberStars) and a Word of the Day quest's word today (addWords).
 func decorate(ctx context.Context, q *db.Queries, householdID uuid.UUID, views []QuestView) error {
 	if err := addIneligible(ctx, q, householdID, views); err != nil {
+		return err
+	}
+	if err := addMemberStars(ctx, q, householdID, views, time.Now()); err != nil {
 		return err
 	}
 	return addWords(ctx, q, householdID, views)

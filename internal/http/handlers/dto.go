@@ -173,6 +173,27 @@ type questJSON struct {
 	// today, null on any other quest (and when the kid has no word today).
 	WordOfTheDay bool      `json:"word_of_the_day"`
 	Word         *wordJSON `json:"word"`
+	// MemberStars lists every household member with the quest's points and
+	// streak_bonus scaled for them today (app.ScaleAgePoints); [] when the
+	// household has no members. points, streak_bonus and teamwork_bonus stay
+	// the set values.
+	MemberStars []memberStarJSON `json:"member_stars"`
+}
+
+// memberStarJSON is what one member earns for a quest: its set points and
+// streak bonus scaled by their age.
+type memberStarJSON struct {
+	MemberID    uuid.UUID `json:"member_id"`
+	Points      int64     `json:"points"`
+	StreakBonus int64     `json:"streak_bonus"`
+}
+
+func toMemberStars(in []app.MemberStar) []memberStarJSON {
+	out := make([]memberStarJSON, 0, len(in))
+	for _, s := range in {
+		out = append(out, memberStarJSON{MemberID: s.MemberID, Points: s.Points, StreakBonus: s.StreakBonus})
+	}
+	return out
 }
 
 // wordJSON is one vocabulary entry: the word, its part of speech (noun,
@@ -253,6 +274,7 @@ func toQuest(v app.QuestView) questJSON {
 		IneligibleMemberIDs: ineligible,
 		WordOfTheDay:        q.WordOfTheDay,
 		Word:                toWord(v.Word),
+		MemberStars:         toMemberStars(v.MemberStars),
 	}
 }
 
