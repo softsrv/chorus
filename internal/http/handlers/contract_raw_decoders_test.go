@@ -4,11 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
+	"go/types"
 	"maps"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -27,115 +24,78 @@ var decoderOf = map[string]string{
 	"uuid|null":    "idField",
 }
 
-var rawDecoders = map[string]bool{"numberField": true, "dateField": true, "idField": true}
+var rawDecoderNames = []string{"numberField", "dateField", "idField"}
 
-// rawDecoderCalls resolves, for every call of numberField, dateField or
-// idField in the non-test sources, the Struct.GoField its argument reads: the
-// argument must be X.Field with X the method receiver, or a variable declared
-// `var X T` or `X := T{}` in the same function. It returns the helper that
-// reads each key, and a problem for each call it cannot resolve and for each
-// field two different helpers read.
-func rawDecoderCalls(sources fs.FS) (readBy map[string]string, problems []string, err error) {
-	entries, err := fs.ReadDir(sources, ".")
-	if err != nil {
-		return nil, nil, err
+// rawDecoderCalls finds every call of the package-level numberField,
+// dateField or idField in c (function literals and package-level
+// initializers included) and resolves, through the type checker, the field
+// its argument reads: the argument must select a field, and the selection's
+// field object (wherever the struct value comes from: a receiver, a
+// parameter, a shadowing local, an embedded struct) must be a raw field of
+// inv. A callee is the helper by its object, not its name. It returns the
+// helper that reads each key, and a problem for each call it cannot resolve
+// and each field two different helpers read.
+func rawDecoderCalls(c *checkedSources, inv rawInventory) (readBy map[string]string, problems []string) {
+	helpers := make(map[types.Object]string)
+	for _, name := range rawDecoderNames {
+		if obj, ok := c.pkg.Scope().Lookup(name).(*types.Func); ok {
+			helpers[obj] = name
+		}
 	}
 	readBy = make(map[string]string)
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		src, err := fs.ReadFile(sources, name)
-		if err != nil {
-			return nil, nil, err
-		}
-		positions := token.NewFileSet()
-		file, err := parser.ParseFile(positions, name, src, parser.SkipObjectResolution)
-		if err != nil {
-			return nil, nil, err
-		}
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
+	for _, file := range c.files {
+		for n := range ast.Preorder(file) {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
 				continue
 			}
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				call, ok := n.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				id, ok := call.Fun.(*ast.Ident)
-				if !ok || !rawDecoders[id.Name] {
-					return true
-				}
-				where := positions.Position(call.Pos())
-				key, problem := rawDecoderOwner(fn, call, id.Name)
-				switch {
-				case problem != "":
-					problems = append(problems, fmt.Sprintf("%s: %s", where, problem))
-				case readBy[key] != "" && readBy[key] != id.Name:
-					problems = append(problems, fmt.Sprintf("%s: %s is read by both %s and %s", where, key, readBy[key], id.Name))
-				default:
-					readBy[key] = id.Name
-				}
-				return true
-			})
+			id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+			if !ok {
+				continue
+			}
+			helper, ok := helpers[c.info.Uses[id]]
+			if !ok {
+				continue
+			}
+			where := c.fset.Position(call.Pos())
+			key, problem := rawDecoderOwner(c, inv, call, helper)
+			switch {
+			case problem != "":
+				problems = append(problems, fmt.Sprintf("%s: %s", where, problem))
+			case readBy[key] != "" && readBy[key] != helper:
+				problems = append(problems, fmt.Sprintf("%s: %s is read by both %s and %s", where, key, readBy[key], helper))
+			default:
+				readBy[key] = helper
+			}
 		}
 	}
-	return readBy, problems, nil
+	return readBy, problems
 }
 
-// rawDecoderOwner resolves a decoder call's argument X.Field to its
-// Struct.GoField key, through rawFieldKey.
-func rawDecoderOwner(fn *ast.FuncDecl, call *ast.CallExpr, callee string) (key, problem string) {
+// rawDecoderOwner resolves a decoder call's argument to the Struct.GoField
+// key of the raw field it selects: the type checker's field object, so a
+// shadowed name reads the field of the type it is bound to.
+func rawDecoderOwner(c *checkedSources, inv rawInventory, call *ast.CallExpr, helper string) (key, problem string) {
 	if len(call.Args) != 1 {
-		return "", fmt.Sprintf("%s in %s takes %d arguments, want one X.Field", callee, fn.Name.Name, len(call.Args))
+		return "", fmt.Sprintf("%s takes %d arguments, want one field", helper, len(call.Args))
 	}
-	sel, ok := call.Args[0].(*ast.SelectorExpr)
+	sel, ok := ast.Unparen(call.Args[0]).(*ast.SelectorExpr)
 	if !ok {
-		return "", fmt.Sprintf("%s in %s: the argument is not X.Field", callee, fn.Name.Name)
+		return "", fmt.Sprintf("%s: the argument does not select a struct field", helper)
 	}
-	x, ok := sel.X.(*ast.Ident)
+	selection := c.info.Selections[sel]
+	if selection == nil || selection.Kind() != types.FieldVal {
+		return "", fmt.Sprintf("%s: the argument does not select a struct field", helper)
+	}
+	field, ok := selection.Obj().(*types.Var)
 	if !ok {
-		return "", fmt.Sprintf("%s in %s: the argument's owner is not a plain name", callee, fn.Name.Name)
+		return "", fmt.Sprintf("%s: the argument does not select a struct field", helper)
 	}
-	owners := receiverTypes(fn, x.Name)
-	owners = append(owners, declaredTypes(fn, x.Name)...)
-	owners = slices.DeleteFunc(slices.Compact(slices.Sorted(slices.Values(owners))), func(s string) bool { return s == "" })
-	switch len(owners) {
-	case 0:
-		return "", fmt.Sprintf("%s in %s: cannot resolve %s to a receiver or a `var %s T` / `%s := T{}` declaration", callee, fn.Name.Name, x.Name, x.Name, x.Name)
-	case 1:
-		return rawFieldKey(owners[0], sel.Sel.Name), ""
-	default:
-		return "", fmt.Sprintf("%s in %s: %s has more than one type (%s)", callee, fn.Name.Name, x.Name, strings.Join(owners, ", "))
+	key, ok = inv.byField[field]
+	if !ok {
+		return "", fmt.Sprintf("%s reads %s, which is no keyed json.RawMessage field", helper, sel.Sel.Name)
 	}
-}
-
-// receiverTypes is the receiver's type name when name is fn's receiver.
-func receiverTypes(fn *ast.FuncDecl, name string) []string {
-	if fn.Recv == nil {
-		return nil
-	}
-	var types []string
-	for _, field := range fn.Recv.List {
-		for _, id := range field.Names {
-			if id.Name != name {
-				continue
-			}
-			typ := field.Type
-			if star, ok := typ.(*ast.StarExpr); ok {
-				typ = star.X
-			}
-			if tid, ok := typ.(*ast.Ident); ok {
-				types = append(types, tid.Name)
-			} else {
-				types = append(types, "")
-			}
-		}
-	}
-	return types
+	return key, ""
 }
 
 // rawDecoderProblems checks each declared raw field against the helper that
@@ -164,10 +124,11 @@ func rawDecoderProblems(readBy map[string]string, declared map[string]string) []
 }
 
 func TestRawFieldTypesMatchDecoders(t *testing.T) {
-	readBy, problems, err := rawDecoderCalls(os.DirFS("."))
+	c, err := handlersSources()
 	if err != nil {
 		t.Fatal(err)
 	}
+	readBy, problems := rawDecoderCalls(c, rawFieldsIn(c))
 	problems = append(problems, rawDecoderProblems(readBy, rawFieldTypes)...)
 	for _, problem := range problems {
 		t.Error(problem)
@@ -175,7 +136,10 @@ func TestRawFieldTypesMatchDecoders(t *testing.T) {
 }
 
 func TestDecoderCallOwnerResolution(t *testing.T) {
-	const head = "package handlers\nimport \"encoding/json\"\ntype a struct { X, Y json.RawMessage }\n"
+	const head = "package handlers\nimport \"encoding/json\"\n" +
+		"type a struct { X, Y json.RawMessage }\ntype b struct { X json.RawMessage }\n" +
+		"type outer struct { a }\n" +
+		"func numberField(json.RawMessage) int { return 0 }\nfunc dateField(json.RawMessage) int { return 0 }\nfunc idField(json.RawMessage) int { return 0 }\n"
 	for _, tc := range []struct {
 		label  string
 		body   string
@@ -186,22 +150,29 @@ func TestDecoderCallOwnerResolution(t *testing.T) {
 		{"receiver pointer", "func (req *a) f() { _ = dateField(req.X) }", map[string]string{"a.X": "dateField"}, ""},
 		{"var declaration", "func f() { var req a; _ = idField(req.X) }", map[string]string{"a.X": "idField"}, ""},
 		{"short declaration", "func f() { req := a{}; _ = numberField(req.Y) }", map[string]string{"a.Y": "numberField"}, ""},
+		{"parameter", "func f(r b) { _ = numberField(r.X) }", map[string]string{"b.X": "numberField"}, ""},
+		{"call result", "func g() a { return a{} }\nfunc f() { _ = numberField(g().X) }", map[string]string{"a.X": "numberField"}, ""},
+		{"promoted through embedding", "func f(o outer) { _ = numberField(o.X) }", map[string]string{"a.X": "numberField"}, ""},
 		{"two fields", "func f() { var r a; _, _ = numberField(r.X), dateField(r.Y) }", map[string]string{"a.X": "numberField", "a.Y": "dateField"}, ""},
 		{"same helper twice", "func f() { var r a; _, _ = numberField(r.X), numberField(r.X) }", map[string]string{"a.X": "numberField"}, ""},
+		// The regression: a function literal binds req to another request
+		// type sharing the field name; its read is that type's, and the outer
+		// receiver's field stays unread.
+		{"function literal shadows the receiver", "func (req a) f() { g := func(req b) int { return numberField(req.X) }; _ = g(b{}) }", map[string]string{"b.X": "numberField"}, ""},
+		{"block shadows a local", "func f() { var r a; _ = numberField(r.X); { var r b; _ = dateField(r.X) } }", map[string]string{"a.X": "numberField", "b.X": "dateField"}, ""},
+		{"package-level initializer", "var _ = numberField(b{}.X)", map[string]string{"b.X": "numberField"}, ""},
+		{"a method named like a helper is not one", "type h struct{}\nfunc (h) numberField(json.RawMessage) int { return 0 }\nfunc f(r a) { _ = h{}.numberField(r.X) }", map[string]string{}, ""},
 		{"two helpers for one field", "func f() { var r a; _, _ = numberField(r.X), dateField(r.X) }", nil, "a.X is read by both"},
-		{"parameter owner", "func f(r a) { _ = numberField(r.X) }", nil, "cannot resolve r"},
-		{"call result owner", "func f() { _ = numberField(g().X) }", nil, "not a plain name"},
-		{"plain value", "func f(raw json.RawMessage) { _ = numberField(raw) }", nil, "not X.Field"},
-		{"two arguments", "func f() { _ = numberField(nil, nil) }", nil, "takes 2 arguments"},
-		{"two types for one name", "func f() { var r a; _ = numberField(r.X); { var r b; _ = numberField(r.X) } }", nil, "more than one type"},
-		{"unrelated call", "func f() { _ = other(1) }", map[string]string{}, ""},
+		{"plain value", "func f(raw json.RawMessage) { _ = numberField(raw) }", nil, "does not select a struct field"},
+		{"field of an unnamed struct", "func f() { var r struct{ Z json.RawMessage }; _ = numberField(r.Z) }", nil, "no keyed json.RawMessage field"},
+		{"unrelated call", "func other(int) int { return 0 }\nfunc f() { _ = other(1) }", map[string]string{}, ""},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			sources := fstest.MapFS{"a.go": {Data: []byte(head + tc.body)}}
-			got, problems, err := rawDecoderCalls(sources)
+			c, err := checkSources(fstest.MapFS{"a.go": {Data: []byte(head + tc.body + "\n")}})
 			if err != nil {
 				t.Fatal(err)
 			}
+			got, problems := rawDecoderCalls(c, rawFieldsIn(c))
 			text := strings.Join(problems, "\n")
 			switch {
 			case tc.reason == "" && text != "":
@@ -213,6 +184,17 @@ func TestDecoderCallOwnerResolution(t *testing.T) {
 				t.Fatalf("read by = %v, want %v", got, tc.want)
 			}
 		})
+	}
+	// The shadowed case through the table check: the outer owner's field is
+	// declared but no decoder reaches it, so it is reported.
+	c, err := checkSources(fstest.MapFS{"a.go": {Data: []byte(head + "func (req a) f() { g := func(req b) int { return numberField(req.X) }; _ = g(b{}); _ = numberField(req.Y) }\n")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	readBy, _ := rawDecoderCalls(c, rawFieldsIn(c))
+	text := strings.Join(rawDecoderProblems(readBy, map[string]string{"a.X": "integer", "a.Y": "integer", "b.X": "integer"}), "\n")
+	if !strings.Contains(text, "a.X is declared \"integer\" but no decoder call receives it") {
+		t.Fatalf("shadowed read credited to the outer owner: problems %q", text)
 	}
 }
 
