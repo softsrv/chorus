@@ -124,6 +124,31 @@ func TestHistoryPage(t *testing.T) {
 	}
 }
 
+func TestNumberField(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		raw  json.RawMessage
+		want app.NumberField
+	}{
+		{"absent", nil, app.NumberField{}},
+		{"null", json.RawMessage(`null`), app.NumberField{}},
+		{"zero", json.RawMessage(`0`), app.NumberField{Set: true}},
+		{"fraction", json.RawMessage(`1.5`), app.NumberField{Set: true, Invalid: true}},
+		{"quoted number", json.RawMessage(`"5"`), app.NumberField{Set: true, Invalid: true}},
+		{"above int32", json.RawMessage(`2147483648`), app.NumberField{Set: true, Value: 2147483648}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := numberField(tc.raw); got != tc.want {
+				t.Errorf("numberField(%q) = %+v, want %+v", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestWriteError_PIN(t *testing.T) {
 	t.Parallel()
 
