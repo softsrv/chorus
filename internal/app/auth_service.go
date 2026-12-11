@@ -193,8 +193,16 @@ func (s *AuthService) Register(ctx context.Context, rawEmail, password, displayN
 		if isUniqueViolation(err) {
 			subj, html, text := email.AccountExistsEmail(s.cfg.AppName, s.cfg.AppBaseURL+"/forgot-password")
 			s.goSend(func() {
-				if sendErr := s.mailer.Send(normalizedEmail, subj, html, text); sendErr != nil {
-					slog.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "send account exists email", slog.Any("error", sendErr))
+				logCtx := context.WithoutCancel(ctx)
+				lookupCtx, cancel := context.WithTimeout(logCtx, 5*time.Second)
+				defer cancel()
+				existing, lookupErr := s.q.GetUserByEmail(lookupCtx, normalizedEmail)
+				if lookupErr != nil {
+					slog.LogAttrs(logCtx, slog.LevelError, "look up recipient for account exists email", slog.Any("error", lookupErr))
+					return
+				}
+				if sendErr := s.mailer.Send(existing.Email, subj, html, text); sendErr != nil {
+					slog.LogAttrs(logCtx, slog.LevelError, "send account exists email", slog.Any("error", sendErr))
 				}
 			})
 			return nil
@@ -368,7 +376,7 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, rawEmail string)
 	resetURL := fmt.Sprintf("%s/reset-password?token=%s", s.cfg.AppBaseURL, rawToken)
 	subj, html, text := email.PasswordResetEmail(s.cfg.AppName, resetURL)
 	s.goSend(func() {
-		if sendErr := s.mailer.Send(normalizedEmail, subj, html, text); sendErr != nil {
+		if sendErr := s.mailer.Send(user.Email, subj, html, text); sendErr != nil {
 			slog.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "send reset email", slog.Any("error", sendErr), slog.Any("user_id", user.ID))
 		}
 	})

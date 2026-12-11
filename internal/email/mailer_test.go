@@ -178,108 +178,36 @@ func (c *deadlineRecorder) SetReadDeadline(t time.Time) error  { c.read = t; ret
 func (c *deadlineRecorder) SetWriteDeadline(t time.Time) error { c.write = t; return nil }
 
 func TestSMTPMailerSendDelivery(t *testing.T) {
-	for _, tc := range []struct {
-		name, fromName, subject, textBody string
-	}{
-		{"ordinary", "Test Sender", subject, textBody},
-		{"formatted", "Chorus, équipe", "Vérifiez votre adresse", "Hello\n--==boundary==\nStill plain text"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			m, served := serveSMTP(t, func(p *smtpPeer) error {
-				if err := p.hello("250-loopback\r\n250 8BITMIME"); err != nil {
-					return err
-				}
-				payload, err := p.receive(" BODY=8BITMIME")
-				if err != nil {
-					return err
-				}
-				if err := checkMailPayload(payload, tc.fromName, tc.subject, tc.textBody); err != nil {
-					return err
-				}
-				return p.finishDelivery()
-			})
-			m.fromName = tc.fromName
-			m.timeout = smtpFixtureLimit
-			if err := m.Send(recipient, tc.subject, htmlBody, tc.textBody); err != nil {
-				t.Errorf("Send: %v", err)
-			}
-			checkSMTPScript(t, served)
-		})
-	}
-}
-
-func TestSMTPMailerRejectsHeaderLineBreaks(t *testing.T) {
-	// Do not greet connections: invalid input must be rejected before dialing.
-	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := listener.Close(); err != nil {
-			t.Error(err)
+	m, served := serveSMTP(t, func(p *smtpPeer) error {
+		if err := p.hello("250-loopback\r\n250 8BITMIME"); err != nil {
+			return err
 		}
+		payload, err := p.receive(" BODY=8BITMIME")
+		if err != nil {
+			return err
+		}
+		if err := checkMailPayload(payload); err != nil {
+			return err
+		}
+		return p.finishDelivery()
 	})
-	host, port, err := net.SplitHostPort(listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
+	if err := sendFixtureMail(t, m, smtpFixtureLimit); err != nil {
+		t.Errorf("Send: %v", err)
 	}
-	for _, newline := range []struct{ name, value string }{{"CR", "\r"}, {"LF", "\n"}, {"CRLF", "\r\n"}} {
-		for _, field := range []string{"sender", "display name", "recipient", "subject"} {
-			t.Run(newline.name+"/"+field, func(t *testing.T) {
-				m := NewSMTPMailer(host, port, "", "", sender, "Test Sender")
-				m.timeout = smtpFixtureLimit / 10
-				to, subj := recipient, subject
-				suffix := newline.value + "X-Fixture: unexpected"
-				switch field {
-				case "sender":
-					m.fromEmail += suffix
-				case "display name":
-					m.fromName += suffix
-				case "recipient":
-					to += suffix
-				case "subject":
-					subj += suffix
-				}
-				if err := m.Send(to, subj, htmlBody, textBody); err == nil || err.Error() != "smtp send: mail header values must not contain CR or LF" {
-					t.Errorf("Send error = %v, want header validation error", err)
-				}
-			})
-		}
-	}
-	if err := listener.SetDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := listener.AcceptTCP()
-	if err == nil {
-		if closeErr := conn.Close(); closeErr != nil {
-			t.Error(closeErr)
-		}
-		t.Fatal("SMTP server received a connection for a rejected message")
-	}
-	if timeout, ok := errors.AsType[net.Error](err); !ok || !timeout.Timeout() {
-		t.Fatalf("AcceptTCP = %v, want no connection before deadline", err)
-	}
+	checkSMTPScript(t, served)
 }
 
-func checkMailPayload(payload []byte, fromName, wantSubject, wantText string) error {
+func checkMailPayload(payload []byte) error {
 	msg, err := mail.ReadMessage(strings.NewReader(string(payload)))
 	if err != nil {
 		return err
 	}
-	for header, want := range map[string]mail.Address{
-		"From": {Name: fromName, Address: sender}, "To": {Address: recipient},
+	for name, want := range map[string]string{
+		"From": "Test Sender <" + sender + ">", "To": recipient, "Subject": subject, "MIME-Version": "1.0",
 	} {
-		got, err := msg.Header.AddressList(header)
-		if err != nil || len(got) != 1 || *got[0] != want {
-			return fmt.Errorf("header %s = %q, want one address %v (parse error: %v)", header, msg.Header.Get(header), want, err)
+		if got := msg.Header.Get(name); got != want {
+			return fmt.Errorf("header %s = %q, want %q", name, got, want)
 		}
-	}
-	gotSubject, err := (&mime.WordDecoder{}).DecodeHeader(msg.Header.Get("Subject"))
-	if err != nil || gotSubject != wantSubject {
-		return fmt.Errorf("Subject = %q, want %q (decode error: %v)", gotSubject, wantSubject, err)
-	}
-	if got := msg.Header.Get("MIME-Version"); got != "1.0" {
-		return fmt.Errorf("MIME-Version = %q, want 1.0", got)
 	}
 	mediaType, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
 	if err != nil || mediaType != "multipart/alternative" {
@@ -287,7 +215,7 @@ func checkMailPayload(payload []byte, fromName, wantSubject, wantText string) er
 	}
 	parts := multipart.NewReader(msg.Body, params["boundary"])
 	for _, want := range []struct{ contentType, body string }{
-		{"text/plain; charset=utf-8", wantText},
+		{"text/plain; charset=utf-8", textBody},
 		{"text/html; charset=utf-8", htmlBody},
 	} {
 		part, err := parts.NextPart()

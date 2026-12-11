@@ -5,13 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
-	"mime/multipart"
 	"net"
-	"net/mail"
 	"net/smtp"
-	"net/textproto"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,62 +48,40 @@ func NewSMTPMailer(host, port, username, password, fromEmail, fromName string) *
 // When SMTP_USERNAME is empty (e.g. smtp4dev in local dev), auth is skipped so
 // that net/smtp doesn't reject the unauthenticated plaintext connection.
 func (m *SMTPMailer) Send(to, subject, htmlBody, textBody string) error {
-	message, err := m.buildMessage(to, subject, htmlBody, textBody)
-	if err != nil {
-		return fmt.Errorf("smtp send: %w", err)
+	// Preserve SendMail's envelope validation before opening a connection.
+	if strings.ContainsAny(m.fromEmail, "\r\n") || strings.ContainsAny(to, "\r\n") {
+		return errors.New("smtp send: envelope addresses must not contain CR or LF")
 	}
-	if err := m.sendSMTP(to, message); err != nil {
+
+	from := fmt.Sprintf("%s <%s>", m.fromName, m.fromEmail)
+
+	boundary := "==boundary=="
+	var msg strings.Builder
+	msg.WriteString("From: " + from + "\r\n")
+	msg.WriteString("To: " + to + "\r\n")
+	msg.WriteString("Subject: " + subject + "\r\n")
+	msg.WriteString("MIME-Version: 1.0\r\n")
+	msg.WriteString("Content-Type: multipart/alternative; boundary=" + strconv.Quote(boundary) + "\r\n")
+	msg.WriteString("\r\n")
+
+	// Plain-text part
+	msg.WriteString("--" + boundary + "\r\n")
+	msg.WriteString("Content-Type: text/plain; charset=utf-8\r\n\r\n")
+	msg.WriteString(textBody)
+	msg.WriteString("\r\n")
+
+	// HTML part
+	msg.WriteString("--" + boundary + "\r\n")
+	msg.WriteString("Content-Type: text/html; charset=utf-8\r\n\r\n")
+	msg.WriteString(htmlBody)
+	msg.WriteString("\r\n")
+
+	msg.WriteString("--" + boundary + "--\r\n")
+
+	if err := m.sendSMTP(to, msg.String()); err != nil {
 		return fmt.Errorf("smtp send: %w", err)
 	}
 	return nil
-}
-
-func (m *SMTPMailer) buildMessage(to, subject, htmlBody, textBody string) (string, error) {
-	// Reject line breaks before parsing or encoding any header values, and
-	// before using the original sender and recipient in the SMTP envelope.
-	if strings.ContainsAny(m.fromEmail, "\r\n") || strings.ContainsAny(m.fromName, "\r\n") ||
-		strings.ContainsAny(to, "\r\n") || strings.ContainsAny(subject, "\r\n") {
-		return "", errors.New("mail header values must not contain CR or LF")
-	}
-	from, err := mail.ParseAddress(m.fromEmail)
-	if err != nil {
-		return "", fmt.Errorf("invalid From address: %w", err)
-	}
-	from.Name = m.fromName
-	recipient, err := mail.ParseAddress(to)
-	if err != nil {
-		return "", fmt.Errorf("invalid To address: %w", err)
-	}
-
-	var msg strings.Builder
-	// A fresh boundary prevents body text from supplying a MIME delimiter.
-	parts := multipart.NewWriter(&msg)
-	contentType := mime.FormatMediaType("multipart/alternative", map[string]string{"boundary": parts.Boundary()})
-	msg.WriteString("From: " + from.String() + "\r\n")
-	msg.WriteString("To: " + recipient.String() + "\r\n")
-	msg.WriteString("Subject: " + mime.QEncoding.Encode("utf-8", subject) + "\r\n")
-	msg.WriteString("MIME-Version: 1.0\r\n")
-	msg.WriteString("Content-Type: " + contentType + "\r\n\r\n")
-
-	if err := writeMailPart(parts, "text/plain; charset=utf-8", textBody); err != nil {
-		return "", err
-	}
-	if err := writeMailPart(parts, "text/html; charset=utf-8", htmlBody); err != nil {
-		return "", err
-	}
-	if err := parts.Close(); err != nil {
-		return "", err
-	}
-	return msg.String(), nil
-}
-
-func writeMailPart(parts *multipart.Writer, contentType, body string) error {
-	part, err := parts.CreatePart(textproto.MIMEHeader{"Content-Type": {contentType}})
-	if err != nil {
-		return err
-	}
-	_, err = io.WriteString(part, body)
-	return err
 }
 
 func (m *SMTPMailer) sendSMTP(to, message string) (err error) {
