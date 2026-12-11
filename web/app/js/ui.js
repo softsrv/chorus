@@ -1,6 +1,7 @@
 import { h, emoji } from './dom.js';
 import { lookFor } from './util.js';
 import { ROUTES } from './nav.js';
+import { LIMITS } from './contract.gen.js';
 
 const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
@@ -88,7 +89,7 @@ export function confirmSheet({ title, message, yes = 'Yes', no = 'Cancel', dange
 }
 
 // ── PIN pad ───────────────────────────────────────────────────────────────
-// pinPad asks for a 4-digit PIN with big kid-friendly keys. check(pin)
+// pinPad asks for a PIN with big kid-friendly keys. check(pin)
 // resolves true to accept, or a string to show and ask again. Resolves the
 // accepted PIN, or null when cancelled.
 export function pinPad({ title, subtitle, hero, theme = '', check }) {
@@ -96,12 +97,12 @@ export function pinPad({ title, subtitle, hero, theme = '', check }) {
     let pin = '';
     let result = null;
     let checking = false;
-    const dots = h('div', { class: 'pin-dots', attrs: { 'aria-hidden': 'true' } }, [0, 1, 2, 3].map(() => h('span')));
+    const dots = h('div', { class: 'pin-dots', attrs: { 'aria-hidden': 'true' } }, Array.from({ length: LIMITS.PIN_DIGITS }, () => h('span')));
     const live = h('div', { class: 'sr-only', attrs: { 'aria-live': 'polite' } });
     const msg = h('div', { class: 'pin-msg', attrs: { role: 'alert' } });
     const draw = () => {
       [...dots.children].forEach((d, i) => d.classList.toggle('on', i < pin.length));
-      live.textContent = `${pin.length} of 4 digits`;
+      live.textContent = `${pin.length} of ${LIMITS.PIN_DIGITS} digits`;
     };
     const fail = (text) => {
       msg.textContent = text;
@@ -113,11 +114,11 @@ export function pinPad({ title, subtitle, hero, theme = '', check }) {
       draw();
     };
     const press = async (d) => {
-      if (checking || pin.length >= 4) return;
+      if (checking || pin.length >= LIMITS.PIN_DIGITS) return;
       pin += d;
       msg.textContent = '';
       draw();
-      if (pin.length < 4) return;
+      if (pin.length < LIMITS.PIN_DIGITS) return;
       checking = true;
       try {
         const ok = await check(pin);

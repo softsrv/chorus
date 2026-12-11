@@ -233,7 +233,7 @@ async function familyTab(ctx) {
   return h('div', { class: 'stack-l' },
     h('section', { class: 'stack' },
       sectionHead('Your family', store.members.length || null, h('button', { class: 'btn btn-grape btn-small', type: 'button', onclick: () => memberSheet(null, ctx) }, emoji('➕'), 'Add a kid')),
-      items.length ? h('div', { class: 'gu-list' }, items) : empty('🐣', 'No one here yet', 'Add each kid with a name and an optional 4-digit secret code.',
+      items.length ? h('div', { class: 'gu-list' }, items) : empty('🐣', 'No one here yet', `Add each kid with a name and an optional ${LIMITS.PIN_DIGITS}-digit secret code.`,
         h('button', { class: 'btn btn-grape', type: 'button', text: 'Add your first kid', onclick: () => memberSheet(null, ctx) }))),
     vacationsSection(trips, today, ctx));
 }
@@ -383,7 +383,10 @@ function vacationSheet(today, ctx) {
 
 // A PIN is masked text, not a password field, so password managers don't
 // offer to save it or overlay the page.
-const pinInput = () => input({ class: 'input pin-input', type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: 4, pattern: '[0-9]{4}', placeholder: '••••', attrs: { 'data-1p-ignore': true, 'data-bwignore': true, 'data-lpignore': 'true' } });
+const pinPattern = `[0-9]{${LIMITS.PIN_DIGITS}}`;
+const pinRE = new RegExp(`^${pinPattern}$`);
+const pinError = `Use exactly ${LIMITS.PIN_DIGITS} digits.`;
+const pinInput = () => input({ class: 'input pin-input', type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: LIMITS.PIN_DIGITS, pattern: pinPattern, placeholder: '•'.repeat(LIMITS.PIN_DIGITS), attrs: { 'data-1p-ignore': true, 'data-bwignore': true, 'data-lpignore': 'true' } });
 
 // memberSheet adds or edits a kid. bday is the member's {birthday, age} from
 // the birthdays list; undefined (that list failed to load) hides the field so
@@ -393,7 +396,7 @@ function memberSheet(m, ctx, bday) {
   const today = localToday(store.household?.timezone);
   const bdayIn = input({ type: 'date', value: bday?.birthday || '', max: today });
   const birthday = (!m || bday) && field('Birthday (optional)', bdayIn, 'Lets you make quests for certain ages, and older kids earn more stars. Only grown-ups see it.');
-  const pin = field(m ? 'New secret code (optional)' : 'Secret code (optional)', pinInput(), m?.has_pin ? 'Leave empty to keep the current code.' : '4 digits. Kids type it to open their page.');
+  const pin = field(m ? 'New secret code (optional)' : 'Secret code (optional)', pinInput(), m?.has_pin ? 'Leave empty to keep the current code.' : `${LIMITS.PIN_DIGITS} digits. Kids type it to open their page.`);
   const removePin = m?.has_pin && h('label', { class: 'check' }, h('input', { type: 'checkbox' }), 'Remove the secret code');
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: m ? 'Save' : 'Add to family' });
   const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, name, birthday, pin, removePin, save);
@@ -409,7 +412,7 @@ function memberSheet(m, ctx, bday) {
     if (problem) { name.setError(problem); return; }
     if (birthday && bdayIn.validity?.badInput) { birthday.setError('Pick a full date.'); return; }
     if (bd > today) { birthday.setError('A birthday can’t be in the future.'); return; }
-    if (p && !/^\d{4}$/.test(p)) { pin.setError('Use exactly 4 digits.'); return; }
+    if (p && !pinRE.test(p)) { pin.setError(pinError); return; }
     try {
       if (!m) {
         const made = await admin('POST', hpath('/family-members'), p ? { name: n, pin: p } : { name: n });
@@ -957,7 +960,7 @@ async function settingsTab(ctx) {
     busy(setPin, async () => {
       newPin.setError('');
       const p = newPin.querySelector('input').value.trim();
-      if (!/^\d{4}$/.test(p)) { newPin.setError('Use exactly 4 digits.'); return; }
+      if (!pinRE.test(p)) { newPin.setError(pinError); return; }
       try {
         await admin('PUT', hpath('/admin-pin'), { pin: p });
         store.adminPin = p;

@@ -15,6 +15,8 @@ import * as noHistory from './fixtures/family-member-no-history.fixture.mjs';
 import * as adminAdjustment from './fixtures/family-member-admin-adjustment.fixture.mjs';
 import * as overRemoval from './fixtures/family-member-over-removal.fixture.mjs';
 
+import { LIMITS } from '../static/js/contract.gen.js';
+
 const H = 'h1';
 const HP = `/households/${H}`;
 
@@ -102,6 +104,44 @@ const unlock = async (pin) => {
   $pin.value = pin;
   await submit($pin.parentNode.parentNode);
 };
+test('dev PIN forms use the generated digit count and keep member creation optional', async () => {
+  const path = `${HP}/family-members/${srv.members[0].id}/pin`;
+  calls = installFetch({
+    ...routes(),
+    [`PUT ${path}`]: () => [204, null],
+    [`POST ${HP}/family-members`]: ({ body }) => [201, { ...body, id: 'm-new', has_pin: false, points: 0 }],
+  });
+  await loadApp();
+  await openFamily();
+  const digits = LIMITS.PIN_DIGITS;
+  const exact = '7'.repeat(digits);
+  const setter = buttons(env.$app, 'Change PIN')[0];
+  assert.ok(setter);
+  await click(setter);
+  const pinFields = () => walk(env.$app).filter((n) => n.tagName === 'INPUT' && n.name === 'pin');
+  const required = pinFields().find((n) => n.placeholder === `${digits} digits`);
+  assert.ok(required?.required);
+  const optional = pinFields().find((n) => n.parentNode.textContent.includes(`PIN (optional, ${digits} digits)`));
+  assert.ok(optional && !optional.required);
+  const memberWrites = () => calls.filter((c) => c.method === 'PUT' && c.path.endsWith('/pin'));
+  for (const invalid of [exact.slice(1), `${exact}7`, '７'.repeat(digits)]) {
+    required.value = invalid;
+    await submit(required.parentNode.parentNode);
+    assert.ok(required.parentNode.textContent.includes(`must be exactly ${digits} digits`));
+    assert.deepEqual(memberWrites(), []);
+  }
+  required.value = exact;
+  await submit(required.parentNode.parentNode);
+  await settle();
+  assert.deepEqual(memberWrites().map((c) => c.body), [{ pin: exact }]);
+  const blank = pinFields().find((n) => n.parentNode.textContent.includes(`PIN (optional, ${digits} digits)`));
+  const addForm = blank.parentNode.parentNode;
+  walk(addForm).find((n) => n.name === 'name').value = 'New kid';
+  blank.value = '';
+  await submit(addForm);
+  assert.deepEqual(calls.filter((c) => c.method === 'POST' && c.path === `${HP}/family-members`).map((c) => c.body), [{ name: 'New kid' }]);
+});
+
 const historyCalls = (id) => calls.filter((c) => c.method === 'GET' && c.path === `${HP}/family-members/${id}/points-history`);
 const h3s = () => walk(env.$app).filter((n) => n.tagName === 'H3' && !['New household', 'Admin PIN', 'Vacations'].includes(n.textContent)).map((n) => n.textContent);
 
