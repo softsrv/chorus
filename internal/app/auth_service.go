@@ -88,6 +88,9 @@ type AuthService struct {
 	emailIdle   chan struct{}
 }
 
+// PasswordMinLength returns the configured minimum password length in bytes.
+func (s *AuthService) PasswordMinLength() int { return s.cfg.PasswordMinLen }
+
 // NewAuthService constructs an AuthService with all dependencies injected.
 func NewAuthService(q *db.Queries, pool pgxBeginner, mailer email.Mailer, cfg AuthServiceConfig) *AuthService {
 	// Precompute a throwaway hash at the configured cost so the no-user login
