@@ -49,6 +49,12 @@ type calendarStatusResponse struct {
 	Access string `json:"access,omitempty"`
 }
 
+// calendarConnectRequest is the POST /me/google-calendar/connect body.
+type calendarConnectRequest struct {
+	Code     string `json:"code"`
+	Platform string `json:"platform"`
+}
+
 // Status reports the signed-in user's connection.
 func (h *GoogleCalendarHandler) Status(w http.ResponseWriter, r *http.Request) {
 	if !h.Enabled() {
@@ -74,10 +80,7 @@ func (h *GoogleCalendarHandler) Connect(w http.ResponseWriter, r *http.Request) 
 		notFound(w, r)
 		return
 	}
-	var req struct {
-		Code     string `json:"code"`
-		Platform string `json:"platform"`
-	}
+	var req calendarConnectRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}

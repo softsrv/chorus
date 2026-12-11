@@ -45,6 +45,13 @@ type authConfigJSON struct {
 	GoogleClientID string `json:"google_client_id"`
 }
 
+// googleSignInRequest is the POST /auth/google body.
+type googleSignInRequest struct {
+	IDToken    string `json:"id_token"`
+	DeviceName string `json:"device_name"`
+	Timezone   string `json:"timezone"`
+}
+
 // AuthConfig tells clients which optional sign-in features are available and
 // the web client ID Google's sign-in needs. Public: the sign-in page needs it
 // before anyone is signed in.
@@ -64,11 +71,7 @@ func (h *GoogleHandler) GoogleSignIn(w http.ResponseWriter, r *http.Request) {
 		notFound(w, r)
 		return
 	}
-	var req struct {
-		IDToken    string `json:"id_token"`
-		DeviceName string `json:"device_name"`
-		Timezone   string `json:"timezone"`
-	}
+	var req googleSignInRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}

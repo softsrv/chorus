@@ -439,7 +439,7 @@ func (h *FamilyMemberHandler) VerifyAdminPin(w http.ResponseWriter, r *http.Requ
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(r.Context(), w, http.StatusOK, map[string]any{})
+	respond.JSON(r.Context(), w, http.StatusOK, emptyBody{})
 }
 
 // PointsHistory returns a member's points awards newest first, paged by
