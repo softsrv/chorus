@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -211,4 +212,43 @@ func TestWriteError_AgeRestricted(t *testing.T) {
 	if body.Error.Message != "This quest is outside that member's age range." {
 		t.Errorf("message: got %q", body.Error.Message)
 	}
+}
+
+// parseJSON records the type it decodes into when the request carries a
+// Trace (even when the body is then refused), and nothing without one.
+func TestParseJSONRecordsDecodedType(t *testing.T) {
+	t.Parallel()
+	type payload struct {
+		Name string `json:"name"`
+	}
+	for _, tc := range []struct{ name, contentType, body string }{
+		{"decoded", "application/json", `{"name":"a"}`},
+		{"refused body", "text/plain", `{"name":"a"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trace := &respond.Trace{}
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", tc.contentType)
+			req = req.WithContext(respond.WithTrace(req.Context(), trace))
+			var p payload
+			_ = parseJSON(req, &p)
+			got := trace.Decoded()
+			if len(got) != 1 || got[0] != reflect.TypeFor[payload]() {
+				t.Fatalf("decoded types %v, want [payload]", got)
+			}
+			if len(trace.Wrote()) != 0 {
+				t.Errorf("wrote types %v, want none", trace.Wrote())
+			}
+		})
+	}
+	t.Run("no trace records nothing", func(t *testing.T) {
+		t.Parallel()
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"a"}`))
+		req.Header.Set("Content-Type", "application/json")
+		var p payload
+		if fail := parseJSON(req, &p); fail != nil || p.Name != "a" {
+			t.Fatalf("parseJSON without a trace: fail=%v name=%q", fail != nil, p.Name)
+		}
+	})
 }

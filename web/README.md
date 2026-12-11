@@ -75,6 +75,36 @@ Literal segments must match literal Go segments: catch-alls, redirects and ID
 wildcards cannot stand in for an endpoint. This is a source check of named
 calls, not general JavaScript data-flow analysis or a test of authentication.
 
+## API route table
+
+`contract.gen.js` also exports `API_ROUTES` and `API_TYPES`, generated after
+`API_FIELDS`, `LIMITS` and the other exports above them from the Go route
+table `handlers.APIRoutes` (`internal/http/handlers/route_table.go`), the one
+owner of each route's request and response wire types. `API_ROUTES` maps each
+`"METHOD /path"` (without the `/api/v1` prefix, with the router's wildcard
+names) to the request and response types of that route; `API_TYPES` spells
+each named type. A `json.RawMessage` field takes its type from the declared
+table `rawFieldTypes` (`internal/http/handlers/contract_raw_test.go`: integer,
+integer|null, date|null or uuid|null), and an undeclared raw field fails
+generation. Regenerate with the command under "API field
+spellings".
+
+`NewRouter` registers every API route through one registry
+(`internal/http/routes.go`) and panics at startup unless the routes it
+registers are exactly the table's (HEAD aliases of GET routes are not
+declared): a route added to or removed from `router.go` without the table, or
+the reverse, fails the default Go tests. Every API pattern must be
+`"METHOD /api/v1/..."` of literal or `{name}` segments; the one methodless
+pattern is the `/api/` fallback that answers unknown API paths with a JSON
+404, and no other mux may register anything at or under `/api` (a top-level
+pattern's first segment is compared after the percent-unescaping ServeMux
+applies, so `/%61pi/...` is refused too). The registry keeps its ServeMux
+where no other code can name it and refuses a registration once the table
+check has run. The handlers
+package tests require every request body to be decoded into a named type the
+table lists. The intended integration check compares each route's observed
+request and response types with the table.
+
 ## Form limits
 
 The handler-side freshness test also checks `LIMITS`; use the same regeneration

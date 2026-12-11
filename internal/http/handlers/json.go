@@ -37,6 +37,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 // handler that must authorize the caller before it reveals anything about the
 // body holds the function until the gate has passed.
 func parseJSON(r *http.Request, dst any) func(http.ResponseWriter) {
+	respond.TraceDecoded(r.Context(), dst)
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
 		return func(w http.ResponseWriter) {

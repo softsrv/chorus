@@ -520,7 +520,7 @@ func TestAPI_VacationPINRateLimit(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	const budget = 2
-	handler := internalhttp.NewRouter(ctx, internalhttp.RouterConfig{
+	handler := newObservedRouter(ctx, internalhttp.RouterConfig{
 		Queries: q, Pool: pool, AuthSvc: authSvc,
 		UserSvc:      app.NewUserService(q),
 		HouseholdSvc: app.NewHouseholdService(q, pool),

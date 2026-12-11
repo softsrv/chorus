@@ -40,6 +40,71 @@ func readBrowserAPIFields(t *testing.T) map[string]bool {
 	return set
 }
 
+var contractExport = regexp.MustCompile(`(?m)^export const ([A-Za-z_$][A-Za-z0-9_$]*) = `)
+
+// contractExportOrderProblems checks the generated contract's export order:
+// API_FIELDS first (readBrowserAPIFields depends on it), each name once, and
+// API_ROUTES then API_TYPES last, so the route types are appended after
+// whatever other exports the generator emits and never displace them.
+func contractExportOrderProblems(src string) []string {
+	var names []string
+	for _, m := range contractExport.FindAllStringSubmatch(src, -1) {
+		names = append(names, m[1])
+	}
+	var problems []string
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if seen[name] {
+			problems = append(problems, fmt.Sprintf("export %s appears more than once", name))
+		}
+		seen[name] = true
+	}
+	if len(names) == 0 || names[0] != "API_FIELDS" {
+		problems = append(problems, fmt.Sprintf("first export is not API_FIELDS (exports %v)", names))
+	}
+	if n := len(names); n < 3 || names[n-2] != "API_ROUTES" || names[n-1] != "API_TYPES" {
+		problems = append(problems, fmt.Sprintf("API_ROUTES and API_TYPES are not the last two exports (exports %v)", names))
+	}
+	return problems
+}
+
+func TestBrowserContractExportOrder(t *testing.T) {
+	src, err := fs.ReadFile(App(false), apiFieldModule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range contractExportOrderProblems(string(src)) {
+		t.Errorf("app/%s: %s", apiFieldModule, problem)
+	}
+	const (
+		fields = "export const API_FIELDS = [\"a_b\"];\n"
+		limits = "export const LIMITS = {\n  \"X\": 1\n};\n"
+		other  = "export const OTHER = [];\n"
+		routes = "export const API_ROUTES = {\n};\n"
+		types  = "export const API_TYPES = {\n};\n"
+	)
+	for _, tc := range []struct {
+		label, src string
+		want       int
+	}{
+		{"generator order", fields + limits + other + routes + types, 0},
+		{"any export between API_FIELDS and the route types", fields + other + routes + types, 0},
+		{"API_FIELDS not first", limits + fields + routes + types, 1},
+		{"no API_FIELDS", limits + routes + types, 1},
+		{"export appended after the route types", fields + routes + types + other, 1},
+		{"route types swapped", fields + limits + types + routes, 1},
+		{"route types missing", fields + limits + other, 1},
+		{"duplicate export", fields + limits + limits + routes + types, 1},
+		{"empty module", "", 2},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			if got := contractExportOrderProblems(tc.src); len(got) != tc.want {
+				t.Fatalf("got %v, want %d problems", got, tc.want)
+			}
+		})
+	}
+}
+
 // Exceptions name a particular token sequence, not a line number, receiver
 // name, or entire file. A copied sequence is still allowed at most once.
 var browserAPIFieldExceptions = map[string][]struct {

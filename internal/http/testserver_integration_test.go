@@ -118,10 +118,19 @@ func newTestServerWith(t *testing.T, configure func(*internalhttp.RouterConfig))
 	if configure != nil {
 		configure(&cfg)
 	}
-	handler := internalhttp.NewRouter(ctx, cfg)
+	handler := newObservedRouter(ctx, cfg)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return &testServer{t: t, srv: srv, mail: mail, pool: pool}
+}
+
+// newObservedRouter builds the real router with the route collector's hook
+// set, so every API route request an integration test makes is compared
+// with handlers.APIRoutes at the end of the run (claim 1.8). Every
+// integration test builds its router through it.
+func newObservedRouter(ctx context.Context, cfg internalhttp.RouterConfig) http.Handler {
+	cfg.RouteHook = observedRoutes.Hook
+	return internalhttp.NewRouter(ctx, cfg)
 }
 
 // do sends a JSON request and decodes a JSON response into out (if non-nil).

@@ -420,7 +420,7 @@ func TestAPI_RewardHistoryHasItsOwnPINBudget(t *testing.T) {
 	// PIN budget: member create + reward create + admin PIN set + one redeem
 	// + one wrong history PIN. History budget: four correct reads + the wrong one.
 	const pinLimit = 5
-	handler := internalhttp.NewRouter(ctx, internalhttp.RouterConfig{
+	handler := newObservedRouter(ctx, internalhttp.RouterConfig{
 		Queries: q, Pool: pool, AuthSvc: authSvc,
 		UserSvc:      app.NewUserService(q),
 		HouseholdSvc: app.NewHouseholdService(q, pool),

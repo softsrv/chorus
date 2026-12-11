@@ -480,7 +480,7 @@ func TestAPI_PINRateLimit(t *testing.T) {
 
 	// Small PIN limit: 1 setup call (member create, also PIN-limited) + 3 wrong guesses.
 	const setupCalls, wrongGuesses = 1, 3
-	handler := internalhttp.NewRouter(ctx, internalhttp.RouterConfig{
+	handler := newObservedRouter(ctx, internalhttp.RouterConfig{
 		Queries: q, Pool: pool, AuthSvc: authSvc,
 		UserSvc:      app.NewUserService(q),
 		HouseholdSvc: app.NewHouseholdService(q, pool),
@@ -540,7 +540,7 @@ func TestAPI_QuestPINRateLimit(t *testing.T) {
 
 	// Small PIN limit: 2 setup calls (member create + quest create, both PIN-limited) + 3 wrong guesses.
 	const setupCalls, wrongGuesses = 2, 3
-	handler := internalhttp.NewRouter(ctx, internalhttp.RouterConfig{
+	handler := newObservedRouter(ctx, internalhttp.RouterConfig{
 		Queries: q, Pool: pool, AuthSvc: authSvc,
 		UserSvc:      app.NewUserService(q),
 		HouseholdSvc: app.NewHouseholdService(q, pool),
@@ -617,7 +617,7 @@ func TestAPI_PointsHistoryHasItsOwnPINBudget(t *testing.T) {
 	// PIN budget: member create + quest create + admin PIN set + one accept +
 	// one wrong history PIN. History budget: four correct reads + the wrong one.
 	const pinLimit = 5
-	handler := internalhttp.NewRouter(ctx, internalhttp.RouterConfig{
+	handler := newObservedRouter(ctx, internalhttp.RouterConfig{
 		Queries: q, Pool: pool, AuthSvc: authSvc,
 		UserSvc:      app.NewUserService(q),
 		HouseholdSvc: app.NewHouseholdService(q, pool),
