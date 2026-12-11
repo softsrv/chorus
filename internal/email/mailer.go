@@ -1,11 +1,19 @@
 package email
 
 import (
+	"crypto/tls"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/smtp"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 )
+
+const smtpSendTimeout = 30 * time.Second
 
 // Mailer is the interface for sending emails.
 type Mailer interface {
@@ -20,6 +28,7 @@ type SMTPMailer struct {
 	password  string
 	fromEmail string
 	fromName  string
+	timeout   time.Duration
 }
 
 // NewSMTPMailer creates a new SMTP-backed mailer.
@@ -31,6 +40,7 @@ func NewSMTPMailer(host, port, username, password, fromEmail, fromName string) *
 		password:  password,
 		fromEmail: fromEmail,
 		fromName:  fromName,
+		timeout:   smtpSendTimeout,
 	}
 }
 
@@ -38,11 +48,10 @@ func NewSMTPMailer(host, port, username, password, fromEmail, fromName string) *
 // When SMTP_USERNAME is empty (e.g. smtp4dev in local dev), auth is skipped so
 // that net/smtp doesn't reject the unauthenticated plaintext connection.
 func (m *SMTPMailer) Send(to, subject, htmlBody, textBody string) error {
-	var auth smtp.Auth
-	if m.username != "" {
-		auth = smtp.PlainAuth("", m.username, m.password, m.host)
+	// Preserve SendMail's envelope validation before opening a connection.
+	if strings.ContainsAny(m.fromEmail, "\r\n") || strings.ContainsAny(to, "\r\n") {
+		return errors.New("smtp send: envelope addresses must not contain CR or LF")
 	}
-	addr := fmt.Sprintf("%s:%s", m.host, m.port)
 
 	from := fmt.Sprintf("%s <%s>", m.fromName, m.fromEmail)
 
@@ -69,8 +78,109 @@ func (m *SMTPMailer) Send(to, subject, htmlBody, textBody string) error {
 
 	msg.WriteString("--" + boundary + "--\r\n")
 
-	if err := smtp.SendMail(addr, auth, m.fromEmail, []string{to}, []byte(msg.String())); err != nil {
+	if err := m.sendSMTP(to, msg.String()); err != nil {
 		return fmt.Errorf("smtp send: %w", err)
 	}
 	return nil
+}
+
+func (m *SMTPMailer) sendSMTP(to, message string) (err error) {
+	expiry := time.Now().Add(m.timeout)
+	dialer := net.Dialer{Timeout: m.timeout, Deadline: expiry}
+	conn, err := dialer.Dial("tcp", net.JoinHostPort(m.host, m.port))
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Always release the TCP socket. Quit and net/smtp's error paths
+		// may have already closed it.
+		if closeErr := conn.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+			err = errors.Join(err, closeErr)
+		}
+	}()
+	if err := conn.SetDeadline(expiry); err != nil {
+		return err
+	}
+	transport := &smtpDeadlineConn{Conn: conn, expiry: expiry, watchingHello: true}
+	client, err := smtp.NewClient(transport, m.host)
+	if err != nil {
+		return err
+	}
+	if err := client.Hello("localhost"); err != nil {
+		return err
+	}
+	transport.watchingHello = false
+	if ok, _ := client.Extension("STARTTLS"); ok {
+		if err := client.StartTLS(&tls.Config{ServerName: m.host}); err != nil {
+			return err
+		}
+	}
+	if m.username != "" && !transport.usedHELO {
+		if ok, _ := client.Extension("AUTH"); !ok {
+			return errors.New("smtp: server doesn't support AUTH")
+		}
+		if err := client.Auth(smtp.PlainAuth("", m.username, m.password, m.host)); err != nil {
+			// net/smtp may spend the rest of the budget aborting AUTH and
+			// quitting, then return only the original authentication error.
+			if !time.Now().Before(expiry) && !errors.Is(err, os.ErrDeadlineExceeded) {
+				return errors.Join(err, os.ErrDeadlineExceeded)
+			}
+			return err
+		}
+	}
+	if err := client.Mail(m.fromEmail); err != nil {
+		return err
+	}
+	if err := client.Rcpt(to); err != nil {
+		return err
+	}
+	data, err := client.Data()
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(data, message); err != nil {
+		return err
+	}
+	if err := data.Close(); err != nil {
+		return err
+	}
+	return client.Quit()
+}
+
+// smtpDeadlineConn prevents TLS close-notify from extending the send budget.
+// crypto/tls sets its own write deadline when net/smtp closes a TLS session.
+type smtpDeadlineConn struct {
+	net.Conn
+	expiry        time.Time
+	watchingHello bool
+	usedHELO      bool
+}
+
+func (c *smtpDeadlineConn) clamp(t time.Time) time.Time {
+	if t.IsZero() || t.After(c.expiry) {
+		return c.expiry
+	}
+	return t
+}
+
+func (c *smtpDeadlineConn) SetDeadline(t time.Time) error {
+	return c.Conn.SetDeadline(c.clamp(t))
+}
+
+func (c *smtpDeadlineConn) SetReadDeadline(t time.Time) error {
+	return c.Conn.SetReadDeadline(c.clamp(t))
+}
+
+func (c *smtpDeadlineConn) SetWriteDeadline(t time.Time) error {
+	return c.Conn.SetWriteDeadline(c.clamp(t))
+}
+
+func (c *smtpDeadlineConn) Write(p []byte) (int, error) {
+	// net/smtp doesn't expose whether Hello fell back to HELO. Observe
+	// that command only during the initial, plaintext hello so a HELO-only
+	// peer keeps working without allowing an ESMTP peer to omit AUTH.
+	if c.watchingHello && string(p) == "HELO localhost\r\n" {
+		c.usedHELO = true
+	}
+	return c.Conn.Write(p)
 }
