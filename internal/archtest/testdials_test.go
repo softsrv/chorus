@@ -23,10 +23,23 @@ import (
 // to list, so its dialing ones (Dial*, Dialer) are named. Aliased and
 // dot-imports are resolved by import path, not by the spelling in the source.
 //
+// The database half forbids by default too: every identifier of pgx, pgxpool,
+// pgconn, stdlib, golang-migrate's migrate/v4 (and its database/pgx/v5
+// driver) and database/sql that is not on the closed pgxAllowed list is a
+// violation, called or not. The list holds only entry points that take an
+// already-built config (pgxpool.NewWithConfig, pgx.ConnectConfig,
+// stdlib.OpenDB, migrate.NewWithInstance) and the types and sentinels the tree
+// uses, so every route that connects, parses a URL or opens by name
+// (pgx.Connect, ParseConfig, ParseConfigWithOptions, ConnectWithOptions,
+// pgxpool.New, migrate.New, sql.Open, and any a later release adds) is refused
+// until a human adds it. A test gets its pool from testnet.NewPool or
+// testnet.PoolConfig. The seam files in pgxSeamFiles build configs from a URL
+// themselves and are exempt.
+//
 // Not watched: net/http (RefuseExternal covers the default transport),
-// net/textproto, net/rpc and drivers opened by name (see the pgx rules for the
-// database). systest/ is excluded: it imports no chorus package and refuses
-// egress with its own proxy.
+// net/textproto, net/rpc, and drivers opened by name through a blank import
+// (migrate's database.Open). systest/ is excluded: it imports no chorus
+// package and refuses egress with its own proxy.
 
 // nonDialing lists, per watched import path, the identifiers that cannot open
 // a connection: types, parsing and formatting helpers, sentinels, and
@@ -39,6 +52,33 @@ var nonDialing = map[string][]string{
 	},
 	"net/smtp":   {"Auth", "Client", "CRAMMD5Auth", "NewClient", "PlainAuth", "ServerInfo"},
 	"crypto/tls": nil,
+}
+
+// pgxAllowed lists, per watched database import path, the only identifiers a
+// file outside the seams may reference. A package here forbids everything
+// else by default.
+var pgxAllowed = map[string][]string{
+	"github.com/jackc/pgx/v5":                              {"ConnectConfig", "ErrNoRows", "ErrTxClosed", "Row", "Rows", "Tx"},
+	"github.com/jackc/pgx/v5/pgxpool":                      {"Config", "NewWithConfig", "Pool"},
+	"github.com/jackc/pgx/v5/pgconn":                       {"CommandTag", "Config", "DialFunc", "LookupFunc", "PgError"},
+	"github.com/jackc/pgx/v5/stdlib":                       {"OpenDB"},
+	"github.com/golang-migrate/migrate/v4":                 {"ErrDirty", "ErrNilVersion", "ErrNoChange", "Migrate", "NewWithInstance"},
+	"github.com/golang-migrate/migrate/v4/database/pgx/v5": {"Config", "WithInstance"},
+	"database/sql":                                         {"DB", "ErrNoRows", "Row", "Rows", "Tx"},
+}
+
+// pgxSeamIdent is the dialAllow identifier that exempts one file from the
+// pgxAllowed rule.
+const pgxSeamIdent = "pgx and migrate routes"
+
+// pkgName is the name an unaliased import of ip binds: its last element, or
+// the one before it for a major-version suffix (".../pgx/v5" binds pgx).
+func pkgName(ip string) string {
+	base := path.Base(ip)
+	if len(base) > 1 && base[0] == 'v' && strings.Trim(base[1:], "0123456789") == "" {
+		return path.Base(path.Dir(ip))
+	}
+	return base
 }
 
 // tlsDialing is the crypto/tls deny-list: every route to a dialed TLS conn.
@@ -59,6 +99,11 @@ type dialAllow struct {
 var dialAllowList = []dialAllow{
 	{"internal/testnet/testnet.go", "net.Dialer"},
 	{"internal/email/mailer.go", "net.Dialer"},
+	// the seams that build a database config or connection from a URL: the
+	// refusing test pool config, and the production pool and migrate command
+	{"internal/testnet/pgx.go", pgxSeamIdent},
+	{"cmd/app/main.go", pgxSeamIdent},
+	{"cmd/app/migrate.go", pgxSeamIdent},
 }
 
 const mailerRuleMsg = "tests outside internal/email use a fake mailer, never the real one with its default dial"
@@ -92,12 +137,15 @@ func dialViolations(rel, module, src string, allow []dialAllow) (bad []string, u
 			return nil, nil, uerr
 		}
 		_, watched := nonDialing[ip]
+		if _, isPgx := pgxAllowed[ip]; isPgx {
+			watched = true
+		}
 		// The email import is watched in every test file: outside internal/email
 		// by the mailer rule, inside it by the email-test rule.
 		if !watched && (!isTest || ip != emailPath) {
 			continue
 		}
-		name := path.Base(ip)
+		name := pkgName(ip)
 		if imp.Name != nil {
 			name = imp.Name.Name
 		}
@@ -133,6 +181,17 @@ func dialViolations(rel, module, src string, allow []dialAllow) (bad []string, u
 			if mailerRule && (ident == "NewSMTPMailer" || ident == "SMTPMailer") {
 				bad = append(bad, fmt.Sprintf("%s: email.%s in a test file: %s", pos(sel), ident, mailerRuleMsg))
 			}
+			return true
+		}
+		if allowed, isPgx := pgxAllowed[ip]; isPgx {
+			if slices.Contains(allowed, ident) {
+				return true
+			}
+			if a := (dialAllow{File: rel, Ident: pgxSeamIdent}); slices.Contains(allow, a) {
+				used = append(used, a)
+				return true
+			}
+			bad = append(bad, fmt.Sprintf("%s: %s.%s is not on the pgxAllowed list: it can connect, parse a URL or open outside the testnet seam (use testnet.NewPool or testnet.PoolConfig, or add it to pgxAllowed after review)", pos(sel), pkgName(ip), ident))
 			return true
 		}
 		key := path.Base(ip) + "." + ident
@@ -248,6 +307,15 @@ func scanDials(root, module string, tags []string, allow []dialAllow) (bad []str
 func TestNoDirectDials(t *testing.T) {
 	const module = "example.com/chorus"
 	mailerAllow := []dialAllow{{"internal/email/mailer.go", "net.Dialer"}}
+	pgxSeam := []dialAllow{{"internal/testnet/pgx.go", pgxSeamIdent}}
+	const (
+		pgxImp     = `"github.com/jackc/pgx/v5"`
+		poolImp    = `"github.com/jackc/pgx/v5/pgxpool"`
+		connImp    = `"github.com/jackc/pgx/v5/pgconn"`
+		stdlibImp  = `"github.com/jackc/pgx/v5/stdlib"`
+		migrateImp = `"github.com/golang-migrate/migrate/v4"`
+		testnetImp = `"example.com/chorus/internal/testnet"`
+	)
 
 	type fixture struct {
 		name  string
@@ -306,6 +374,41 @@ func TestNoDirectDials(t *testing.T) {
 		{name: "a field named like a package is not a package", rel: "internal/x/a.go", src: imp("type s struct{ net struct{ Dial int } }\nvar _ = s{}.net.Dial", `"net"`)},
 		{name: "systest is excluded", rel: "systest/a_test.go", src: imp(`var _ = net.Dial`, `"net"`)},
 
+		// claim 2.6/2.7: the database and migrate packages forbid by default
+		{name: "pgxpool.New", rel: "internal/x/a_integration_test.go", src: imp(`var _ = pgxpool.New`, poolImp), want: []string{"pgxpool.New "}},
+		{name: "pgx.Connect", rel: "internal/x/a_test.go", src: imp(`var _ = pgx.Connect`, pgxImp), want: []string{"pgx.Connect "}},
+		{name: "pgx.ConnectWithOptions", rel: "internal/x/a_test.go", src: imp(`var _ = pgx.ConnectWithOptions`, pgxImp), want: []string{"pgx.ConnectWithOptions"}},
+		{name: "pgx.ParseConfig", rel: "internal/x/a_test.go", src: imp(`var _, _ = pgx.ParseConfig("u")`, pgxImp), want: []string{"pgx.ParseConfig "}},
+		{name: "pgx.ParseConfigWithOptions", rel: "internal/x/a_test.go", src: imp(`var _ = pgx.ParseConfigWithOptions`, pgxImp), want: []string{"pgx.ParseConfigWithOptions"}},
+		{name: "pgxpool.ParseConfig", rel: "internal/x/a_test.go", src: imp(`var _, _ = pgxpool.ParseConfig("u")`, poolImp), want: []string{"pgxpool.ParseConfig"}},
+		{name: "pgxpool.NewWithOptions", rel: "internal/x/a_test.go", src: imp(`var _ = pgxpool.NewWithOptions`, poolImp), want: []string{"pgxpool.NewWithOptions"}},
+		{name: "pgconn.Connect", rel: "internal/x/a_test.go", src: imp(`var _ = pgconn.Connect`, connImp), want: []string{"pgconn.Connect "}},
+		{name: "pgconn.ConnectWithOptions", rel: "internal/x/a_test.go", src: imp(`var _ = pgconn.ConnectWithOptions`, connImp), want: []string{"pgconn.ConnectWithOptions"}},
+		{name: "pgconn.ParseConfig", rel: "internal/x/a_test.go", src: imp(`var _ = pgconn.ParseConfig`, connImp), want: []string{"pgconn.ParseConfig "}},
+		{name: "pgconn.ParseConfigWithOptions", rel: "internal/x/a_test.go", src: imp(`var _ = pgconn.ParseConfigWithOptions`, connImp), want: []string{"pgconn.ParseConfigWithOptions"}},
+		{name: "migrate.New", rel: "internal/x/a_test.go", src: imp(`var _ = migrate.New`, migrateImp), want: []string{"migrate.New "}},
+		{name: "sql.Open", rel: "internal/x/a_test.go", src: imp(`var _, _ = sql.Open("pgx", "u")`, `"database/sql"`), want: []string{"sql.Open"}},
+		{name: "stdlib.RegisterConnConfig", rel: "internal/x/a_test.go", src: imp(`var _ = stdlib.RegisterConnConfig`, stdlibImp), want: []string{"stdlib.RegisterConnConfig"}},
+		{name: "aliased pgxpool import", rel: "internal/x/a_test.go", src: imp(`var _ = pp.New`, `pp `+poolImp), want: []string{"pgxpool.New "}},
+		{name: "dot-import of pgx", rel: "internal/x/a_test.go", src: imp(`var _ = Connect`, `. `+pgxImp), want: []string{"dot-import"}},
+		{name: "dot-import of migrate", rel: "internal/x/a_test.go", src: imp(`var _ = New`, `. `+migrateImp), want: []string{"dot-import"}},
+		{name: "uncalled function value from pgx.Connect", rel: "internal/x/a_test.go", src: imp(`var connect = pgx.Connect`, pgxImp), want: []string{"pgx.Connect "}},
+		{name: "identifier not on the allowed list", rel: "internal/x/a_test.go", src: imp(`var _ = pgx.BrandNewConnectRoute`, pgxImp), want: []string{"pgx.BrandNewConnectRoute"}},
+		{name: "pgx driver identifier not on the allowed list", rel: "internal/x/a_test.go", src: imp(`var _ = pgxmigrate.Open`, `pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"`), want: []string{"pgx.Open"}},
+		{name: "allow entry for another file does not exempt", rel: "internal/x/a_test.go", src: imp(`var _ = pgxpool.New`, poolImp), allow: pgxSeam, want: []string{"pgxpool.New "}},
+		{name: "two database violations", rel: "internal/x/a_test.go", src: imp("var _ = pgx.Connect\nvar _ = pgxpool.New", pgxImp, poolImp), want: []string{"pgx.Connect ", "pgxpool.New "}},
+
+		// the database routes that take a built config pass
+		{name: "testnet.NewPool", rel: "internal/x/a_integration_test.go", src: imp(`var _ = testnet.NewPool`, testnetImp)},
+		{name: "testnet.PoolConfig with pgxpool.NewWithConfig", rel: "internal/x/a_integration_test.go", src: imp("var _ = testnet.PoolConfig\nvar _ = pgxpool.NewWithConfig\nvar _ *pgxpool.Pool", testnetImp, poolImp)},
+		{name: "pgx.ConnectConfig on a Copy of a pool config", rel: "internal/x/a_integration_test.go", src: imp("func f(p *pgxpool.Pool) { _, _ = pgx.ConnectConfig(nil, p.Config().ConnConfig.Copy()) }", pgxImp, poolImp)},
+		{name: "stdlib.OpenDB on a config", rel: "internal/x/a.go", src: imp(`var _ = stdlib.OpenDB`, stdlibImp)},
+		{name: "migrate.NewWithInstance", rel: "internal/x/a.go", src: imp(`var _ = migrate.NewWithInstance`, migrateImp)},
+		{name: "pgxmigrate.WithInstance", rel: "internal/x/a.go", src: imp(`var _ = pgxmigrate.WithInstance`, `pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"`)},
+		{name: "database types and sentinels", rel: "internal/x/a.go", src: imp("var _ = pgx.ErrNoRows\nvar _ *pgconn.PgError\nvar _ = migrate.ErrNoChange\nvar _ pgx.Tx", pgxImp, connImp, migrateImp)},
+		{name: "forbidden call inside an allow-listed file", rel: "internal/testnet/pgx.go", src: imp(`var _, _ = pgxpool.ParseConfig("u")`, poolImp), allow: pgxSeam},
+		{name: "systest database use is excluded", rel: "systest/a_test.go", src: imp(`var _ = pgx.Connect`, pgxImp)},
+
 		// claim 1.11: tests outside internal/email never build the real mailer
 		{name: "app test wires NewSMTPMailer", rel: "internal/app/a_test.go", src: imp(`var _ = email.NewSMTPMailer`, `"example.com/chorus/internal/email"`), want: []string{"email.NewSMTPMailer"}},
 		{name: "http test names SMTPMailer", rel: "internal/http/a_integration_test.go", src: imp(`var _ *email.SMTPMailer`, `"example.com/chorus/internal/email"`), want: []string{"email.SMTPMailer"}},
@@ -352,6 +455,13 @@ func TestNoDirectDials(t *testing.T) {
 		_, used, err := dialViolations("internal/email/mailer.go", module, imp(`var _ = &net.Dialer{}`, `"net"`), mailerAllow)
 		if err != nil || len(used) != 1 || used[0] != mailerAllow[0] {
 			t.Errorf("want the mailer entry reported used, got %v, %v", used, err)
+		}
+	})
+
+	t.Run("fixture: pgx seam entry used is reported", func(t *testing.T) {
+		_, used, err := dialViolations("internal/testnet/pgx.go", module, imp(`var _, _ = pgxpool.ParseConfig("u")`, poolImp), pgxSeam)
+		if err != nil || len(used) != 1 || used[0] != pgxSeam[0] {
+			t.Errorf("want the pgx seam entry reported used, got %v, %v", used, err)
 		}
 	})
 
