@@ -147,12 +147,68 @@ func renderAPIContract(fields []string) ([]byte, error) {
 		}
 		module = fmt.Appendf(module, "export const %s = %s;\n", export.name, value)
 	}
-	// Last, so the exports above stay where and as they were.
+	errorTypes, err := renderAPIErrorTypes()
+	if err != nil {
+		return nil, err
+	}
+	module = append(module, errorTypes...)
+	// Keep the route and type exports last.
 	routes, err := renderAPIRoutes(APIRoutes)
 	if err != nil {
 		return nil, err
 	}
 	return append(module, routes...), nil
+}
+
+const apiErrorTypesExport = "export const API_ERROR_TYPES = "
+
+func renderAPIErrorTypes() ([]byte, error) {
+	enc := newWireEncoder()
+	enc.allowErrorFields = true
+	if _, err := enc.ref(reflect.TypeFor[respond.ErrorBody]()); err != nil {
+		return nil, fmt.Errorf("encode API_ERROR_TYPES: %w", err)
+	}
+	data, err := json.MarshalIndent(enc.structs, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("encode API_ERROR_TYPES: %w", err)
+	}
+	return fmt.Appendf(nil, "%s%s;\n", apiErrorTypesExport, data), nil
+}
+
+func TestAPIContractErrorVerification(t *testing.T) {
+	original, err := os.ReadFile(contractModulePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, rest, found := strings.Cut(string(original), apiErrorTypesExport)
+	value, after, terminated := strings.Cut(rest, ";\n")
+	if !found || !terminated {
+		t.Fatal("checked-in contract has no complete API_ERROR_TYPES export")
+	}
+	var got map[string]wireStruct
+	if err := json.Unmarshal([]byte(value), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]wireStruct{
+		"ErrorBody":   {"error": "@ErrorDetail"},
+		"ErrorDetail": {"code": "string", "message": "string", "fields?": "{string}"},
+	}
+	if !maps.EqualFunc(got, want, maps.Equal[wireStruct, wireStruct]) {
+		t.Fatalf("API_ERROR_TYPES = %v, want %v", got, want)
+	}
+	got["ErrorDetail"]["fields?"] = "{integer}"
+	changed, err := json.MarshalIndent(got, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "contract.gen.js")
+	stale := before + apiErrorTypesExport + string(changed) + ";\n" + after
+	if err := os.WriteFile(path, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkAPIContract(os.DirFS("."), path, false); err == nil || !strings.Contains(err.Error(), "is stale") {
+		t.Fatalf("stale API_ERROR_TYPES: got %v, want a stale error", err)
+	}
 }
 
 func browserFormLimits() map[string]int {

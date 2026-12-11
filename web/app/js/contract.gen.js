@@ -32,6 +32,16 @@ export const LIMITS = {
 };
 export const AVATAR_BUDDIES = ["🦊","🐼","🐸","🦄","🐯","🐨","🐙","🦁","🐰","🐻","🐧","🦖","🐳","🦉","🐝","🐢","🦋","🐶","🐱","🐲"];
 export const AVATAR_COLORS = ["grape","coral","sky","mint","sun","bubble","tangerine","teal"];
+export const API_ERROR_TYPES = {
+  "ErrorBody": {
+    "error": "@ErrorDetail"
+  },
+  "ErrorDetail": {
+    "code": "string",
+    "fields?": "{string}",
+    "message": "string"
+  }
+};
 export const API_ROUTES = {
   "DELETE /households/{householdID}": {"request":null,"response":null},
   "DELETE /households/{householdID}/admin-pin": {"request":null,"response":null},

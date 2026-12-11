@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/softsrv/chorus/internal/http/respond"
 )
 
 // renderAPIRoutes publishes the table as the API_ROUTES and API_TYPES
@@ -109,9 +111,10 @@ func TestRenderAPIRoutesRefusals(t *testing.T) {
 		Fields map[string]string `json:"fields"`
 	}
 	for label, table := range map[string][]RouteTypes{
-		"duplicate route": {{"GET /a", nil, nil}, {"GET /a", nil, nil}},
-		"unmappable type": {{"POST /a", typeFor[badRequest](), nil}},
-		"non-struct type": {{"GET /a", nil, typeFor[int]()}},
+		"duplicate route":    {{"GET /a", nil, nil}, {"GET /a", nil, nil}},
+		"unmappable type":    {{"POST /a", typeFor[badRequest](), nil}},
+		"error map in route": {{"GET /a", nil, typeFor[respond.ErrorBody]()}},
+		"non-struct type":    {{"GET /a", nil, typeFor[int]()}},
 	} {
 		if out, err := renderAPIRoutes(table); err == nil {
 			t.Errorf("%s: rendered %q; want an error", label, out)

@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buttons, click, installFetch, submit, walk } from './harness.mjs';
+import { buttons, click, submit, walk } from './harness.mjs';
 import { clearTokens } from '../app/js/api.js';
 import { LIMITS } from '../app/js/contract.gen.js';
 import { addDays } from '../app/js/util.js';
-import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_MEMBER, familyRoutes, field, installFamilyBrowser } from './family-app-boot.mjs';
+import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_MEMBER, familyRoutes, field, FIXTURE_TIME, installFamilyBrowser, installFamilyFetch } from './family-app-boot.mjs';
 
 const hp = '/households/h-1';
 const cases = [
@@ -16,12 +16,12 @@ const cases = [
 
 for (const c of cases) {
   for (const [alphabet, char] of [['ASCII', 'A'], ['supplementary', '😀']]) {
-    test(`${c.title}: ${alphabet} names are limited by trimmed runes`, async () => {
+    test(`${c.title}: ${alphabet} names are limited by trimmed runes`, async (t) => {
       const { $app } = installFamilyBrowser();
       clearTokens();
-      const calls = installFetch({
+      const calls = installFamilyFetch(t, {
         ...familyRoutes(),
-        [`POST ${hp}/family-members`]: ({ body }) => [201, { ...FAMILY_MEMBER, id: 'm-new', ...body }],
+        [`POST ${hp}/family-members`]: ({ body }) => [201, { ...FAMILY_MEMBER, id: 'm-new', name: body.name, has_pin: Boolean(body.pin), points: 0 }],
         [`PUT ${hp}/family-members/m-1`]: ({ body }) => [200, { ...FAMILY_MEMBER, ...body }],
         'POST /auth/register': () => [202, { message: 'Check your email to verify your address, then sign in.' }],
         [`PUT ${hp}`]: ({ body }) => [200, { ...FAMILY_HOUSEHOLD, ...body }],
@@ -59,11 +59,11 @@ for (const c of cases) {
 }
 
 for (const [action, sign] of [['Give stars', 1], ['Take stars', -1]]) {
-  test(`${action}: accepts the adjustment cap but blocks larger amounts inline`, async () => {
+  test(`${action}: accepts the adjustment cap but blocks larger amounts inline`, async (t) => {
     const { $app } = installFamilyBrowser();
     clearTokens();
     const path = `${hp}/family-members/m-1/points-adjustments`;
-    const calls = installFetch({ ...familyRoutes(), [`POST ${path}`]: () => [200, FAMILY_MEMBER] });
+    const calls = installFamilyFetch(t, { ...familyRoutes(), [`POST ${path}`]: () => [200, FAMILY_MEMBER] });
     await bootFamilyApp('#/grownups/family');
     await click(buttons($app, 'Stars ±')[0]);
     const wrap = field(document.body, 'How many stars?');
@@ -88,14 +88,14 @@ for (const [action, sign] of [['Give stars', 1], ['Take stars', -1]]) {
   });
 }
 
-test('vacation enforces the Go lead time and inclusive trip length', async () => {
+test('vacation enforces the Go lead time and inclusive trip length', async (t) => {
   const { $app } = installFamilyBrowser();
   clearTokens();
   const path = `${hp}/vacations`;
-  const calls = installFetch({
+  const calls = installFamilyFetch(t, {
     ...familyRoutes(),
     [`GET ${path}`]: () => [200, { items: [] }],
-    [`POST ${path}`]: ({ body }) => [201, { ...body, id: 'v-1' }],
+    [`POST ${path}`]: ({ body }) => [201, { ...body, id: 'v-1', created_at: FIXTURE_TIME }],
   });
   await bootFamilyApp('#/grownups/family');
   await click(walk($app).find((node) => node.tagName === 'BUTTON' && node.textContent.endsWith('Plan a vacation')));
