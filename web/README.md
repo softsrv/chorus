@@ -75,6 +75,23 @@ Literal segments must match literal Go segments: catch-alls, redirects and ID
 wildcards cannot stand in for an endpoint. This is a source check of named
 calls, not general JavaScript data-flow analysis or a test of authentication.
 
+## API route table
+
+`contract.gen.js` also exports `API_ROUTES` and `API_TYPES`, generated from the
+Go route table in `internal/http/handlers` after `API_FIELDS`, `LIMITS` and the
+other exports above them. `API_ROUTES` maps each `"METHOD /path"` (without the
+`/api/v1` prefix) to the request and response wire types of that route.
+`go test ./web -run '^TestBrowserAPIRoutes'` checks that its keys are exactly
+the routes `NewRouter` registers on the API mux: a route added to or removed
+from `router.go` fails until the table and the generated file follow (HEAD
+aliases of GET routes are not declared). It also fails on a duplicate key, a
+malformed key, and an API pattern the shared router parser cannot classify.
+Regenerate with the command under "API field spellings".
+
+This guard compares route names only. Whether each entry's types are the ones
+its handler decodes and returns is not checked here; the handlers package
+tests own that.
+
 ## Form limits
 
 The handler-side freshness test also checks `LIMITS`; use the same regeneration
