@@ -23,7 +23,7 @@ var authLimitChecks = map[string][]struct {
 		{formLimitSite{"function passwordProblem", "ceiling message", "if (bytes > LIMITS.MAX_PASSWORD_BYTES) return @`Use at most ${LIMITS.MAX_PASSWORD_BYTES} bytes.`@;"}, "'Use at most %max% bytes.'"},
 		{formLimitSite{"function passwordProblem", "password minimum", "if (minimum !== undefined && bytes < @minimum@) return"}, "8"},
 		{formLimitSite{"function passwordProblem", "minimum message", "if (minimum !== undefined && bytes < minimum) return @`Use at least ${minimum} bytes.`@;"}, "'Use at least 8 bytes.'"},
-		{formLimitSite{"function authView", "signup config wiring", "if (isSignup) @loadPasswordMinimum(password).then((value) => { minimum = value; })@;"}, "localMinimum(password)"},
+		{formLimitSite{"function authView", "signup config wiring", "(isSignup ? name : email).querySelector('input').focus();\n  if (isSignup) @loadPasswordMinimum(password).then((value) => { minimum = value; })@;"}, "localMinimum(password)"},
 		{formLimitSite{"function resetView", "reset config wiring", "password.querySelector('input').focus();\n  @loadPasswordMinimum(password).then((value) => { minimum = value; })@;"}, "localMinimum(password)"},
 		{formLimitSite{"function authView/function send", "auth submit", "const passwordMsg = @passwordProblem(secret, minimum)@;"}, "localPasswordProblem(secret, 8)"},
 		{formLimitSite{"function resetView/function send", "reset submit", "const passwordMsg = @passwordProblem(secret, minimum)@;"}, "localPasswordProblem(secret, 8)"},
@@ -38,7 +38,7 @@ var authLimitChecks = map[string][]struct {
 		{formLimitSite{"function memberSheet", "member PIN help", "'Leave empty to keep the current code.' : @`${LIMITS.PIN_DIGITS} digits. Kids type it to open their page.`@);"}, "'%pin% digits. Kids type it to open their page.'"},
 		{formLimitSite{"function memberSheet/function send", "member PIN check", "if (p && !@validPin(p)@) { pin.setError("}, `/^\d{%pin%}$/.test(p)`},
 		{formLimitSite{"function memberSheet/function send", "member PIN error", "if (p && !validPin(p)) { pin.setError(@`Use exactly ${LIMITS.PIN_DIGITS} digits.`@);"}, "'Use exactly %pin% digits.'"},
-		{formLimitSite{"function settingsTab", "admin PIN check", "if (!@validPin(p)@) { newPin.setError("}, `/^\d{%pin%}$/.test(p)`},
+		{formLimitSite{"function settingsTab", "admin PIN check", "const p = newPin.querySelector('input').value.trim();\n      if (!@validPin(p)@) { newPin.setError("}, `/^\d{%pin%}$/.test(p)`},
 		{formLimitSite{"function settingsTab", "admin PIN error", "if (!validPin(p)) { newPin.setError(@`Use exactly ${LIMITS.PIN_DIGITS} digits.`@);"}, "'Use exactly %pin% digits.'"},
 	},
 	"app/js/ui.js": {
@@ -95,10 +95,11 @@ func checkAuthLimitBindings(file string, text []string, problem func(int, string
 		importName("PIN_DIGITS", "./household.js", "}")
 		importName("checkPin", "./household.js", "(")
 	case "static/js/household.js":
-		// One declaration and three direct reads; a second binding is not a mirror.
+		// Only the mirror declaration and template substitutions may refer to the width.
 		for i, word := range text {
-			if word == "PIN_DIGITS" && !(i >= 2 && text[i-2] == "export" && text[i-1] == "const") &&
-				!(i >= 1 && i+1 < len(text) && text[i-1] == "{" && text[i+1] == "}") {
+			declaration := i >= 2 && text[i-2] == "export" && text[i-1] == "const"
+			substitution := i >= 1 && i+1 < len(text) && text[i-1] == "{" && text[i+1] == "}"
+			if word == "PIN_DIGITS" && !declaration && !substitution {
 				problem(i, "unexpected PIN_DIGITS binding")
 			}
 		}
