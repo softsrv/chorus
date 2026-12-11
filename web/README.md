@@ -75,6 +75,21 @@ Literal segments must match literal Go segments: catch-alls, redirects and ID
 wildcards cannot stand in for an endpoint. This is a source check of named
 calls, not general JavaScript data-flow analysis or a test of authentication.
 
+## Family-app inline request keys
+
+`go test ./web -run '^TestBrowserPayloads'` checks known `API_FIELDS` keys
+in inline third-argument objects on resolved `POST`, `PUT`, `PATCH` and
+`DELETE` calls under `app/js/`. The check uses the route guard's method and
+path rules and looks up the request in `API_ROUTES` and `API_TYPES`. A known
+key on the wrong route is reported with the route and the key's source
+location. This runs in the default Go suite alongside the independent route
+and field spelling checks.
+
+This check covers top-level `key: value`, unescaped quoted keys and shorthand
+properties. It does not follow variables or helpers that construct bodies,
+inspect nested keys or spread contents, resolve computed keys, or validate
+field values or required fields. The static client is not part of this check.
+
 ## API route table
 
 `contract.gen.js` also exports `API_ROUTES` and `API_TYPES`, generated after

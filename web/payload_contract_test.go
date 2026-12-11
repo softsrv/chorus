@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -293,18 +294,50 @@ func TestBrowserPayloadsRejectWrongRouteKeys(t *testing.T) {
 	const file = "app/js/grownups.js"
 	const household = "/households/{id}"
 	const quest = `admin('POST', hpath('/quests'), { points: n });`
+	const approve = "admin('POST', hpath(`/quest-completions/${c.id}/approve`), {});"
+	router, err := os.ReadFile("../internal/http/router.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := routerRouteShapes(router)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
-		name, src string
-		want      []string
+		name, file, src string
+		want            []string
 	}{
-		{"quest key on quest", quest, nil},
-		{"quest key on reward", strings.Replace(quest, "/quests", "/rewards", 1), []string{
+		{"quest key on quest", file, quest, nil},
+		{"quest key on reward", file, strings.Replace(quest, "/quests", "/rewards", 1), []string{
 			`app/js/grownups.js:2:38: POST /households/{householdID}/rewards: request does not declare key "points"`,
 		}},
+		{"quoted key through ctx.admin", "app/js/tools.js", `ctx.admin('POST', ctx.hpath('/rewards'), { 'points': n });`, []string{
+			`app/js/tools.js:2:46: POST /households/{householdID}/rewards: request does not declare key "points"`,
+		}},
+		{"shorthand key on wrong method", "app/js/auth.js", `api('PUT', '/me', { email });`, []string{
+			`app/js/auth.js:2:23: PUT /me: request does not declare key "email"`,
+		}},
+		{"shorthand key on right method", "app/js/auth.js", `api('DELETE', '/me', { email });`, nil},
+		{"refresh", "app/js/api.js", `request('POST', '/auth/refresh', { 'refresh_token': rt, device_name: device }, {});`, nil},
+		{"empty action", file, approve, nil},
+		{"nonempty action", file, strings.Replace(approve, "{}", "{ points }", 1), []string{
+			`app/js/grownups.js:2:64: POST /households/{householdID}/quest-completions/{completionID}/approve: request does not declare key "points"`,
+		}},
+		{"no body", "app/js/api.js", `publicApi('POST', '/auth/logout');`, nil},
+		{"known key on no-body route", "app/js/api.js", `publicApi('POST', '/auth/logout', { points });`, []string{
+			`app/js/api.js:2:39: POST /auth/logout: request does not declare key "points"`,
+		}},
+		{"forwarder", file, `function admin(method, path, body) { return api(method, path, body); }`, nil},
+		{"indirect body", file, `const body = { points }; admin('POST', hpath('/rewards'), body);`, nil},
+		{"nested and computed keys, spread and unknown names", file,
+			`admin('POST', hpath('/rewards?x=1'), { description: f({ points: n }, { points }), ['points']: n, ...points, local: n });`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			js := newBrowserRouteSource(file, "\n  "+tc.src)
-			if got := browserAPIFieldProblems(file, js.src, fields); len(got) != 0 {
+			js := newBrowserRouteSource(tc.file, "\n  "+tc.src)
+			if got := js.violations(routes, "/api/v1", household); len(got) != 0 {
+				t.Fatalf("route guard: %v", got)
+			}
+			if got := browserAPIFieldProblems(tc.file, js.src, fields); len(got) != 0 {
 				t.Fatalf("spelling guard: %v", got)
 			}
 			if got := browserPayloadProblems(js, household, fields, catalog); !slices.Equal(got, tc.want) {
