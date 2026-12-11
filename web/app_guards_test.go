@@ -2,6 +2,7 @@ package web
 
 import (
 	"io/fs"
+	"mime"
 	"path"
 	"regexp"
 	"sort"
@@ -230,16 +231,45 @@ func starFormulaViolations(src string) []string {
 	return out
 }
 
-// starViolationsInFS scans every .js file fsys serves, at any depth (the
-// routes serve nested assets, so a module under js/quests/ ships too),
-// except the generated contract, and returns each file's violations.
+// servedAsJS reports whether the file server would serve name as JavaScript.
+// http.FileServerFS picks the Content-Type with mime.TypeByExtension, so this
+// asks the same lookup instead of keeping its own extension list (.js, .mjs,
+// and whatever else the lookup maps to JavaScript all count).
+func servedAsJS(name string) bool {
+	mediaType, _, err := mime.ParseMediaType(mime.TypeByExtension(path.Ext(name)))
+	if err != nil {
+		return false
+	}
+	switch mediaType {
+	case "text/javascript", "application/javascript", "application/x-javascript",
+		"text/ecmascript", "application/ecmascript":
+		return true
+	}
+	return false
+}
+
+// starScanSkips are the served JavaScript files the star guard does not read,
+// by exact path within their served filesystem, each with why. Nothing else is
+// skipped: a new file of the same name elsewhere is still scanned.
+var starScanSkips = map[string]string{
+	// Generated from Go: API_FIELDS names points_percent as a wire key.
+	"js/contract.gen.js": "generated contract",
+	// Vendored DaisyUI Tailwind plugins (make daisyui-install), read by the
+	// CSS build; their CSS strings hold "<percentage>" and calc(... / 100).
+	"css/daisyui.mjs":       "vendored DaisyUI plugin",
+	"css/daisyui-theme.mjs": "vendored DaisyUI plugin",
+}
+
+// starViolationsInFS scans every file fsys serves as JavaScript, at any depth
+// (the routes serve nested assets, so a module under js/quests/ ships too),
+// except starScanSkips, and returns each file's violations.
 func starViolationsInFS(fsys fs.FS) (scanned int, found map[string][]string, err error) {
 	found = map[string][]string{}
 	err = fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || path.Ext(name) != ".js" || name == "js/contract.gen.js" {
+		if _, skip := starScanSkips[name]; d.IsDir() || skip || !servedAsJS(name) {
 			return nil
 		}
 		data, err := fs.ReadFile(fsys, name)
@@ -296,34 +326,49 @@ func TestShippedJS_NoStarArithmetic(t *testing.T) {
 	})
 	t.Run("scan reaches nested modules", func(t *testing.T) {
 		fsys := fstest.MapFS{
-			"js/app.js":          {Data: []byte("import { ageStars } from './quests/stars.js';\n")},
-			"js/quests/stars.js": {Data: []byte("export const ageStars = (points, member) => Math.floor((points * member.points_percent + 50) / 100);\n")},
-			"deep/a/b/c.js":      {Data: []byte("const p = member.points_percent;\n")},
-			"js/contract.gen.js": {Data: []byte("export const F = { points_percent: 'points_percent' };\n")},
-			"js/notes.txt":       {Data: []byte("points * percent / 100")},
+			"js/app.js":           {Data: []byte("import { ageStars } from './quests/stars.js';\n")},
+			"js/quests/stars.js":  {Data: []byte("export const ageStars = (points, member) => Math.floor((points * member.points_percent + 50) / 100);\n")},
+			"deep/a/b/c.js":       {Data: []byte("const p = member.points_percent;\n")},
+			"js/contract.gen.js":  {Data: []byte("export const F = { points_percent: 'points_percent' };\n")},
+			"js/quests/rank.mjs":  {Data: []byte("export const scaled = (p, m) => Math.round(p * m.points_percent / 100);\n")},
+			"js/notes.txt":        {Data: []byte("points * percent / 100")},
+			"js/quests/data.json": {Data: []byte(`{"f": "points * member.points_percent / 100"}`)},
+			"css/site.css":        {Data: []byte(".bar { width: calc(100% / 100); }")},
+			"css/daisyui.mjs":     {Data: []byte(`var o = { syntax: '"<percentage>"', w: "calc(var(--v) / 100)" };`)},
+			"js/daisyui.mjs":      {Data: []byte("const s = points * member.points_percent / 100;\n")},
 		}
 		scanned, found, err := starViolationsInFS(fsys)
 		if err != nil {
 			t.Fatalf("scan: %v", err)
 		}
-		if scanned != 3 {
-			t.Errorf("scanned %d files, want 3 (every .js but the generated contract)", scanned)
+		if scanned != 5 {
+			t.Errorf("scanned %d files, want 5 (every file served as JavaScript but the exact-path skips)", scanned)
 		}
-		for _, name := range []string{"js/quests/stars.js", "deep/a/b/c.js"} {
+		for _, name := range []string{"js/quests/stars.js", "deep/a/b/c.js", "js/quests/rank.mjs", "js/daisyui.mjs"} {
 			if len(found[name]) == 0 {
 				t.Errorf("scan missed %s", name)
 			}
 		}
-		for _, name := range []string{"js/app.js", "js/contract.gen.js", "js/notes.txt"} {
+		for _, name := range []string{"js/app.js", "js/contract.gen.js", "js/notes.txt", "js/quests/data.json", "css/site.css", "css/daisyui.mjs"} {
 			if v, ok := found[name]; ok {
 				t.Errorf("scan flagged %s: %v", name, v)
+			}
+		}
+	})
+	t.Run("served-as-JavaScript follows the server's MIME lookup", func(t *testing.T) {
+		for name, want := range map[string]bool{
+			"js/a.js": true, "js/q/b.mjs": true, "js/C.JS": true,
+			"js/d.json": false, "css/e.css": false, "f.html": false, "js/g.txt": false, "js/noext": false,
+		} {
+			if got := servedAsJS(name); got != want {
+				t.Errorf("servedAsJS(%q) = %v, want %v (mime %q)", name, got, want, mime.TypeByExtension(path.Ext(name)))
 			}
 		}
 	})
 	for site, fsys := range map[string]fs.FS{"app": App(false), "static": Static(false)} {
 		scanned, found, err := starViolationsInFS(fsys)
 		if err != nil || scanned == 0 {
-			t.Fatalf("scan %s for .js files: %v (%d files)", site, err, scanned)
+			t.Fatalf("scan %s for files served as JavaScript: %v (%d files)", site, err, scanned)
 		}
 		names := make([]string, 0, len(found))
 		for name := range found {
