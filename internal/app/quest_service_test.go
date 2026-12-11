@@ -19,6 +19,8 @@ func TestComboQuestInsertError(t *testing.T) {
 	}{
 		{"direct FK violation", &pgconn.PgError{Code: "23503"}, true},
 		{"wrapped FK violation", fmt.Errorf("exec: %w", &pgconn.PgError{Code: "23503"}), true},
+		{"unique violation", &pgconn.PgError{Code: "23505"}, false},
+		{"plain execution error", errors.New("connection lost"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
