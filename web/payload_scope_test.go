@@ -20,6 +20,9 @@ const (
 	jstestAppBoot   = "family-app-boot.mjs"
 	jstestTypedFile = "typed-fetch.mjs"
 	jstestWireFile  = "wire-check.mjs"
+	// browserWebRoot is the repo-relative path of the directory the scope
+	// scan reads (this package's own), from which imports are resolved.
+	browserWebRoot = "web"
 )
 
 // browserJSImports reads the relative module specifiers a script imports or
@@ -138,10 +141,14 @@ func browserJSFile(name string) bool {
 }
 
 // browserJSGraph reads every script under root (any directory depth) and
-// returns each one's imports, by root-relative path. A target outside root
-// is a leaf. Relative imports of a missing file and dynamic imports with no
-// literal path are problems.
-func browserJSGraph(root fs.FS) (map[string][]string, []string) {
+// returns each one's imports, by root-relative path. root is the directory
+// base of the checkout (web), so a relative specifier is resolved, as Node
+// and internal/archtest do, from the importing file's repo-relative path:
+// '../../web/jstest/x.mjs' from web/jstest/a.mjs is web/jstest/x.mjs, the
+// same file. Only then is scope decided: a target outside base is a leaf.
+// Relative imports of a missing file and dynamic imports with no literal
+// path are problems.
+func browserJSGraph(root fs.FS, base string) (map[string][]string, []string) {
 	graph := map[string][]string{}
 	var problems []string
 	err := fs.WalkDir(root, ".", func(file string, entry fs.DirEntry, err error) error {
@@ -164,8 +171,8 @@ func browserJSGraph(root fs.FS) (map[string][]string, []string) {
 			if cut := strings.IndexAny(spec, "?#"); cut >= 0 {
 				spec = spec[:cut]
 			}
-			target := path.Join(path.Dir(file), spec)
-			if target == ".." || strings.HasPrefix(target, "../") || !browserJSFile(target) {
+			target, inside := strings.CutPrefix(path.Join(base, path.Dir(file), spec), base+"/")
+			if !inside || !browserJSFile(target) {
 				continue
 			}
 			if _, statErr := fs.Stat(root, target); statErr != nil {
@@ -199,14 +206,14 @@ func browserJSReach(graph map[string][]string, start string) map[string]bool {
 	return seen
 }
 
-// browserPayloadScopeProblems is the scope rule over every script in root,
-// whose dir holds the test files: harness.mjs (installFetch) reaches neither
+// browserPayloadScopeProblems is the scope rule over every script in root
+// (the checkout's web directory), whose dir holds the test files: harness.mjs (installFetch) reaches neither
 // checker, and nothing that is or reaches family-app-boot.mjs reaches (or
 // is) one. The graph spans all of root, so a chain that leaves dir (an
 // import of '../jstest/x.mjs', a helper beside dir) is followed; names are
 // reported relative to dir.
 func browserPayloadScopeProblems(root fs.FS, dir string) []string {
-	graph, problems := browserJSGraph(root)
+	graph, problems := browserJSGraph(root, browserWebRoot)
 	in := func(name string) string { return path.Join(dir, name) }
 	rel := func(file string) string {
 		if dir == "." {
@@ -388,6 +395,27 @@ func TestBrowserPayloadScope(t *testing.T) {
 			"c.test.mjs is or reaches family-app-boot.mjs and reaches wire-check.mjs",
 			"d.test.mjs is or reaches family-app-boot.mjs and reaches typed-fetch.mjs",
 		}},
+		// A specifier that leaves web through the checkout root and comes back is
+		// resolved from the importer's repo-relative path, as Node resolves it.
+		{"app test imports wire-check through the checkout root and back into web", map[string]string{
+			jstestHarness: "", jstestAppBoot: "", jstestWireFile: "", jstestTypedFile: "",
+			"a.test.mjs":  app + "import '../../web/jstest/wire-check.mjs';\n",
+			"b.test.mjs":  app + "await import('../../web/./jstest/../jstest/typed-fetch.mjs');\n",
+			"/t.test.mjs": "import './jstest/family-app-boot.mjs';\nexport * from '../web/jstest/typed-fetch.mjs';\n",
+		}, []string{
+			"a.test.mjs is or reaches family-app-boot.mjs and reaches wire-check.mjs",
+			"b.test.mjs is or reaches family-app-boot.mjs and reaches typed-fetch.mjs",
+			"../t.test.mjs is or reaches family-app-boot.mjs and reaches typed-fetch.mjs",
+		}},
+		{"harness reaches a checker through the checkout root", map[string]string{
+			jstestHarness: "import '../../web/jstest/wire-check.mjs';\n", jstestAppBoot: "", jstestWireFile: "",
+		}, []string{"harness.mjs reaches wire-check.mjs"}},
+		{"a missing file reached through the checkout root is a problem", map[string]string{
+			jstestHarness: "", jstestAppBoot: "import '../../web/jstest/gone.mjs';\n",
+		}, []string{"family-app-boot.mjs: imports ../../web/jstest/gone.mjs, which does not exist"}},
+		{"a path into another directory of the checkout is a leaf", map[string]string{
+			jstestHarness: "import '../../webx/jstest/wire-check.mjs';\nimport '../../../web/jstest/wire-check.mjs';\n", jstestAppBoot: "",
+		}, nil},
 		{"an outside test using a checker without the app boot is allowed", map[string]string{
 			jstestHarness: "", jstestAppBoot: "", jstestTypedFile: "",
 			"/dev.test.mjs": "import './jstest/typed-fetch.mjs';\n",
