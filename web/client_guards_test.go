@@ -410,13 +410,14 @@ func importCycle(g map[string][]string) []string {
 }
 
 // importRuleViolations checks the client's module layering: nothing imports
-// app.js (the entry); household.js imports only api.js, dom.js and state.js;
+// app.js (the entry); household.js imports only api.js, dom.js, state.js
+// and the generated limits;
 // dom.js and state.js import no section module; every import names a file
 // that exists; and the graph has no cycle.
 func importRuleViolations(g map[string][]string) []string {
 	var out []string
 	allowed := map[string][]string{
-		"household.js": {"api.js", "dom.js", "state.js"},
+		"household.js": {"api.js", "contract.gen.js", "dom.js", "state.js"},
 		"dom.js":       {"api.js"},
 		"state.js":     {},
 		"api.js":       {},

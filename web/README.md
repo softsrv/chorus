@@ -92,9 +92,11 @@ New-password forms count UTF-8 bytes and use the running minimum from
 or times out, the form identifies the generated floor as a default that the
 server may exceed. Existing credentials are not subject to these checks.
 
-Both clients are scanned for direct numeric `minLength`/`maxLength` values
-(including quoted attributes). The remaining PIN attribute, the client-only
-worksheet title cap, and the checked dev reason mirror are allowed only at
-their listed sites. The quest age picker’s upper cap and worksheet
+Both clients use the generated ASCII PIN digit count in their PIN forms, and
+the app PIN pad uses it for its dots and progress. The form guard checks the
+named password and PIN sites and scans both clients for direct numeric
+`minLength`/`maxLength` values (including quoted attributes). Only the
+client-only worksheet title cap and the checked dev reason mirror are allowed
+at their listed sites. The quest age picker’s upper cap and worksheet
 numeric limits are client policy; the birthday hint uses the household date.
 This is a source guard, not a general check of computed JavaScript bounds.
