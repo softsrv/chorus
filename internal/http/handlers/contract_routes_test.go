@@ -218,6 +218,10 @@ func routerAPIPatterns(src []byte) (map[string]bool, error) {
 				return true
 			}
 			if mux, ok := sel.X.(*ast.Ident); !ok || mux.Name != "api" {
+				if problem := outerMuxAPIProblem(sel.X, call.Args[0]); problem != "" {
+					err = fmt.Errorf("NewRouter: %s", problem)
+					return false
+				}
 				return true
 			}
 			lit, ok := call.Args[0].(*ast.BasicLit)
@@ -230,8 +234,13 @@ func routerAPIPatterns(src []byte) (map[string]bool, error) {
 				err = unquoteErr
 				return false
 			}
-			if method, path, ok := strings.Cut(pattern, " "); ok && strings.HasPrefix(path, apiPrefix+"/") {
-				patterns[method+" "+strings.TrimPrefix(path, apiPrefix)] = true
+			route, fallback, classifyErr := apiMuxRoute(pattern)
+			switch {
+			case classifyErr != nil:
+				err = fmt.Errorf("NewRouter: %w", classifyErr)
+				return false
+			case !fallback:
+				patterns[route] = true
 			}
 			return true
 		})
@@ -281,7 +290,9 @@ func NewRouter() {
 	api.Handle("GET /api/v1/a/{id}", x)
 	api.HandleFunc("POST /api/v1/b", y)
 	api.HandleFunc("/api/", z)
-	other.Handle("GET /api/v1/skipped", x)
+	other.Handle("GET /skipped", x)
+	mux.Handle("/api/", api)
+	mux.HandleFunc("GET "+p, page)
 }`
 	got, err := routerAPIPatterns([]byte(ok))
 	if err != nil {
@@ -290,14 +301,33 @@ func NewRouter() {
 	if want := map[string]bool{"GET /a/{id}": true, "POST /b": true}; !maps.Equal(got, want) {
 		t.Fatalf("patterns = %v, want %v", got, want)
 	}
-	for label, src := range map[string]string{
-		"computed pattern": `package http
-func NewRouter() { api.Handle(prefix+"GET /api/v1/a", x) }`,
-		"no routes": `package http
-func NewRouter() {}`,
+	for label, tc := range map[string]struct{ src, want string }{
+		"computed pattern": {`package http
+func NewRouter() { api.Handle(prefix+"GET /api/v1/a", x) }`, "not a string literal"},
+		"no routes": {`package http
+func NewRouter() {}`, "no /api/v1 routes"},
+		// An undeclared methodless endpoint on the API mux is a live route.
+		"methodless api route": {`package http
+func NewRouter() {
+	api.Handle("GET /api/v1/a", x)
+	api.HandleFunc("/api/v1/auth/features", googleH.AuthConfig)
+}`, `"/api/v1/auth/features" has no method`},
+		"methodless subtree": {`package http
+func NewRouter() { api.Handle("GET /api/v1/a", x); api.Handle("/api/v1/", x) }`, "has no method"},
+		"path outside /api/v1": {`package http
+func NewRouter() { api.Handle("GET /api/v1/a", x); api.Handle("GET /api/v2/a", x) }`, "is not \"METHOD /api/v1/...\""},
+		"host pattern": {`package http
+func NewRouter() { api.Handle("GET /api/v1/a", x); api.Handle("GET example.com/api/v1/a", x) }`, "is not \"METHOD /api/v1/...\""},
+		"lowercase method": {`package http
+func NewRouter() { api.Handle("GET /api/v1/a", x); api.Handle("get /api/v1/b", x) }`, "is not \"METHOD /api/v1/...\""},
+		"api route on the outer mux": {`package http
+func NewRouter() { api.Handle("GET /api/v1/a", x); mux.HandleFunc("GET /api/v1/b", y) }`, "outside the api mux"},
+		"methodless api route on the outer mux": {`package http
+func NewRouter() { api.Handle("GET /api/v1/a", x); mux.Handle("/api/v1/b", y) }`, "outside the api mux"},
 	} {
-		if _, err := routerAPIPatterns([]byte(src)); err == nil {
-			t.Errorf("%s: want an error", label)
+		_, err := routerAPIPatterns([]byte(tc.src))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want one containing %q", label, err, tc.want)
 		}
 	}
 }

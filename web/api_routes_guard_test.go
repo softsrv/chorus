@@ -1,9 +1,12 @@
 package web
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"maps"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,9 +15,66 @@ import (
 
 const apiV1 = "/api/v1"
 
-// Every literal API registration, whether or not routerRouteShapes can
-// classify it: the shared parser skips patterns with an odd segment.
-var routerAPILiteral = regexp.MustCompile(`"[A-Z]+ ` + apiV1 + `/[^"]*"`)
+// apiFallback is the API mux's one methodless pattern, its JSON 404 for
+// unknown API paths. It serves no route, so API_ROUTES omits it.
+const apiFallback = "/api/"
+
+// apiMuxPatterns reads every pattern NewRouter registers on the api mux,
+// whether or not routerRouteShapes can classify it, and every literal API
+// path registered on another mux (where only the /api/ mount is allowed).
+// A pattern that is not a string literal is an error: it cannot be checked.
+func apiMuxPatterns(src []byte) (api, outside []string, err error) {
+	file, err := parser.ParseFile(token.NewFileSet(), "router.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "NewRouter" || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) != 2 {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || (sel.Sel.Name != "Handle" && sel.Sel.Name != "HandleFunc") {
+				return true
+			}
+			mux, _ := sel.X.(*ast.Ident)
+			onAPI := mux != nil && mux.Name == "api"
+			lit, ok := call.Args[0].(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				if onAPI {
+					err = fmt.Errorf("NewRouter: an API mux pattern is not a string literal")
+					return false
+				}
+				return true // computed page patterns ("GET "+p) on the outer mux
+			}
+			pattern, unquoteErr := strconv.Unquote(lit.Value)
+			if unquoteErr != nil {
+				err = unquoteErr
+				return false
+			}
+			switch {
+			case onAPI:
+				api = append(api, pattern)
+			case strings.HasPrefix(patternPath(pattern), "/api") && !(mux != nil && mux.Name == "mux" && pattern == apiFallback):
+				outside = append(outside, pattern)
+			}
+			return true
+		})
+	}
+	return api, outside, err
+}
+
+func patternPath(pattern string) string {
+	if _, rest, ok := strings.Cut(pattern, " "); ok {
+		return rest
+	}
+	return pattern
+}
 
 // apiRouteShape turns an API_ROUTES key ("GET /households/{householdID}")
 // into the shape routerRouteShapes reports for the same registration.
@@ -46,16 +106,36 @@ func apiRouteProblems(keys []string, routerSrc []byte) []string {
 	registered := make(map[string]bool)
 	for _, shape := range slices.Sorted(maps.Keys(shapes)) {
 		if strings.HasPrefix(shape, "HEAD ") {
-			if !shapes["GET "+strings.TrimPrefix(shape, "HEAD ")] {
-				problems = append(problems, "router.go registers an explicit "+shape+"; declare how API_ROUTES covers it")
-			}
-			continue
+			continue // the GET route's alias; an explicit HEAD is reported below
 		}
 		registered[shape] = true
 	}
-	// A registration the shape parser skipped would otherwise go unchecked.
-	if literals := len(routerAPILiteral.FindAll(routerSrc, -1)); literals != len(registered) {
-		problems = append(problems, "router.go has "+strconv.Itoa(literals)+" API pattern literals but routerRouteShapes classified "+strconv.Itoa(len(registered))+"; a pattern it skips is not checked")
+	// A registration the shape parser skipped would otherwise go unchecked:
+	// every API mux pattern but the fallback must be a classified route.
+	patterns, outside, err := apiMuxPatterns(routerSrc)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	routes := 0
+	for _, pattern := range patterns {
+		method, path, hasMethod := strings.Cut(pattern, " ")
+		switch {
+		case pattern == apiFallback:
+		case !hasMethod:
+			problems = append(problems, "router.go registers the methodless API pattern "+strconv.Quote(pattern)+"; only the "+apiFallback+" fallback may be methodless")
+		case method == "HEAD":
+			problems = append(problems, "router.go registers an explicit "+pattern+"; declare how API_ROUTES covers it")
+		case !strings.HasPrefix(path, apiV1+"/"):
+			problems = append(problems, "router.go registers "+strconv.Quote(pattern)+" on the API mux outside "+apiV1)
+		default:
+			routes++
+		}
+	}
+	for _, pattern := range outside {
+		problems = append(problems, "router.go registers the API path "+strconv.Quote(pattern)+" outside the api mux, where API_ROUTES cannot cover it")
+	}
+	if routes != len(registered) {
+		problems = append(problems, "router.go has "+strconv.Itoa(routes)+" API route patterns but routerRouteShapes classified "+strconv.Itoa(len(registered))+"; a pattern it skips is not checked")
 	}
 	declared := make(map[string]string)
 	for _, key := range keys {
@@ -128,6 +208,44 @@ func NewRouter() {
 	mux.Handle("/api/", api)
 	api.Handle("HEAD /api/v1/a", x)
 }`, []string{}, "explicit HEAD /api/v1/a"},
+		{"explicit HEAD beside its GET", `package http
+func NewRouter() {
+	mux.Handle("/api/", api)
+	api.Handle("GET /api/v1/a", x)
+	api.Handle("HEAD /api/v1/a", x)
+}`, []string{"GET /a"}, "explicit HEAD /api/v1/a"},
+		// An undeclared methodless endpoint on the API mux is a live route.
+		{"undeclared methodless endpoint", `package http
+func NewRouter() {
+	mux.Handle("/api/", api)
+	api.Handle("GET /api/v1/a", x)
+	api.HandleFunc("/api/v1/auth/features", googleH.AuthConfig)
+	api.HandleFunc("/api/", y)
+}`, []string{"GET /a"}, `methodless API pattern "/api/v1/auth/features"`},
+		{"methodless subtree", `package http
+func NewRouter() {
+	mux.Handle("/api/", api)
+	api.Handle("GET /api/v1/a", x)
+	api.Handle("/api/v1/", x)
+}`, []string{"GET /a"}, `methodless API pattern "/api/v1/"`},
+		{"route outside /api/v1", `package http
+func NewRouter() {
+	mux.Handle("/api/", api)
+	api.Handle("GET /api/v1/a", x)
+	api.Handle("GET /api/v2/a", x)
+}`, []string{"GET /a"}, "on the API mux outside /api/v1"},
+		{"API path on the outer mux", `package http
+func NewRouter() {
+	mux.Handle("/api/", api)
+	api.Handle("GET /api/v1/a", x)
+	mux.HandleFunc("GET /api/v1/b", y)
+}`, []string{"GET /a"}, "outside the api mux"},
+		{"computed API mux pattern", `package http
+func NewRouter() {
+	mux.Handle("/api/", api)
+	api.Handle("GET /api/v1/a", x)
+	api.Handle(prefix+"/b", x)
+}`, []string{"GET /a"}, "not a string literal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			problems := strings.Join(apiRouteProblems(tc.keys, []byte(tc.router)), "\n")

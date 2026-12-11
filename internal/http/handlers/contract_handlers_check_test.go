@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -132,6 +133,10 @@ func routerRegistrations(src []byte) (regs []registration, constructors map[stri
 					return true
 				}
 				if mux, ok := sel.X.(*ast.Ident); !ok || mux.Name != "api" {
+					if problem := outerMuxAPIProblem(sel.X, n.Args[0]); problem != "" {
+						err = fmt.Errorf("NewRouter: %s", problem)
+						return false
+					}
 					return true
 				}
 				lit, ok := n.Args[0].(*ast.BasicLit)
@@ -144,11 +149,15 @@ func routerRegistrations(src []byte) (regs []registration, constructors map[stri
 					err = unquoteErr
 					return false
 				}
-				method, path, ok := strings.Cut(pattern, " ")
-				if !ok || !strings.HasPrefix(path, apiPrefix+"/") {
+				route, fallback, classifyErr := apiMuxRoute(pattern)
+				switch {
+				case classifyErr != nil:
+					err = fmt.Errorf("NewRouter: %w", classifyErr)
+					return false
+				case fallback:
 					return true
 				}
-				reg := registration{pattern: method + " " + strings.TrimPrefix(path, apiPrefix)}
+				reg := registration{pattern: route}
 				ast.Inspect(n.Args[1], func(m ast.Node) bool {
 					if s, ok := m.(*ast.SelectorExpr); ok {
 						if id, ok := s.X.(*ast.Ident); ok {
@@ -163,6 +172,58 @@ func routerRegistrations(src []byte) (regs []registration, constructors map[stri
 		})
 	}
 	return regs, constructors, err
+}
+
+// apiFallback is the API mux's one methodless pattern: its JSON 404 for
+// unknown API paths (router.go). It serves no route, so the table omits it.
+const apiFallback = "/api/"
+
+var muxMethod = regexp.MustCompile(`^[A-Z]+$`)
+
+// apiMuxRoute classifies one pattern registered on the API mux: the route it
+// serves ("METHOD /path", the /api/v1 prefix removed), or fallback for the
+// /api/ catch-all. Every other form (a methodless path, a host, a path
+// outside /api/v1) is an error: a registration the route table cannot name
+// fails rather than being skipped.
+func apiMuxRoute(pattern string) (route string, fallback bool, err error) {
+	if pattern == apiFallback {
+		return "", true, nil
+	}
+	method, path, ok := strings.Cut(pattern, " ")
+	if !ok {
+		return "", false, fmt.Errorf("API mux pattern %q has no method; only the %s fallback may be methodless: register it as \"METHOD %s\" and declare it in the route table", pattern, apiFallback, pattern)
+	}
+	if !muxMethod.MatchString(method) || !strings.HasPrefix(path, apiPrefix+"/") {
+		return "", false, fmt.Errorf("API mux pattern %q is not \"METHOD %s/...\", so the route table cannot declare it", pattern, apiPrefix)
+	}
+	return method + " " + strings.TrimPrefix(path, apiPrefix), false, nil
+}
+
+// outerMuxAPIProblem reports a literal API path registered on a mux other
+// than api: a pattern there more specific than the /api/ mount would serve
+// an API route the table never sees. Only mux.Handle("/api/", ...), the
+// mount itself, is allowed. Computed patterns on other muxes ("GET "+p for
+// the app's and dev client's pages) are not API paths and are not read.
+func outerMuxAPIProblem(receiver, patternArg ast.Expr) string {
+	lit, ok := patternArg.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return ""
+	}
+	pattern, err := strconv.Unquote(lit.Value)
+	if err != nil {
+		return err.Error()
+	}
+	path := pattern
+	if _, rest, hasMethod := strings.Cut(pattern, " "); hasMethod {
+		path = rest
+	}
+	if !strings.HasPrefix(path, "/api") {
+		return ""
+	}
+	if mux, ok := receiver.(*ast.Ident); ok && mux.Name == "mux" && pattern == apiFallback {
+		return ""
+	}
+	return fmt.Sprintf("%s registers the API path %q outside the api mux, where the route table cannot see it", types.ExprString(receiver), pattern)
 }
 
 // wireWalk collects the request and response types one handler method uses.
@@ -548,5 +609,20 @@ func (h *XHandler) run(w, r) { decodeProbe(w, r); respond.JSON(r.Context(), w, 2
 				t.Errorf("problems = %q, want one containing %q", problems, tc.want)
 			}
 		})
+	}
+}
+
+// The cross-check reads router.go with the same classifier as the
+// completeness check: an undeclared methodless endpoint fails it too.
+func TestRouterRegistrationsRefuseUnclassifiedPatterns(t *testing.T) {
+	for label, register := range map[string]string{
+		"methodless api route":       `api.HandleFunc("/api/v1/auth/features", googleH.AuthConfig)`,
+		"path outside /api/v1":       `api.Handle("GET /api/v2/a", xH.A)`,
+		"api route on the outer mux": `mux.HandleFunc("GET /api/v1/b", xH.A)`,
+	} {
+		router := "package http\nfunc NewRouter() {\n xH := handlers.NewXHandler()\n" + `api.HandleFunc("/api/", z)` + "\n" + register + "\n}\n"
+		if _, _, err := routeHandlerProblems([]byte(router), fstest.MapFS{"x.go": &fstest.MapFile{Data: []byte(probeSources)}}, nil); err == nil {
+			t.Errorf("%s: want an error", label)
+		}
 	}
 }
