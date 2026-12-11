@@ -8,8 +8,9 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, loadApp, settle, walk, buttons, click, submit, sectionNode, captureConsoleErrors,
+  installBrowser, loadApp, settle, walk, buttons, click, submit, sectionNode, captureConsoleErrors,
 } from './harness.mjs';
+import { installTypedFetch, typedRoutes, deliberatelyMalformed } from './typed-fetch.mjs';
 import * as withHistory from './fixtures/family-member-history.fixture.mjs';
 import * as noHistory from './fixtures/family-member-no-history.fixture.mjs';
 import * as adminAdjustment from './fixtures/family-member-admin-adjustment.fixture.mjs';
@@ -25,7 +26,7 @@ let calls;
 const err = (status, code, message = code) => [status, { error: { code, message } }];
 
 function routes() {
-  const r = {
+  return {
     'POST /auth/refresh': () => [200, {
       access_token: 'at', refresh_token: 'rt',
       user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
@@ -44,21 +45,22 @@ function routes() {
     [`POST ${HP}/quest-schedules`]: (q) => srv.createSchedule(q),
     [`GET ${HP}/vacations`]: (q) => srv.listVacations(q),
     [`POST ${HP}/vacations`]: (q) => srv.createVacation(q),
+    // Any listed schedule, vacation or member, found by the path's id at request time.
+    [`DELETE ${HP}/quest-schedules/{scheduleID}`]: (q) => byId(q, srv.schedules, (s) => srv.deleteSchedule(q, s)),
+    [`DELETE ${HP}/vacations/{vacationID}`]: (q) => byId(q, srv.vacations, (v) => srv.deleteVacation(q, v)),
+    [`GET ${HP}/family-members/{memberID}/points-history`]: (q) => byId(q, srv.members, (m) => srv.history(q, m), -2),
+    [`GET ${HP}/family-members/{memberID}/reward-history`]: (q) => byId(q, srv.members, (m) => srv.rewardHistory(q, m), -2),
+    [`GET ${HP}/family-members/{memberID}/upcoming-quests`]: (q) => byId(q, srv.members, (m) => srv.upcoming(q, m), -2),
+    [`POST ${HP}/family-members/{memberID}/points-adjustments`]: (q) => byId(q, srv.members, (m) => srv.adjust(q, m), -2),
+    [`POST ${HP}/family-members/{memberID}/verify`]: (q) => byId(q, srv.members, (m) => ((q.body.pin || '') === '' && !m.has_pin ? [204, null] : err(403, 'wrong_pin')), -2),
   };
-  for (const s of srv.schedules) {
-    r[`DELETE ${HP}/quest-schedules/${s.id}`] = (q) => srv.deleteSchedule(q, s);
-  }
-  for (const v of srv.vacations) {
-    r[`DELETE ${HP}/vacations/${v.id}`] = (q) => srv.deleteVacation(q, v);
-  }
-  for (const m of srv.members) {
-    r[`GET ${HP}/family-members/${m.id}/points-history`] = (q) => srv.history(q, m);
-    r[`GET ${HP}/family-members/${m.id}/reward-history`] = (q) => srv.rewardHistory(q, m);
-    r[`GET ${HP}/family-members/${m.id}/upcoming-quests`] = (q) => srv.upcoming(q, m);
-    r[`POST ${HP}/family-members/${m.id}/points-adjustments`] = (q) => srv.adjust(q, m);
-    r[`POST ${HP}/family-members/${m.id}/verify`] = (q) => ((q.body.pin || '') === '' && !m.has_pin ? [204, null] : err(403, 'wrong_pin'));
-  }
-  return r;
+}
+
+// byId answers with the item of list whose id is the path segment at index
+// at (from the end), or the server's 404 when none is.
+function byId(q, list, answer, at = -1) {
+  const item = list.find((x) => x.id === q.path.split('/').at(at));
+  return item ? answer(item) : err(404, 'not_found', 'Not found.');
 }
 
 beforeEach(() => {
@@ -88,7 +90,7 @@ beforeEach(() => {
     createVacation: () => err(500, 'unexpected', 'no vacation stub'),
     deleteVacation: (_, v) => { srv.vacations = srv.vacations.filter((x) => x !== v); return [204, null]; },
   };
-  calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  calls = installTypedFetch(typedRoutes(routes()));
 });
 
 const use = (fixture) => { srv.fixture = fixture; srv.members = fixture.members; };
@@ -355,7 +357,7 @@ const applyingServer = (fixture) => {
     live.points += q.body.points;
     history[m.id].unshift({
       id: `pa-new-${history[m.id].length}`, kind: 'admin', points: q.body.points,
-      reason: q.body.reason || 'Adjusted by admin', earned_at: '2025-02-01T12:00:00Z', created_at: '2025-02-01T12:00:00Z',
+      reason: q.body.reason || 'Adjusted by admin', earned_at: '2025-02-01T12:00:00Z',
     });
     return [200, { ...live }];
   };
@@ -534,7 +536,7 @@ test('admin points 2.1/7: after an adjustment to the active member, their quest 
 
 const QUESTS = [{ id: 'q-cat', name: 'Feed the cat' }, { id: 'q-room', name: 'Clean your room' }];
 const schedule = (id, questId, questName, memberId, date) => ({
-  id, household_id: H, quest_id: questId, quest_name: questName, member_id: memberId, member_name: 'x', start_date: date,
+  id, quest_id: questId, quest_name: questName, member_id: memberId, member_name: 'x', start_date: date,
 });
 const scheduleForm = () => sectionNode(env.$app, 'Schedule a quest').children.find((n) => n.tagName === 'FORM');
 const scheduledText = () => sectionNode(env.$app, 'Scheduled').textContent;
@@ -667,8 +669,8 @@ test('upcoming CLM-5: the member view lists the member\'s upcoming quests in API
   srv.upcoming = (_, m) => [200, {
     items: m.id === 'm-maya'
       ? [
-        { schedule_id: 's1', quest_id: 'q-cat', quest_name: 'Feed the cat', next_date: '2026-11-22', repeat: true },
-        { schedule_id: 's2', quest_id: 'q-room', quest_name: 'Clean your room', next_date: '2026-11-24', repeat: false },
+        { quest_id: 'q-cat', quest_name: 'Feed the cat', next_date: '2026-11-22', repeat: true },
+        { quest_id: 'q-room', quest_name: 'Clean your room', next_date: '2026-11-24', repeat: false },
       ]
       : [],
   }];
@@ -707,7 +709,7 @@ test('upcoming CLM-5: a failed upcoming read shows an inline error in Upcoming o
 
 test('upcoming CLM-2: in the admin view a quest name with markup shows as literal text and creates no element', async () => {
   const evil = '<img src=x onerror=alert(1)>';
-  srv.upcoming = () => [200, { items: [{ schedule_id: 's1', quest_id: 'q1', quest_name: evil, next_date: '2026-11-22', repeat: false }] }];
+  srv.upcoming = () => [200, { items: [{ quest_id: 'q1', quest_name: evil, next_date: '2026-11-22', repeat: false }] }];
   await loadApp();
   await openFamily();
   await click(buttons(env.$app, 'History')[0]);
@@ -744,7 +746,7 @@ test('successful birthdays load leaves no failure diagnostic', async (t) => {
 });
 
 test('malformed birthday items report the native TypeError and retain the fixed fallback', async (t) => {
-  srv.birthdays = () => [200, { items: { unexpected: 'fixture payload' } }];
+  srv.birthdays = () => [200, deliberatelyMalformed({ items: { unexpected: 'fixture payload' } }, 'the test is the client\'s handling of a birthdays payload whose items is not an array')];
   const records = captureConsoleErrors(t);
   await openUnlockedFamily();
   assert.deepEqual(records, [[{ operation: 'birthdays', cause: 'TypeError' }]]);

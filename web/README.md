@@ -120,6 +120,48 @@ package tests require every request body to be decoded into a named type the
 table lists. The intended integration check compares each route's observed
 request and response types with the table.
 
+## Dev-client request bodies
+
+`go test ./web -run '^TestBrowserPayload'` reads every call in `static/js`
+that sends a body against that route's request type in `API_ROUTES` and
+`API_TYPES`: a body written as an object literal (or as a local `toBody(...)`
+arrow, or as the values a `dom.js` `form()` hands its `onSubmit` as the first
+parameter, read from its field specs; the second parameter is the form) may
+only use keys the type declares, a literal value (string, number,
+`true`/`false`, `null`, grouping parentheses removed) must be of the field's
+kind, and a body sent to a route with no request type fails. An explicit
+`null` body is sent (`JSON.stringify(null)`) and so is checked; only an omitted
+body or one that is exactly `undefined` is none (`void 0 ?? {...}` is a body). A body or spread the guard cannot read (a
+variable or a call) is allowed only where `browserPayloadUnresolvedBodies`
+names it by file, `METHOD /path` and body (or `...spread`) text, with the
+number of sites; a stale entry fails.
+Computed values (`toNum(...)`, a conditional) are not literals and are not
+kind-checked, so the dev client's send-as-typed numbers stay allowed. This is a
+source check of the dev client only; the app client's static payloads are
+checked by `TestBrowserPayloadsMatchRouteRequests` (`app_payload_contract_test.go`).
+
+`TestBrowserPayloadScope` keeps the app client's tests and fixtures out of any
+typed check: no script that is or reaches `jstest/family-app-boot.mjs`
+(through any chain of relative imports, `.mjs`, `.js` or `.cjs`, that stays
+inside `web/`) may reach `jstest/typed-fetch.mjs` or `jstest/wire-check.mjs`,
+and `harness.mjs` may reach neither. Each specifier is resolved from the
+importing file's repo-relative path, so a chain through a module elsewhere in
+`web/` (beside `jstest`) is followed, and so is one specifier that spells a
+path through the checkout root back into `web/` (`../../web/jstest/x.mjs`).
+The scan reads only `web/`: a module that resolves outside `web/` is a leaf and
+is not followed, so a chain that passes through a module outside `web/` (say a
+helper under `.github/` that imports back into `web/jstest`) is not checked.
+That is the check's known, accepted limit. A dynamic `import()` whose path is
+not a literal fails the scan.
+
+`installTypedFetch` (`jstest/typed-fetch.mjs`) serves a route registry it owns
+(`typedRoutes`): every handler key is checked against `API_ROUTES` the moment
+it is registered, at install or later, whether or not a request reaches it
+(a plain routes object is copied and frozen, so a later write throws). A key
+may use the route's `{name}` segments to answer every path of that shape. A
+request body is checked before the handler runs, so a throwing stub cannot
+hide a violation.
+
 ## Family-app payload tests
 
 The family-app flow suites opt in with `installFamilyFetch(t, routes)` from

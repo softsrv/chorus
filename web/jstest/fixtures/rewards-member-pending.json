@@ -44,9 +44,7 @@
   "pendingRedemptions": [
     {
       "id": "red-movie",
-      "household_id": "h1",
       "member_id": "m-sam",
-      "member_name": "Sam",
       "reward_id": "r-movie",
       "description": "Movie night",
       "cost": 100,

@@ -4,8 +4,9 @@
 
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, settle, walk, buttons, buttonStarting, click, submit,
+  installBrowser, settle, walk, buttons, buttonStarting, click, submit,
 } from './harness.mjs';
+import { installTypedFetch, typedRoutes } from './typed-fetch.mjs';
 import { MEMBERS } from './fixtures/age_range.mjs';
 
 export const H = 'h1';
@@ -28,10 +29,18 @@ export const quest = (over) => ({
   min_age: null, max_age: null, ineligible_member_ids: [], ...over,
 });
 
+// stored is a request body as the server would store it: an integer field the
+// client sent as typed text (a blank, see wire-allowances.json) is not echoed.
+export const stored = (body) => Object.fromEntries(Object.entries(body).filter(([, v]) => typeof v !== 'string' || !/^\s*$/.test(v)));
+
+// approvedMember is a household member as the approve response's member
+// (familyMemberJSON) carries it: no household_id.
+export const approvedMember = ({ id, name, has_pin, points }) => ({ id, name, has_pin, points });
+
 export const err = (status, code, message = code) => [status, { error: { code, message } }];
 
 export function routes() {
-  const r = {
+  return {
     'POST /auth/refresh': () => [200, {
       access_token: 'at', refresh_token: 'rt',
       user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
@@ -48,23 +57,11 @@ export function routes() {
     [`POST ${HP}/family-members/m-b/verify`]: (r) => (r.body.pin === '1234' ? [204, null] : err(403, 'wrong_pin')),
     [`GET ${HP}/quests/pending`]: (r) => srv.pending(r),
     [`GET ${HP}/reward-redemptions/pending`]: (r) => (srv.pendingRewards ? srv.pendingRewards(r) : [200, { items: [] }]),
-    ...srv.extra,
+    // Any member's history reads, unless a test registers its own.
+    [`GET ${HP}/family-members/{memberID}/points-history`]: (req) => (srv.pointsHistory ? srv.pointsHistory(req) : [200, { items: srv.history || [] }]),
+    [`GET ${HP}/family-members/{memberID}/reward-history`]: (req) => (srv.rewardHistory ? srv.rewardHistory(req) : [200, { items: [] }]),
+    [`GET ${HP}/family-members/{memberID}/upcoming-quests`]: (req) => (srv.upcoming ? srv.upcoming(req) : [200, { items: [] }]),
   };
-  return new Proxy(r, {
-    get(target, prop) {
-      if (prop in target) return target[prop];
-      if (typeof prop === 'string' && prop.startsWith(`GET ${HP}/family-members/`) && prop.endsWith('/points-history')) {
-        return (req) => (srv.pointsHistory ? srv.pointsHistory(req) : [200, { items: srv.history || [] }]);
-      }
-      if (typeof prop === 'string' && prop.startsWith(`GET ${HP}/family-members/`) && prop.endsWith('/reward-history')) {
-        return (req) => (srv.rewardHistory ? srv.rewardHistory(req) : [200, { items: [] }]);
-      }
-      if (typeof prop === 'string' && prop.startsWith(`GET ${HP}/family-members/`) && prop.endsWith('/upcoming-quests')) {
-        return (req) => (srv.upcoming ? srv.upcoming(req) : [200, { items: [] }]);
-      }
-      return undefined;
-    },
-  });
 }
 
 export function setup() {
@@ -82,9 +79,11 @@ export function setup() {
     ],
     history: [],
     pending: () => [200, { items: [] }],
-    extra: {},
   };
-  calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  // srv.extra is the stub's route registry: a test adds or replaces a route
+  // there, and its key is checked against API_ROUTES the moment it is added.
+  srv.extra = typedRoutes(routes());
+  calls = installTypedFetch(srv.extra);
 }
 
 export const text = () => env.$app.textContent;

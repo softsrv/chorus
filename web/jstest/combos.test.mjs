@@ -4,8 +4,9 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, loadApp, walk, click, submit, buttons, buttonStarting,
+  installBrowser, loadApp, walk, click, submit, buttons, buttonStarting,
 } from './harness.mjs';
+import { installTypedFetch, typedRoutes } from './typed-fetch.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -19,7 +20,7 @@ let signedOut;
 const quest = (over) => ({
   id: 'q1', household_id: H, library_id: null, name: 'Feed the cat', points: 5, repeat_days: 1,
   notes: '', available: true, claimed_by: null, claimed_at: null,
-  done_at: null, awaiting_approval: false, completed_at: null, available_at: null,
+  awaiting_approval: false, completed_at: null, available_at: null,
   created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z', ...over,
 });
 
@@ -45,7 +46,6 @@ function routes() {
     [`POST ${HP}/family-members/m-a/verify`]: () => [204, null],
     [`GET ${HP}/quests/pending`]: () => [200, { items: [] }],
     [`GET ${HP}/reward-redemptions/pending`]: () => [200, { items: [] }],
-    ...srv.extra,
   };
 }
 
@@ -65,11 +65,13 @@ beforeEach(() => {
       combo({ id: 'c2', name: 'Laundry Day', bonus_points: 15, quest_ids: ['q3', 'q4'] }),
     ],
     members: [{ id: 'm-a', household_id: H, name: 'Ann', has_pin: false, points: 0 }],
-    extra: {},
   };
   signedOut = 0;
   window.addEventListener('chorus:signed-out', () => { signedOut += 1; });
-  calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  // srv.extra is the stub's route registry: a test adds or replaces a route
+  // there, and its key is checked against API_ROUTES the moment it is added.
+  srv.extra = typedRoutes(routes());
+  calls = installTypedFetch(srv.extra);
 });
 
 const text = () => env.$app.textContent;

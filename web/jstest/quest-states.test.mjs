@@ -5,7 +5,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadApp, walk, buttons, click, submit, section, sectionNode } from './harness.mjs';
 import {
-  setup, env, srv, calls, HP, quest, err, text, becomeAnn, alerts, noInlineStyle, openTab,
+  setup, env, srv, calls, HP, approvedMember, quest, err, text, becomeAnn, alerts, noInlineStyle, openTab,
   unlockAdmin,
 } from './quests-fixture.mjs';
 
@@ -71,7 +71,7 @@ function approvalWithBonuses(bonuses, streak = {}) {
   srv.pending = () => [200, { items }];
   srv.extra[`POST ${HP}/quest-completions/c1/approve`] = () => {
     items = [];
-    return [200, { completion: { id: 'c1', quest_id: 'q1', member_id: 'm-a', done_at: '2025-01-03T00:00:00Z', approved_at: '2025-01-04T00:00:00Z', status: 'approved' }, member: srv.members[0], combo_bonuses: bonuses, streak_bonus: 0, streak_count: 1, ...streak }];
+    return [200, { completion: { id: 'c1', quest_id: 'q1', member_id: 'm-a', done_at: '2025-01-03T00:00:00Z', approved_at: '2025-01-04T00:00:00Z', status: 'approved' }, member: approvedMember(srv.members[0]), combo_bonuses: bonuses, streak_bonus: 0, streak_count: 1, ...streak }];
   };
 }
 
