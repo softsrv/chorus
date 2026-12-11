@@ -105,6 +105,26 @@ package tests require every request body to be decoded into a named type the
 table lists. The intended integration check compares each route's observed
 request and response types with the table.
 
+## Dev-client request bodies
+
+`go test ./web -run '^TestBrowserPayload'` reads every call in `static/js`
+that sends a body against that route's request type in `API_ROUTES` and
+`API_TYPES`: a body written as an object literal (or as a local `toBody(...)`
+arrow) may only use keys the type declares, a literal value (string, number,
+`true`/`false`, `null`) must be of the field's kind, and a body sent to a route
+with no request type fails. A body the guard cannot read (a variable or a call)
+is allowed only where `browserPayloadUnresolvedBodies` names it by file,
+`METHOD /path` and body text, with the number of sites; a stale entry fails.
+Computed values (`toNum(...)`, a conditional) are not literals and are not
+kind-checked, so the dev client's send-as-typed numbers stay allowed. This is a
+source check of the dev client only; the app client is not checked.
+
+`TestBrowserPayloadScope` keeps the app client's tests and fixtures out of any
+typed check: no file in `web/jstest` that is or reaches `family-app-boot.mjs`
+(through any chain of relative imports, `.mjs`, `.js` or `.cjs`) may reach
+`typed-fetch.mjs` or `wire-check.mjs`, and `harness.mjs` may reach neither. A
+dynamic `import()` whose path is not a literal fails the scan.
+
 ## Form limits
 
 The handler-side freshness test also checks `LIMITS`; use the same regeneration
