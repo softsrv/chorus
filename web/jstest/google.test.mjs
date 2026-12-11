@@ -8,8 +8,10 @@
 
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { installBrowser, loadApp, settle, walk, click } from './harness.mjs';
-import { installTypedFetch } from './typed-fetch.mjs';
+import { installBrowser, loadApp, settle, walk, click, submit } from './harness.mjs';
+import { installTypedFetch, takeViolations } from './typed-fetch.mjs';
+import { REAL } from './wire-check.mjs';
+import { clearTokens } from '../static/js/api.js';
 
 const REFRESH_KEY = 'chorus.refresh_token';
 const CLIENT_ID = 'fake-web-client.apps.googleusercontent.example';
@@ -189,6 +191,43 @@ test('CLM-5: a refused credential shows the generic failure, never the server te
 
 const USER = { id: 'u-1', email: 'person@example.test', display_name: 'Pat', email_verified: true, has_password: false };
 const TOKENS = { access_token: 'fake-access', refresh_token: 'fake-refresh', user: USER };
+
+// The password sign-in form builds its body by spreading the form's values
+// (auth.js `{ ...v, device_name }`), so the typed stub is what holds its keys
+// to loginRequest: the same submission against a contract where email is
+// renamed reports the old key.
+const signInWithPassword = async (contract) => {
+  calls = installTypedFetch({
+    'GET /auth/config': () => [200, srv.config],
+    'POST /auth/login': () => [200, TOKENS],
+    'GET /households': () => [200, { items: [] }],
+  }, contract);
+  await loadApp();
+  const $form = walk(env.$app).find((n) => n.tagName === 'FORM');
+  walk($form).find((n) => n.tagName === 'INPUT' && n.name === 'email').value = 'person@example.test';
+  walk($form).find((n) => n.tagName === 'INPUT' && n.name === 'password').value = 'pw';
+  await submit($form);
+  // The signed-in token lives in api.js, which every loadApp shares: drop it so
+  // the tests after this one boot signed out again.
+  clearTokens();
+  return calls.filter((c) => c.method === 'POST' && c.path === '/auth/login');
+};
+
+test('password sign-in sends the form values plus device_name, checked against loginRequest', async () => {
+  const posted = await signInWithPassword();
+  assert.equal(posted.length, 1, 'one sign-in request');
+  assert.deepEqual(posted[0].body, { email: 'person@example.test', password: 'pw', device_name: 'Web test client' });
+  assert.ok(calls.some((c) => c.method === 'GET' && c.path === '/households'), 'signed in: the home view loaded');
+});
+
+test('password sign-in: renaming loginRequest.email in the contract makes the real submission fail the check', async () => {
+  const types = structuredClone(REAL.types);
+  delete types.loginRequest.email;
+  types.loginRequest.email_address = 'string';
+  const posted = await signInWithPassword({ ...REAL, types });
+  assert.equal(posted.length, 1);
+  assert.deepEqual(takeViolations(), ['POST /auth/login request body.email: undeclared key in loginRequest']);
+});
 
 test('CLM-2: a GIS credential is exchanged at POST /auth/google, tokens are stored and goHome renders the app without a page navigation', async () => {
   const replaced = [];
