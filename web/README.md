@@ -86,6 +86,9 @@ the routes `NewRouter` registers on the API mux: a route added to or removed
 from `router.go` fails until the table and the generated file follow (HEAD
 aliases of GET routes are not declared). It also fails on a duplicate key, a
 malformed key, and an API pattern the shared router parser cannot classify.
+Every API mux pattern must be `"METHOD /api/v1/..."`: a methodless pattern
+fails, except the `/api/` fallback that answers unknown API paths with a JSON
+404, and so does an API path registered on another mux.
 Regenerate with the command under "API field spellings".
 
 This guard compares route names only. Whether each entry's types are the ones
