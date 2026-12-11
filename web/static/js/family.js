@@ -1,7 +1,9 @@
 import { api, ApiError } from './api.js';
 import { state } from './state.js';
 import { action, alertBox, card, el, fmtDay, form, showError, logClientError } from './dom.js';
-import { adminPinLocked, adminRequest, checkPin, clearAdminPin, confirmClick, isAdminPinError, managementUnlocked, PIN_DIGITS, pinFailure, pinForm, unlockAdmin } from './household.js';
+import { adminPinLocked, adminRequest, clearAdminPin, confirmClick, isAdminPinError, managementUnlocked, pinFailure, pinForm, unlockAdmin } from './household.js';
+import { PIN_DIGITS } from './household.js';
+import { checkPin } from './household.js';
 import { pointsHistoryTable, rewardHistoryTable } from './quests.js';
 
 // renders numbers the paints of each tab root. Every familyTab call and every

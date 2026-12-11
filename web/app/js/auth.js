@@ -1,4 +1,5 @@
-import { ApiError, DEVICE_NAME, api, authConfig, clearTokens, publicApi, session, setTokens } from './api.js';
+import { ApiError, DEVICE_NAME, api, clearTokens, publicApi, session, setTokens } from './api.js';
+import { authConfig } from './api.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { brand, errorText, toast } from './ui.js';
 import { ROUTES, go } from './nav.js';
