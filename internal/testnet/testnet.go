@@ -10,7 +10,9 @@ import (
 	"time"
 )
 
-// ErrExternalDial is returned when a dial to a non-loopback host is attempted while RefuseExternal is active.
+// ErrExternalDial is returned by every testnet seam (CheckLoopback, DialContext,
+// the RefuseExternal transport and the PoolConfig/ConfigurePgx dial and lookup)
+// when it is asked to reach a non-loopback host; it does not depend on RefuseExternal being active.
 var ErrExternalDial = errors.New("testnet: external network dial refused")
 
 // RefuseExternal replaces http.DefaultTransport with a clone whose DialContext returns

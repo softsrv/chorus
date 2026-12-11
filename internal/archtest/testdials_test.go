@@ -52,12 +52,17 @@ import (
 
 // nonDialing lists, per watched import path, the identifiers that cannot open
 // a connection: types, parsing and formatting helpers, sentinels, and
-// listening (a listener only accepts). A nil list means a deny-list applies.
+// stream listening (a stream listener only accepts inbound connections:
+// Listen, ListenTCP, ListenUnix and their Listener types). Datagram listeners
+// (ListenUDP, ListenPacket, ListenMulticastUDP, ListenUnixgram) and
+// ListenConfig (whose ListenPacket does the same) stay forbidden: the conn
+// they return can WriteTo any address, so it can send outbound traffic. A nil
+// list means a deny-list applies.
 var nonDialing = map[string][]string{
 	"net": {
 		"Addr", "Conn", "Error", "ErrClosed", "IP", "IPNet", "IPv4", "IPv6loopback",
-		"JoinHostPort", "Listen", "Listener", "OpError", "ParseCIDR", "ParseIP",
-		"SplitHostPort", "TCPAddr",
+		"JoinHostPort", "Listen", "ListenTCP", "ListenUnix", "Listener", "OpError",
+		"ParseCIDR", "ParseIP", "SplitHostPort", "TCPAddr", "TCPListener", "UnixListener",
 	},
 	"net/smtp":   {"Auth", "Client", "CRAMMD5Auth", "NewClient", "PlainAuth", "ServerInfo"},
 	"crypto/tls": nil,
@@ -402,11 +407,21 @@ func TestNoDirectDials(t *testing.T) {
 		{name: "net.Dial in an allow-listed file", rel: "internal/email/mailer.go", src: imp("var _ net.Dialer\nvar _ = net.Dial", `"net"`), allow: mailerAllow, want: []string{"net.Dial"}},
 		{name: "allow entry is for its own file only", rel: "internal/x/a.go", src: imp(`var _ net.Dialer`, `"net"`), allow: mailerAllow, want: []string{"net.Dialer"}},
 		{name: "allow entry is for its own identifier only", rel: "internal/email/mailer.go", src: imp(`var _ net.Resolver`, `"net"`), allow: mailerAllow, want: []string{"net.Resolver"}},
-
+		// typed dials and datagram listeners (whose conn can WriteTo any address) stay refused
+		{name: "net.DialUDP", rel: "internal/x/a_test.go", src: imp(`var _ = net.DialUDP`, `"net"`), want: []string{"net.DialUDP"}},
+		{name: "net.DialUnix", rel: "internal/x/a_test.go", src: imp(`var _ = net.DialUnix`, `"net"`), want: []string{"net.DialUnix"}},
+		{name: "net.DialIP", rel: "internal/x/a_test.go", src: imp(`var _ = net.DialIP`, `"net"`), want: []string{"net.DialIP"}},
+		{name: "net.ListenUDP", rel: "internal/x/a_test.go", src: imp(`var _ = net.ListenUDP`, `"net"`), want: []string{"net.ListenUDP"}},
+		{name: "net.ListenPacket", rel: "internal/x/a_test.go", src: imp(`var _ = net.ListenPacket`, `"net"`), want: []string{"net.ListenPacket"}},
+		{name: "net.ListenMulticastUDP", rel: "internal/x/a_test.go", src: imp(`var _ = net.ListenMulticastUDP`, `"net"`), want: []string{"net.ListenMulticastUDP"}},
+		{name: "net.ListenUnixgram", rel: "internal/x/a_test.go", src: imp(`var _ = net.ListenUnixgram`, `"net"`), want: []string{"net.ListenUnixgram"}},
+		{name: "net.ListenConfig value", rel: "internal/x/a_test.go", src: imp(`var _ net.ListenConfig`, `"net"`), want: []string{"net.ListenConfig"}},
+		{name: "listen-only next to a typed dial", rel: "internal/x/a_test.go", src: imp("var _, _ = net.ListenTCP(\"tcp\", nil)\nvar _ = net.DialTCP", `"net"`), want: []string{"net.DialTCP"}},
 		// allowed forms
 		{name: "smtp.NewClient", rel: "internal/x/a.go", src: imp(`var _ = smtp.NewClient`, `"net/smtp"`)},
 		{name: "net.SplitHostPort", rel: "internal/x/a.go", src: imp(`var _, _, _ = net.SplitHostPort("h:1")`, `"net"`)},
 		{name: "net.Conn and net.Listen", rel: "internal/x/a_test.go", src: imp("var _ net.Conn\nvar _, _ = net.Listen(\"tcp\", \"127.0.0.1:0\")", `"net"`)},
+		{name: "typed stream listeners only accept", rel: "internal/x/a_test.go", src: imp("var _, _ = net.ListenTCP(\"tcp\", &net.TCPAddr{})\nvar _ *net.TCPListener\nvar _, _ = net.ListenUnix(\"unix\", nil)\nvar _ *net.UnixListener", `"net"`)},
 		{name: "tls.Config", rel: "internal/x/a.go", src: imp(`var _ = &tls.Config{MinVersion: tls.VersionTLS12}`, `"crypto/tls"`)},
 		{name: "aliased allowed identifier", rel: "internal/x/a.go", src: imp(`var _ n.Conn`, `n "net"`)},
 		{name: "blank import", rel: "internal/x/a.go", src: imp(``, `_ "net"`)},
