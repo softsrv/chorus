@@ -17,6 +17,14 @@ import (
 )
 
 // decoderOf is the helper that reads a field declared with the given type.
+// One helper serves integer and integer|null, so this table cannot tell the
+// two apart, and no source walk can: whether the server refuses null is the
+// validator's decision. TestRequestNullability
+// (internal/http/request_nullability_integration_test.go) sends null for every
+// published raw field through the real router, handler, service and database
+// and fails when the answer contradicts the nullability contract.gen.js
+// publishes from rawFieldTypes; it refuses a published field it has no case
+// for, so a new raw field cannot go unchecked.
 var decoderOf = map[string]string{
 	"integer":      "numberField",
 	"integer|null": "numberField",
@@ -343,7 +351,7 @@ func TestDateFieldAbsentVersusNull(t *testing.T) {
 }
 
 // A null body for a required integer decodes to the same unset value as an
-// absent one, which the validators refuse (internal/app required_fields_test.go).
+// absent one, which the validators refuse (TestRequestNullability).
 func TestRequiredIntegerNullDecodesAsAbsent(t *testing.T) {
 	var absent, null rewardRequest
 	if err := json.Unmarshal([]byte(`{"description":"x"}`), &absent); err != nil {

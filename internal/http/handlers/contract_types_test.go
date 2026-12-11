@@ -169,6 +169,11 @@ func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct
 			continue
 		}
 		name, opts, _ := strings.Cut(tag, ",")
+		if field.Anonymous && field.Type.Kind() == reflect.Pointer && name != "" {
+			// A named tag keeps the embedded pointer as one nullable field;
+			// the encoder has no rule for an embedded pointer either way.
+			return fmt.Errorf("%s.%s: embedded %s with json name %q has no rule", owner, field.Name, field.Type, name)
+		}
 		if field.Anonymous && name == "" {
 			if field.Type.Kind() != reflect.Struct {
 				if !field.IsExported() && field.Type.Kind() != reflect.Pointer {
@@ -210,17 +215,21 @@ func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct
 		if err != nil {
 			return err
 		}
+		optional := false
 		for _, opt := range strings.Split(opts, ",") {
 			switch opt {
 			case "":
 			case "omitempty", "omitzero":
-				name += "?"
+				optional = true
 			default:
 				// ,string quotes a number or bool, and any other option is one
 				// the encoder has no rule for: fail rather than publish the
 				// field's Go type as its wire type.
 				return fmt.Errorf("%s (%s): json option %q changes the wire encoding, which the encoder has no rule for", where, field.Type, opt)
 			}
+		}
+		if optional {
+			name += "?"
 		}
 		if _, dup := own[name]; dup {
 			return fmt.Errorf("%s: wire name %q is used twice", where, name)
@@ -292,6 +301,8 @@ type wireFixture struct {
 	Flag     bool                                `json:"flag"`
 	Next     *int                                `json:"next"`
 	Nick     *string                             `json:"nick,omitempty"`
+	Seen     *time.Time                          `json:"seen,omitempty,omitzero"`
+	Zeroed   int                                 `json:"zeroed,omitzero"`
 	Tags     []string                            `json:"tags"`
 	Inner    wireFixtureInner                    `json:"inner"`
 	Maybe    *wireFixtureInner                   `json:"maybe"`
@@ -321,7 +332,7 @@ func TestWireTypeEncoding(t *testing.T) {
 			"embedded_id": "uuid", "embedded_raw": "date|null", "id": "uuid", "at": "datetime", "until": "datetime|null",
 			"count": "integer", "big": "integer", "small": "integer",
 			"ratio": "number", "single": "number", "name": "string", "flag": "bool",
-			"next": "integer|null", "nick?": "string|null", "tags": "[string]",
+			"next": "integer|null", "nick?": "string|null", "seen?": "datetime|null", "zeroed?": "integer", "tags": "[string]",
 			"inner": "@wireFixtureInner", "maybe": "@wireFixtureInner|null", "many": "[@wireFixtureInner]",
 			"nested": "[[integer]]", "empty": "@wireFixtureEmpty", "listed": "@wireFixtureList[UUID]",
 			"raw": "integer|null", "optional?": "[@wireFixtureList[wireFixtureInner]]",
@@ -469,6 +480,13 @@ func TestWireTypeRejectsUnmappable(t *testing.T) {
 	type embeddedPointer struct {
 		*wireDupEmbedded
 	}
+	// encoding/json keeps a named embedded pointer as one nullable field.
+	type namedEmbeddedPointer struct {
+		*wireFixtureInner `json:"inner"`
+	}
+	type namedEmbeddedPointerOptional struct {
+		*wireFixtureInner `json:"inner,omitempty"`
+	}
 	type bothEmbedded struct {
 		wireDupEmbedded
 		wireDupEmbedded2
@@ -507,6 +525,8 @@ func TestWireTypeRejectsUnmappable(t *testing.T) {
 		{"options-only tag", reflect.TypeFor[optionsOnly](), "optionsOnly.Name"},
 		{"duplicate name", reflect.TypeFor[duplicate](), "duplicate.B"},
 		{"embedded pointer", reflect.TypeFor[embeddedPointer](), "embeddedPointer.wireDupEmbedded: embedded *handlers.wireDupEmbedded has no json name"},
+		{"named embedded pointer", reflect.TypeFor[namedEmbeddedPointer](), `namedEmbeddedPointer.wireFixtureInner: embedded *handlers.wireFixtureInner with json name "inner" has no rule`},
+		{"named embedded pointer with options", reflect.TypeFor[namedEmbeddedPointerOptional](), `namedEmbeddedPointerOptional.wireFixtureInner: embedded *handlers.wireFixtureInner with json name "inner" has no rule`},
 		{"two embedded structs with one name", reflect.TypeFor[bothEmbedded](), "bothEmbedded.wireDupEmbedded2"},
 		{"unnamed struct field", reflect.TypeFor[unnamedEmbed](), "unnamedEmbed.Inner: unnamed struct"},
 		{"quoted number", reflect.TypeFor[quotedNumber](), `quotedNumber.NextOffset (*int): json option "string"`},
