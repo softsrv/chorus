@@ -288,6 +288,49 @@ func TestBrowserPayloadsMatchRouteRequests(t *testing.T) {
 	}
 }
 
+func TestBrowserPayloadsRejectBadCatalog(t *testing.T) {
+	src := browserPayloadContractSource(t)
+	const reward = `"POST /households/{householdID}/rewards": {"request":"@rewardRequest","response":"@rewardJSON"},`
+	for _, tc := range []struct {
+		name, from, to, want string
+	}{
+		{"missing routes", "export const API_ROUTES = ", "export const RENAMED_ROUTES = ", "missing API_ROUTES export"},
+		{"missing types", "export const API_TYPES = ", "export const RENAMED_TYPES = ", "missing API_TYPES export"},
+		{"malformed routes", "export const API_ROUTES = {", "export const API_ROUTES = [", "API_ROUTES: expected a JSON object"},
+		{"malformed types", "export const API_TYPES = {", "export const API_TYPES = [", "API_TYPES: expected a JSON object"},
+		{"missing request descriptor", reward, strings.Replace(reward, `"request":"@rewardRequest",`, "", 1), "missing request descriptor"},
+		{"malformed request descriptor", reward, strings.Replace(reward, `"@rewardRequest"`, `[]`, 1), "invalid request descriptor"},
+		{"dangling request type", reward, strings.Replace(reward, "@rewardRequest", "@unknownRewardRequest", 1), `unknown request type "@unknownRewardRequest"`},
+		{"duplicate route key", reward, reward + "\n" + reward, `duplicate JSON key "POST /households/{householdID}/rewards"`},
+		{"duplicate normalized shape", reward, reward + "\n" + strings.Replace(reward, "{householdID}", "{other}", 1), `duplicate normalized shape "POST /households/{id}/rewards"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := strings.Replace(src, tc.from, tc.to, 1)
+			if changed == src {
+				t.Fatalf("cannot find catalog fixture %q", tc.from)
+			}
+			if _, err := loadBrowserPayloadCatalog(changed); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("catalog error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+
+	t.Run("missing route row", func(t *testing.T) {
+		changed := strings.Replace(src, reward, "", 1)
+		catalog, err := loadBrowserPayloadCatalog(changed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// An empty literal must still do the route lookup even when it has no
+		// known keys to check. Contrast the catalogued @emptyBody controls.
+		js := newBrowserRouteSource("app/js/grownups.js", `admin('POST', hpath('/rewards'), {});`)
+		want := []string{"app/js/grownups.js:1:1: POST /households/{id}/rewards: no generated request entry"}
+		if got := browserPayloadProblems(js, "/households/{id}", readBrowserAPIFields(t), catalog); !slices.Equal(got, want) {
+			t.Fatalf("payload diagnostics = %v, want %v", got, want)
+		}
+	})
+}
+
 func TestBrowserPayloadsRejectWrongRouteKeys(t *testing.T) {
 	catalog := readBrowserPayloadCatalog(t)
 	fields := readBrowserAPIFields(t)
