@@ -102,10 +102,15 @@ type registration struct {
 	calls   []handlerCall
 }
 
-// routerRegistrations reads NewRouter: each api.Handle/HandleFunc of a
-// /api/v1 route with the handler variables it mentions, and the constructor
-// each handler variable is assigned from (`x := handlers.NewX(...)`).
-func routerRegistrations(src []byte) (regs []registration, constructors map[string]string, err error) {
+// routerRegistrations reads NewRouter through the closed-world reader
+// (readNewRouter): each registration of a /api/v1 route on the API mux with
+// the handler variables it mentions, and the constructor each handler
+// variable is assigned from (`x := handlers.NewX(...)`).
+func routerRegistrations(src []byte, sliceValues map[string][]string) (regs []registration, constructors map[string]string, err error) {
+	muxRegs, err := readNewRouter(src, sliceValues)
+	if err != nil {
+		return nil, nil, err
+	}
 	file, err := parser.ParseFile(token.NewFileSet(), "router.go", src, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, nil, err
@@ -117,66 +122,46 @@ func routerRegistrations(src []byte) (regs []registration, constructors map[stri
 			continue
 		}
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			switch n := n.(type) {
-			case *ast.AssignStmt:
-				if len(n.Lhs) != 1 || len(n.Rhs) != 1 {
-					return true
+			assign, ok := n.(*ast.AssignStmt)
+			if !ok || len(assign.Lhs) != 1 || len(assign.Rhs) != 1 {
+				return true
+			}
+			lhs, ok := assign.Lhs[0].(*ast.Ident)
+			call, isCall := assign.Rhs[0].(*ast.CallExpr)
+			if !ok || !isCall {
+				return true
+			}
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+				if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "handlers" && strings.HasPrefix(sel.Sel.Name, "New") {
+					constructors[lhs.Name] = sel.Sel.Name
 				}
-				lhs, ok := n.Lhs[0].(*ast.Ident)
-				call, isCall := n.Rhs[0].(*ast.CallExpr)
-				if !ok || !isCall {
-					return true
-				}
-				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-					if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "handlers" && strings.HasPrefix(sel.Sel.Name, "New") {
-						constructors[lhs.Name] = sel.Sel.Name
-					}
-				}
-			case *ast.CallExpr:
-				sel, ok := n.Fun.(*ast.SelectorExpr)
-				if !ok || len(n.Args) != 2 || (sel.Sel.Name != "Handle" && sel.Sel.Name != "HandleFunc") {
-					return true
-				}
-				if mux, ok := sel.X.(*ast.Ident); !ok || mux.Name != "api" {
-					if problem := outerMuxAPIProblem(sel.X, n.Args[0]); problem != "" {
-						err = fmt.Errorf("NewRouter: %s", problem)
-						return false
-					}
-					return true
-				}
-				lit, ok := n.Args[0].(*ast.BasicLit)
-				if !ok || lit.Kind != token.STRING {
-					err = fmt.Errorf("NewRouter: an api registration's pattern is not a string literal")
-					return false
-				}
-				pattern, unquoteErr := strconv.Unquote(lit.Value)
-				if unquoteErr != nil {
-					err = unquoteErr
-					return false
-				}
-				route, fallback, classifyErr := apiMuxRoute(pattern)
-				switch {
-				case classifyErr != nil:
-					err = fmt.Errorf("NewRouter: %w", classifyErr)
-					return false
-				case fallback:
-					return true
-				}
-				reg := registration{pattern: route}
-				ast.Inspect(n.Args[1], func(m ast.Node) bool {
-					if s, ok := m.(*ast.SelectorExpr); ok {
-						if id, ok := s.X.(*ast.Ident); ok {
-							reg.calls = append(reg.calls, handlerCall{id.Name, s.Sel.Name})
-						}
-					}
-					return true
-				})
-				regs = append(regs, reg)
 			}
 			return true
 		})
 	}
-	return regs, constructors, err
+	for _, muxReg := range muxRegs {
+		if !muxReg.onAPI {
+			continue
+		}
+		route, fallback, classifyErr := apiMuxRoute(muxReg.pattern)
+		switch {
+		case classifyErr != nil:
+			return nil, nil, fmt.Errorf("NewRouter: %w", classifyErr)
+		case fallback:
+			continue
+		}
+		reg := registration{pattern: route}
+		ast.Inspect(muxReg.handler, func(m ast.Node) bool {
+			if s, ok := m.(*ast.SelectorExpr); ok {
+				if id, ok := s.X.(*ast.Ident); ok {
+					reg.calls = append(reg.calls, handlerCall{id.Name, s.Sel.Name})
+				}
+			}
+			return true
+		})
+		regs = append(regs, reg)
+	}
+	return regs, constructors, nil
 }
 
 // apiFallback is the API mux's one methodless pattern: its JSON 404 for
@@ -202,33 +187,6 @@ func apiMuxRoute(pattern string) (route string, fallback bool, err error) {
 		return "", false, fmt.Errorf("API mux pattern %q is not \"METHOD %s/...\", so the route table cannot declare it", pattern, apiPrefix)
 	}
 	return method + " " + strings.TrimPrefix(path, apiPrefix), false, nil
-}
-
-// outerMuxAPIProblem reports a literal API path registered on a mux other
-// than api: a pattern there more specific than the /api/ mount would serve
-// an API route the table never sees. Only mux.Handle("/api/", ...), the
-// mount itself, is allowed. Computed patterns on other muxes ("GET "+p for
-// the app's and dev client's pages) are not API paths and are not read.
-func outerMuxAPIProblem(receiver, patternArg ast.Expr) string {
-	lit, ok := patternArg.(*ast.BasicLit)
-	if !ok || lit.Kind != token.STRING {
-		return ""
-	}
-	pattern, err := strconv.Unquote(lit.Value)
-	if err != nil {
-		return err.Error()
-	}
-	path := pattern
-	if _, rest, hasMethod := strings.Cut(pattern, " "); hasMethod {
-		path = rest
-	}
-	if !strings.HasPrefix(path, "/api") {
-		return ""
-	}
-	if mux, ok := receiver.(*ast.Ident); ok && mux.Name == "mux" && pattern == apiFallback {
-		return ""
-	}
-	return fmt.Sprintf("%s registers the API path %q outside the api mux, where the route table cannot see it", types.ExprString(receiver), pattern)
 }
 
 // wireWalk collects the request and response types one handler method uses.
@@ -434,8 +392,8 @@ func soleType(set map[string]bool) (name string, many bool) {
 // routeHandlerProblems checks every route of the table against the handler
 // method router.go registers for it. It returns the patterns it resolved and
 // checked, and the problems. It decides over sources and a table only.
-func routeHandlerProblems(routerSrc []byte, sources fs.FS, table []routeTypes) (resolved, problems []string, err error) {
-	regs, constructors, err := routerRegistrations(routerSrc)
+func routeHandlerProblems(routerSrc []byte, sliceValues map[string][]string, sources fs.FS, table []routeTypes) (resolved, problems []string, err error) {
+	regs, constructors, err := routerRegistrations(routerSrc, sliceValues)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -532,7 +490,7 @@ func TestRouteTableMatchesHandlers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, problems, err := routeHandlerProblems(routerSrc, os.DirFS("."), apiRouteTable)
+	resolved, problems, err := routeHandlerProblems(routerSrc, routerSliceValues(t), os.DirFS("."), apiRouteTable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -597,7 +555,7 @@ func TestRouteTableMismatchFails(t *testing.T) {
 			"answers with userJSON but the route table declares no body"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			_, problems, err := routeHandlerProblems(routerSrc, os.DirFS("."), edit(tc.pattern, tc.change))
+			_, problems, err := routeHandlerProblems(routerSrc, routerSliceValues(t), os.DirFS("."), edit(tc.pattern, tc.change))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -747,9 +705,9 @@ func raw(w) { w.Write(b) }`,
 			table(nil, nil), ""},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			router := "package http\nfunc NewRouter() {\n xH := handlers.NewXHandler()\n" + tc.register + "\n}\n"
+			router := routerFixture("xH := handlers.NewXHandler()\n" + tc.register)
 			sources := fstest.MapFS{"x.go": &fstest.MapFile{Data: []byte(probeSources + tc.methods)}}
-			resolved, problems, err := routeHandlerProblems([]byte(router), sources, tc.table)
+			resolved, problems, err := routeHandlerProblems([]byte(router), nil, sources, tc.table)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -765,17 +723,20 @@ func raw(w) { w.Write(b) }`,
 	}
 }
 
-// The cross-check reads router.go with the same classifier as the
-// completeness check: an undeclared methodless endpoint fails it too.
+// The cross-check reads router.go with the same closed-world reader as the
+// completeness check: an undeclared methodless endpoint, a mux method value
+// or a computed pattern under /api/ fails it too.
 func TestRouterRegistrationsRefuseUnclassifiedPatterns(t *testing.T) {
-	for label, register := range map[string]string{
-		"methodless api route":       `api.HandleFunc("/api/v1/auth/features", googleH.AuthConfig)`,
-		"path outside /api/v1":       `api.Handle("GET /api/v2/a", xH.A)`,
-		"api route on the outer mux": `mux.HandleFunc("GET /api/v1/b", xH.A)`,
+	for label, tc := range map[string]struct{ register, want string }{
+		"methodless api route":       {`api.HandleFunc("/api/v1/auth/features", googleH.AuthConfig)`, "has no method"},
+		"path outside /api/v1":       {`api.Handle("GET /api/v2/a", xH.A)`, "is not \"METHOD /api/v1/...\""},
+		"api route on the outer mux": {`mux.HandleFunc("GET /api/v1/b", xH.A)`, "outside the api mux"},
+		"method-value alias":         {"public := api.HandleFunc\npublic(\"GET /api/v1/auth/features\", xH.A)", "uses the mux api other than"},
+		"computed outer pattern under /api/": {`for _, p := range []string{"/api/v1/b"} { mux.HandleFunc("GET "+p, xH.A) }`, "outside the api mux"},
 	} {
-		router := "package http\nfunc NewRouter() {\n xH := handlers.NewXHandler()\n" + `api.HandleFunc("/api/", z)` + "\n" + register + "\n}\n"
-		if _, _, err := routeHandlerProblems([]byte(router), fstest.MapFS{"x.go": &fstest.MapFile{Data: []byte(probeSources)}}, nil); err == nil {
-			t.Errorf("%s: want an error", label)
+		router := routerFixture("xH := handlers.NewXHandler()\n" + `api.HandleFunc("/api/", z)` + "\n" + tc.register)
+		if _, _, err := routeHandlerProblems([]byte(router), nil, fstest.MapFS{"x.go": &fstest.MapFile{Data: []byte(probeSources)}}, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v, want one containing %q", label, err, tc.want)
 		}
 	}
 }
