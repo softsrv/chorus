@@ -3,7 +3,7 @@
 // the token out of the address bar and spends it at the API.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { installFetch, submit, walk } from './harness.mjs';
+import { installFetch, settle, submit, walk } from './harness.mjs';
 import { LIMITS } from '../app/js/contract.gen.js';
 import { bootFamilyApp, installFamilyBrowser } from './family-app-boot.mjs';
 
@@ -94,6 +94,27 @@ test('reset applies configured byte bounds without altering the submitted passwo
   passwordInput().value = exact;
   await submit(form());
   assert.deepEqual(calls.filter(({ method }) => method === 'POST').map(({ body }) => body), [{ token: 'tok-r', password: exact }]);
+});
+
+test('pending reset configuration cannot replace a newer view', async () => {
+  const calls = installFetch({ 'POST /auth/reset-password': () => [204, null] });
+  const fetch = globalThis.fetch;
+  let release;
+  globalThis.fetch = (url, options) => url.endsWith('/auth/config')
+    ? new Promise((resolve) => { release = resolve; }) : fetch(url, options);
+  await openLink('/reset-password?token=tok-r');
+  assert.match(text(), /server checks the minimum/i);
+  passwordInput().value = 'short';
+  await submit(form());
+  assert.ok(calls.some(({ path, body }) => path === '/auth/reset-password' && body.password === 'short'));
+  await openLink('#/signin');
+  const current = form();
+  passwordInput().value = 'new input';
+  release({ status: 200, ok: true, json: async () => ({ password_min_length: 13 }) });
+  await settle();
+  assert.equal(form(), current);
+  assert.equal(passwordInput().value, 'new input');
+  assert.doesNotMatch(text(), /At least 13 bytes/);
 });
 
 test('a refused reset token offers a new link', async () => {

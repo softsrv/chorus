@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buttons, click, installFetch, submit, walk } from './harness.mjs';
+import { buttons, click, installFetch, settle, submit, walk } from './harness.mjs';
 import { clearTokens } from '../app/js/api.js';
 import { LIMITS } from '../app/js/contract.gen.js';
 import { addDays } from '../app/js/util.js';
@@ -49,6 +49,39 @@ test('sign-in accepts a short nonempty password but not one byte over the ceilin
   input.value = 'a';
   await submit(password.parentNode);
   assert.deepEqual(calls.map(({ path, body }) => [path, body.password]), [['/auth/login', 'a']]);
+});
+
+test('signup stays usable during a stalled config body and ignores it after the deadline', async () => {
+  const { $app } = installFamilyBrowser();
+  const calls = installFetch({ 'POST /auth/register': () => [202, {}] });
+  const fetch = globalThis.fetch;
+  let expire, release, signal;
+  globalThis.setTimeout = (fn, ms) => { if (ms === 3000) expire = fn; };
+  globalThis.fetch = (url, options) => {
+    if (!url.endsWith('/auth/config')) return fetch(url, options);
+    signal = options.signal;
+    return Promise.resolve({ status: 200, ok: true, json: () => new Promise((resolve) => { release = resolve; }) });
+  };
+  await bootFamilyApp('#/signup', { signedIn: false });
+  const password = field($app, 'Password');
+  const input = password.querySelector('input');
+  assert.match(password.textContent, /server checks the minimum/i);
+  field($app, 'Your name').querySelector('input').value = 'Pat';
+  field($app, 'Email').querySelector('input').value = 'pat@example.test';
+  input.value = 'a'.repeat(LIMITS.MAX_PASSWORD_BYTES + 1);
+  await submit(password.parentNode);
+  assert.match(password.textContent, /Use at most/);
+  assert.deepEqual(calls, []);
+  input.value = 'typed';
+  expire();
+  assert.equal(signal.aborted, true);
+  await settle();
+  release({ password_min_length: 13 });
+  await settle();
+  assert.equal(input.value, 'typed');
+  assert.match(password.textContent, /server checks the minimum/i);
+  await submit(password.parentNode);
+  assert.deepEqual(calls.map(({ path, body }) => [path, body.password]), [['/auth/register', 'typed']]);
 });
 
 const cases = [
