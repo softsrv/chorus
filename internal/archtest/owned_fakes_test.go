@@ -29,7 +29,11 @@ import (
 // methods covering every method name of its transitive method set. The second
 // rule catches seams whose signatures carry only UUID and standard-library
 // types, such as handlers.accountAuthServicer, implemented by app.AuthService.
-// A seam with no module implementer (SMTP, pgx and net/http seams) is not owned.
+// Either rule alone makes a seam owned; a seam is unowned only when neither
+// matches, as for the pgx and net/http seams, whose signatures name no module
+// type and which no module type implements. email.Mailer is owned by the second
+// rule (email.SMTPMailer implements it in its own package); only its entry on
+// outsideBoundarySeams below lets its fakes pass.
 //
 // The guard takes no exception for a particular fake: nothing names a file and
 // a test type to excuse it, so every test type found to fake an owned seam is a
@@ -280,7 +284,7 @@ func decideOwnedFakeSeams(info map[ownedFakeType]ownedFakeSeamInfo, impls map[ow
 		}
 		valid := isListed
 		switch {
-		case isListed && reason == "":
+		case isListed && strings.TrimSpace(reason) == "":
 			valid = false
 			invalid = append(invalid, fmt.Sprintf("outside-boundary seam %s: has no reason; give one or remove it", id))
 		case isListed && seam.owned:
@@ -618,9 +622,12 @@ var ownedFakeSeamListFixtures = map[string]string{
  type Wrapped interface { Roster; Name() string }
  type Notifier interface { Notify(msg string) }
  type Relay interface { Notifier }
+ type Tagged interface { Wrapped; Tag() string }
+ type Signal interface { Relay }
 `,
 	"fakes/fakes_test.go": `package fakes
  import "example.test/choir/svc"
+ import "example.test/choir/mail"
  type FakeAccount struct{}
  func (FakeAccount) Login(string) error { return nil }
  func (FakeAccount) Logout() {}
@@ -638,6 +645,11 @@ var ownedFakeSeamListFixtures = map[string]string{
  func (WrappedBox) Name() string { return "" }
  type NotifyBox struct{}
  func (NotifyBox) Notify(string) {}
+ // Each embeds only its outer seam, so only that seam's matching labels it.
+ type WrappedEmbed struct { mail.Wrapped }
+ type RelayEmbed struct { mail.Relay }
+ type TaggedEmbed struct { mail.Tagged }
+ type SignalEmbed struct { mail.Signal }
 `,
 }
 
@@ -659,40 +671,51 @@ func testOwnedFakeSeamList(t *testing.T) {
 	roster := flagged("fakes/fakes_test.go", "RosterBox", "mail.Roster")
 	wrapped := flagged("fakes/fakes_test.go", "WrappedBox", "mail.Roster")
 	notify := flagged("fakes/fakes_test.go", "NotifyBox", "mail.Notifier")
+	// Fakes of only the outer seams: a rejected entry for mail.Wrapped, mail.Relay,
+	// mail.Tagged (two hops to mail.Roster's signature) or mail.Signal (two hops
+	// to mail.Notifier's methods, covered by app.Pusher) must leave each flagged.
+	wrappedEmbed := flagged("fakes/fakes_test.go", "WrappedEmbed", "mail.Wrapped (embedded)")
+	relayEmbed := flagged("fakes/fakes_test.go", "RelayEmbed", "mail.Relay (embedded)")
+	taggedEmbed := flagged("fakes/fakes_test.go", "TaggedEmbed", "mail.Tagged (embedded)")
+	signalEmbed := flagged("fakes/fakes_test.go", "SignalEmbed", "mail.Signal (embedded)")
+	all := []string{account, wrap, box, roster, wrapped, notify, wrappedEmbed, relayEmbed, taggedEmbed, signalEmbed}
+	with := func(extra ...string) []string { return append(slices.Clone(all), extra...) }
 	for _, tc := range []struct {
 		name    string
 		outside map[string]string
 		want    []string
 	}{
-		{"unlisted_seam_with_module_implementers_is_owned", nil,
-			[]string{account, wrap, box, roster, wrapped, notify}},
+		{"unlisted_seam_with_module_implementers_is_owned", nil, all},
 		{"listed_mailer_with_same_package_implementer_passes",
 			map[string]string{"mail.Mailer": reason},
-			[]string{account, wrap, roster, wrapped, notify}},
+			slices.DeleteFunc(slices.Clone(all), func(p string) bool { return p == box })},
 		{"listed_seam_owned_by_signature_is_invalid_and_still_flagged",
 			map[string]string{"mail.Roster": reason},
-			[]string{account, wrap, box, roster, wrapped, notify,
-				"outside-boundary seam mail.Roster: owned by signature (its own or an embedded seam's); it cannot be listed"}},
+			with("outside-boundary seam mail.Roster: owned by signature (its own or an embedded seam's); it cannot be listed")},
 		{"listed_seam_owned_through_an_embedded_seam_is_invalid",
 			map[string]string{"mail.Wrapped": reason},
-			[]string{account, wrap, box, roster, wrapped, notify,
-				"outside-boundary seam mail.Wrapped: owned by signature (its own or an embedded seam's); it cannot be listed"}},
+			with("outside-boundary seam mail.Wrapped: owned by signature (its own or an embedded seam's); it cannot be listed")},
+		{"listed_seam_owned_two_embeddings_down_is_invalid",
+			map[string]string{"mail.Tagged": reason},
+			with("outside-boundary seam mail.Tagged: owned by signature (its own or an embedded seam's); it cannot be listed")},
 		{"listed_seam_implemented_in_another_package_is_invalid",
 			map[string]string{"mail.Notifier": reason},
-			[]string{account, wrap, box, roster, wrapped, notify,
-				"outside-boundary seam mail.Notifier: implemented by module type " + module + "/app.Pusher outside its package; it cannot be listed"}},
+			with("outside-boundary seam mail.Notifier: implemented by module type " + module + "/app.Pusher outside its package; it cannot be listed")},
 		{"listed_seam_covered_through_its_embedded_seam_is_invalid",
 			map[string]string{"mail.Relay": reason},
-			[]string{account, wrap, box, roster, wrapped, notify,
-				"outside-boundary seam mail.Relay: implemented by module type " + module + "/app.Pusher outside its package; it cannot be listed"}},
+			with("outside-boundary seam mail.Relay: implemented by module type " + module + "/app.Pusher outside its package; it cannot be listed")},
+		{"listed_seam_covered_two_embeddings_down_is_invalid",
+			map[string]string{"mail.Signal": reason},
+			with("outside-boundary seam mail.Signal: implemented by module type " + module + "/app.Pusher outside its package; it cannot be listed")},
 		{"entry_matching_no_seam_is_stale",
 			map[string]string{"mail.Gone": reason},
-			[]string{account, wrap, box, roster, wrapped, notify,
-				"outside-boundary seam mail.Gone: matches no seam; remove it"}},
+			with("outside-boundary seam mail.Gone: matches no seam; remove it")},
 		{"entry_without_a_reason_is_invalid_and_waives_nothing",
 			map[string]string{"mail.Mailer": ""},
-			[]string{account, wrap, box, roster, wrapped, notify,
-				"outside-boundary seam mail.Mailer: has no reason; give one or remove it"}},
+			with("outside-boundary seam mail.Mailer: has no reason; give one or remove it")},
+		{"entry_with_a_blank_reason_is_invalid_and_waives_nothing",
+			map[string]string{"mail.Mailer": " \t\n "},
+			with("outside-boundary seam mail.Mailer: has no reason; give one or remove it")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ownedFakeProblems(findOwnedFakes(parsed, module, tc.outside))
