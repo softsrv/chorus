@@ -317,7 +317,7 @@ func TestClientJS_QuestsTab(t *testing.T) {
 			name string
 			want string
 		}{
-			{"list quests", "api('GET', `/households/${h.id}/quests?limit=100`)"},
+			{"list quests", "api('GET', `/households/${h.id}/quests?limit=${MAX_PAGE_SIZE}`)"},
 			{"list library", "api('GET', '/quest-library')"},
 			{"create quest", "adminRequest('POST', `/households/${h.id}/quests`, toBody(v))"},
 			{"update quest", "adminRequest('PUT', `/households/${h.id}/quests/${q.id}`, toBody(v))"},
@@ -410,14 +410,13 @@ func importCycle(g map[string][]string) []string {
 }
 
 // importRuleViolations checks the client's module layering: nothing imports
-// app.js (the entry); household.js imports only api.js, dom.js, state.js
-// and the generated limits;
+// app.js (the entry); household.js imports only api.js, dom.js and state.js;
 // dom.js and state.js import no section module; every import names a file
 // that exists; and the graph has no cycle.
 func importRuleViolations(g map[string][]string) []string {
 	var out []string
 	allowed := map[string][]string{
-		"household.js": {"api.js", "contract.gen.js", "dom.js", "state.js"},
+		"household.js": {"api.js", "dom.js", "state.js"},
 		"dom.js":       {"api.js"},
 		"state.js":     {},
 		"api.js":       {},

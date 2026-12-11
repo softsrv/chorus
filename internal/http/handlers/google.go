@@ -19,19 +19,19 @@ type googleSignInServicer interface {
 // GoogleHandler serves the public auth config and Google sign-in.
 // A nil service means Google sign-in is not configured.
 type GoogleHandler struct {
-	svc              googleSignInServicer
-	calendarEnabled  bool
-	passwordMinBytes int
-	meta             *AuthHandler // reuses deviceMeta so sessions are labelled like Login's
+	svc               googleSignInServicer
+	calendarEnabled   bool
+	passwordMinLength int
+	meta              *AuthHandler // reuses deviceMeta so sessions are labelled like Login's
 }
 
 // NewGoogleHandler constructs a GoogleHandler. svc may be nil (disabled);
 // calendarEnabled reports whether the Google Calendar service is configured.
-func NewGoogleHandler(svc *app.GoogleSignIn, calendarEnabled bool, passwordMinBytes, trustedProxyCount int) *GoogleHandler {
+func NewGoogleHandler(svc *app.GoogleSignIn, calendarEnabled bool, trustedProxyCount, passwordMinLength int) *GoogleHandler {
 	h := &GoogleHandler{
-		calendarEnabled:  calendarEnabled,
-		passwordMinBytes: passwordMinBytes,
-		meta:             &AuthHandler{trustedProxyCount: trustedProxyCount},
+		calendarEnabled:   calendarEnabled,
+		passwordMinLength: passwordMinLength,
+		meta:              &AuthHandler{trustedProxyCount: trustedProxyCount},
 	}
 	if svc != nil {
 		h.svc = svc
@@ -42,22 +42,22 @@ func NewGoogleHandler(svc *app.GoogleSignIn, calendarEnabled bool, passwordMinBy
 // Enabled reports whether Google sign-in is configured.
 func (h *GoogleHandler) Enabled() bool { return h.svc != nil }
 
-// authConfigJSON is the public GET /auth/config body. Of the Google
-// credentials, it exposes only the web client ID.
+// authConfigJSON is the public GET /auth/config body. It carries only the web
+// client ID, never the secret or the iOS and Android client IDs.
 type authConfigJSON struct {
-	GoogleSignIn     bool   `json:"google_sign_in"`
-	GoogleCalendar   bool   `json:"google_calendar"`
-	GoogleClientID   string `json:"google_client_id"`
-	PasswordMinBytes int    `json:"password_min_bytes"`
+	GoogleSignIn      bool   `json:"google_sign_in"`
+	GoogleCalendar    bool   `json:"google_calendar"`
+	GoogleClientID    string `json:"google_client_id"`
+	PasswordMinLength int    `json:"password_min_length"`
 }
 
-// AuthConfig publishes the password minimum and optional Google features
-// before anyone is signed in.
+// AuthConfig publishes the optional sign-in features, Google's web client ID,
+// and the minimum new password length in bytes. It is available before sign-in.
 func (h *GoogleHandler) AuthConfig(w http.ResponseWriter, r *http.Request) {
 	body := authConfigJSON{
-		GoogleSignIn:     h.Enabled(),
-		GoogleCalendar:   h.Enabled() && h.calendarEnabled,
-		PasswordMinBytes: h.passwordMinBytes,
+		GoogleSignIn:      h.Enabled(),
+		GoogleCalendar:    h.Enabled() && h.calendarEnabled,
+		PasswordMinLength: h.passwordMinLength,
 	}
 	if h.Enabled() {
 		body.GoogleClientID = h.svc.WebClientID()

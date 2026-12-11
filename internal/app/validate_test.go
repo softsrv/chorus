@@ -2,32 +2,8 @@ package app
 
 import (
 	"errors"
-	"fmt"
-	"strings"
 	"testing"
-
-	"github.com/softsrv/chorus/internal/users"
 )
-
-func TestPasswordProblem_ByteLimits(t *testing.T) {
-	const minBytes = 15
-	for _, tc := range []struct {
-		name, password, want string
-	}{
-		{"minimum", strings.Repeat("é", 7), fmt.Sprintf("must be at least %d bytes", minBytes)},
-		{"maximum", strings.Repeat("a", PasswordMaxBytes-1) + "é", fmt.Sprintf("must be at most %d bytes", PasswordMaxBytes)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := users.ValidatePassword(tc.password, minBytes)
-			if err == nil {
-				t.Fatal("expected password validation to fail")
-			}
-			if got := passwordProblem(err, minBytes); got != tc.want {
-				t.Errorf("password problem = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
 
 func TestValidator_PIN(t *testing.T) {
 	t.Parallel()
@@ -37,19 +13,21 @@ func TestValidator_PIN(t *testing.T) {
 		pin   string
 		valid bool
 	}{
-		{"valid all zeros", strings.Repeat("0", PINDigits), true},
-		{"valid all nines", strings.Repeat("9", PINDigits), true},
-		{"too short", strings.Repeat("1", PINDigits-1), false},
-		{"too long", strings.Repeat("1", PINDigits+1), false},
+		{"valid 4 digits", "0123", true},
+		{"valid all zeros", "0000", true},
+		{"valid all nines", "9999", true},
+		{"too short 3 digits", "123", false},
+		{"too long 5 digits", "12345", false},
 		{"empty", "", false},
 		{"alphabetic", "abcd", false},
-		{"letter at valid length", "a" + strings.Repeat("1", PINDigits-1), false},
+		{"mixed digits and letters", "12a4", false},
 		{"leading space", " 123", false},
 		{"trailing space", "123 ", false},
 		{"embedded space", "12 4", false},
 		{"negative number", "-123", false},
-		{"fullwidth digit at valid byte length", "１" + strings.Repeat("0", PINDigits-len("１")), false},
+		{"fullwidth unicode digits", "１２３４", false},
 		{"eastern arabic unicode digits", "\u0661\u0662\u0663\u0664", false},
+		{"non-ASCII digits with exact byte width", "\u0661\u0662", false},
 	}
 
 	for _, tc := range cases {
@@ -74,8 +52,8 @@ func TestValidator_PIN(t *testing.T) {
 				if !errors.As(err, &vErr) {
 					t.Fatalf("pin %q: expected *ValidationError, got %T", tc.pin, err)
 				}
-				if want := fmt.Sprintf("must be exactly %d digits", PINDigits); vErr.Fields["pin"] != want {
-					t.Errorf("pin %q: field error = %q, want %q", tc.pin, vErr.Fields["pin"], want)
+				if got, want := vErr.Fields["pin"], "must be exactly 4 digits"; got != want {
+					t.Errorf("pin %q: field error = %q, want %q", tc.pin, got, want)
 				}
 			}
 		})

@@ -21,12 +21,6 @@ import (
 	"github.com/softsrv/chorus/internal/users"
 )
 
-// PasswordMinBytesFloor is the default and lowest configurable minimum for new passwords.
-const PasswordMinBytesFloor = 8
-
-// PasswordMaxBytes is the maximum length in UTF-8 bytes for new passwords.
-const PasswordMaxBytes = users.MaxPasswordBytes
-
 const (
 	maxFailedLoginAttempts = 10
 	lockDuration           = time.Hour
@@ -94,6 +88,9 @@ type AuthService struct {
 	emailIdle   chan struct{}
 }
 
+// PasswordMinLength returns the configured minimum password length in bytes.
+func (s *AuthService) PasswordMinLength() int { return s.cfg.PasswordMinLen }
+
 // NewAuthService constructs an AuthService with all dependencies injected.
 func NewAuthService(q *db.Queries, pool pgxBeginner, mailer email.Mailer, cfg AuthServiceConfig) *AuthService {
 	// Precompute a throwaway hash at the configured cost so the no-user login
@@ -112,9 +109,6 @@ func NewAuthService(q *db.Queries, pool pgxBeginner, mailer email.Mailer, cfg Au
 		dummyHash: dummyHash,
 	}
 }
-
-// PasswordMinBytes reports the minimum UTF-8 byte length enforced for new passwords.
-func (s *AuthService) PasswordMinBytes() int { return s.cfg.PasswordMinLen }
 
 // Shutdown waits for the current busy period of background email work to end,
 // or returns ctx.Err() if the caller stops waiting. It neither cancels sends
@@ -703,10 +697,13 @@ func (s *AuthService) notifyPasswordChanged(ctx context.Context, userID uuid.UUI
 	})
 }
 
+// MaxPasswordBytes exposes the users validator's bcrypt ceiling to app callers.
+const MaxPasswordBytes = users.MaxPasswordBytes
+
 // passwordProblem converts a users.ValidatePassword error into a field message.
 func passwordProblem(err error, minLen int) string {
 	if errors.Is(err, users.ErrPasswordTooLong) {
-		return fmt.Sprintf("must be at most %d bytes", PasswordMaxBytes)
+		return fmt.Sprintf("must be at most %d bytes", MaxPasswordBytes)
 	}
 	return fmt.Sprintf("must be at least %d bytes", minLen)
 }

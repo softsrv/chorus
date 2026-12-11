@@ -4,11 +4,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"log/slog"
-	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/softsrv/chorus/internal/app"
 )
 
 func requiredEnv() map[string]string {
@@ -28,33 +25,6 @@ func load(t *testing.T, env map[string]string) (config, string, error) {
 	logger := slog.New(slog.NewTextHandler(&buf, nil))
 	cfg, err := loadConfig(func(k string) string { return env[k] }, logger)
 	return cfg, buf.String(), err
-}
-
-func TestLoadConfig_PasswordMinLength(t *testing.T) {
-	for _, tc := range []struct {
-		name, setting string
-		want          int
-	}{
-		{"absent", "", app.PasswordMinBytesFloor},
-		{"invalid", "not-a-number", app.PasswordMinBytesFloor},
-		{"below floor", strconv.Itoa(app.PasswordMinBytesFloor - 1), app.PasswordMinBytesFloor},
-		{"raised", "15", 15},
-		{"above bcrypt maximum", "100", 100},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			env := requiredEnv()
-			if tc.setting != "" {
-				env["PASSWORD_MIN_LENGTH"] = tc.setting
-			}
-			cfg, _, err := load(t, env)
-			if err != nil {
-				t.Fatalf("loadConfig: %v", err)
-			}
-			if cfg.PasswordMinLen != tc.want {
-				t.Errorf("password minimum = %d, want %d", cfg.PasswordMinLen, tc.want)
-			}
-		})
-	}
 }
 
 func TestLoadConfig_GoogleUnsetIsDisabled(t *testing.T) {

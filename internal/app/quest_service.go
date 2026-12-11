@@ -14,10 +14,6 @@ import (
 	"github.com/softsrv/chorus/internal/db"
 )
 
-// MaxPageSize caps list endpoints so a single request can't pull an unbounded
-// number of rows.
-const MaxPageSize = 100
-
 // NumberField is a numeric request field as it arrived: absent (Set false),
 // present but not an integer (Invalid true), or an integer Value. Carrying the
 // bad case to the service lets one validation error list every bad field.

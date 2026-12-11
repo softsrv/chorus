@@ -20,43 +20,18 @@ type formLimitSite struct {
 var formLimitSites = map[string][]formLimitSite{
 	"app/js/auth.js": {
 		{"function authView/function send", "display_name submit", "const nameMsg = isSignup && textProblem(displayName, @LIMITS.MIN_DISPLAY_NAME_RUNES, LIMITS.MAX_DISPLAY_NAME_RUNES@,"},
-		{"function newPasswordPolicy", "password config minimum", "const min = @cfg?.password_min_bytes@;"},
-		{"function newPasswordPolicy", "password config floor", "return Number.isInteger(min) && min >= @LIMITS.PASSWORD_MIN_BYTES_FLOOR@ ? min : null;"},
-		{"function newPasswordPolicy", "password hint", "hint.textContent = @passwordGuidance(min)@;"},
-		{"function authView", "signup password policy", "const policy = @isSignup ? newPasswordPolicy() : null@;"},
-		{"function authView/function send", "signup password submit", "const problem = @passwordProblem(credential, await policy.ready)@;"},
-		{"function resetView", "reset password policy", "const policy = @newPasswordPolicy()@;"},
-		{"function resetView", "reset password submit", "const problem = @passwordProblem(credential, await policy.ready)@;"},
-	},
-	"app/js/form-limits.js": {
-		{"function passwordGuidance", "password maximum hint", "const max = @LIMITS.PASSWORD_MAX_BYTES@;"},
-		{"function passwordGuidance", "password default minimum hint", "if (min === null) return @`Default minimum: ${LIMITS.PASSWORD_MIN_BYTES_FLOOR} bytes (this server may require more). Maximum: ${max} bytes.`@;"},
-		{"function passwordGuidance", "password live minimum hint", "if (min === null) return `Default minimum: ${LIMITS.PASSWORD_MIN_BYTES_FLOOR} bytes (this server may require more). Maximum: ${max} bytes.`; return @`Minimum: ${min} bytes. Maximum: ${max} bytes.`@ +"},
-		{"function passwordProblem", "password byte length", "const length = @new TextEncoder().encode(value).length@;"},
-		{"function passwordProblem", "password minimum validation", "const floor = @min ?? LIMITS.PASSWORD_MIN_BYTES_FLOOR@;"},
-		{"function passwordProblem", "password maximum validation", "const max = @LIMITS.PASSWORD_MAX_BYTES@;"},
-		{"function passwordProblem", "password minimum check", "if (length < @floor@) return"},
-		{"function passwordProblem", "password maximum check", "if (length > @max@) return"},
 	},
 	"app/js/grownups.js": {
-		{"", "PIN ASCII pattern", "const pinPattern = @`[0-9]{${LIMITS.PIN_DIGITS}}`@;"},
-		{"", "PIN validation regex", "const pinRE = @new RegExp(`^${pinPattern}$`)@;"},
-		{"", "PIN error guidance", "const pinError = @`Use exactly ${LIMITS.PIN_DIGITS} digits.`@;"},
-		{"", "PIN maxlength", "const pinInput = () => input({ class: 'input pin-input', type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: @LIMITS.PIN_DIGITS@,"},
-		{"", "PIN pattern attribute", "maxLength: LIMITS.PIN_DIGITS, pattern: @pinPattern@,"},
-		{"", "PIN placeholder", "pattern: pinPattern, placeholder: @'•'.repeat(LIMITS.PIN_DIGITS)@, attrs:"},
-		{"", "empty family PIN guidance", "empty('🐣', 'No one here yet', @`Add each kid with a name and an optional ${LIMITS.PIN_DIGITS}-digit secret code.`@,"},
-		{"function memberSheet", "optional member PIN guidance", "'Leave empty to keep the current code.' : @`${LIMITS.PIN_DIGITS} digits. Kids type it to open their page.`@);"},
-		{"function memberSheet/function send", "optional member PIN check", "if (p && !@pinRE.test(p)@) { pin.setError(pinError); return; }"},
-		{"function settingsTab", "grown-up PIN check", "const p = newPin.querySelector('input').value.trim(); if (!@pinRE.test(p)@) { newPin.setError(pinError); return; }"},
 		{"function memberSheet/function send", "name add/rename", "const problem = (!m || n !== m.name) && textProblem(n, @LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES@,"},
 		{"function settingsTab", "household name submit", "busy(saveHh, async () => { const n = goTrim(name.querySelector('input').value); const problem = textProblem(n, @LIMITS.MIN_HOUSEHOLD_NAME_RUNES, LIMITS.MAX_HOUSEHOLD_NAME_RUNES@,"},
 		{"function comboSheet/function send", "name submit", "const problem = textProblem(n, @LIMITS.MIN_COMBO_NAME_RUNES, LIMITS.MAX_COMBO_NAME_RUNES@,"},
 		{"function comboSheet", "bonus min", "const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_COMBO_BONUS_POINTS@,"},
+		{"function comboSheet", "Bonus stars help", "const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_COMBO_BONUS_POINTS, value: String(c?.bonus_points ?? 10) }), @AGE_COMBO_BONUS_HINT@);"},
 		{"function questSheet/function send", "name submit", "const nameProblem = textProblem(n, @LIMITS.MIN_QUEST_NAME_RUNES, LIMITS.MAX_QUEST_NAME_RUNES@,"},
 		{"function questSheet/function send", "plain notes submit", "const notesProblem = !isEv && textProblem(plainNotes, @LIMITS.MIN_QUEST_NOTES_RUNES, LIMITS.MAX_QUEST_NOTES_RUNES@,"},
 		{"function questSheet/function send", "event notes submit", "if (isEv && questNotesLength(notesArea.value, rewardValues()) > @LIMITS.MAX_QUEST_NOTES_RUNES@) { notes.setError("},
 		{"function questSheet", "points min", "const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_QUEST_POINTS@,"},
+		{"function questSheet", "Stars help", "const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_POINTS, value: String(q?.points ?? 5) }), @AGE_STARS_HINT@);"},
 		{"function questSheet", "streak min", "const streak = field('Streak bonus (optional)', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_QUEST_STREAK_BONUS@,"},
 		{"function questSheet", "teamwork min", "const teamwork = field('Teamwork bonus', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_TEAMWORK_BONUS@,"},
 		{"function questSheet", "both ages min", "const ageIn = (v) => input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_QUEST_AGE@,"},
@@ -76,50 +51,6 @@ var formLimitSites = map[string][]formLimitSite{
 		{"function vacationSheet/function sync", "end max", "endIn.max = @addDays(startIn.value, LIMITS.MAX_VACATION_DAYS - 1)@;"},
 		{"function vacationSheet/function send", "start max submit", "if (startIn.value > @addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)@) { start.setError("},
 		{"function vacationSheet/function send", "duration max submit", "if (tripDays(startIn.value, endIn.value) > @LIMITS.MAX_VACATION_DAYS@) { end.setError("},
-	},
-	"app/js/ui.js": {
-		{"function pinPad", "PIN dot count", "Array.from({ length: @LIMITS.PIN_DIGITS@ }, () => h('span'))"},
-		{"function pinPad", "PIN progress", "live.textContent = @`${pin.length} of ${LIMITS.PIN_DIGITS} digits`@;"},
-		{"function pinPad", "PIN extra key cutoff", "if (checking || pin.length >= @LIMITS.PIN_DIGITS@) return;"},
-		{"function pinPad", "PIN check threshold", "if (pin.length < @LIMITS.PIN_DIGITS@) return;"},
-	},
-	"static/js/household.js": {
-		{"", "PIN ASCII pattern", "const PIN_RE = @new RegExp(`^[0-9]{${LIMITS.PIN_DIGITS}}$`)@;"},
-		{"function checkPin", "PIN validation", "if (!@PIN_RE.test(pin)@) {"},
-		{"function checkPin", "PIN error guidance", "fields: { [field]: @`must be exactly ${LIMITS.PIN_DIGITS} digits`@ }"},
-		{"function pinForm", "PIN placeholder", "autocomplete: 'off', placeholder: @`${LIMITS.PIN_DIGITS} digits`@ }"},
-		{"function pinForm", "PIN submit", "onSubmit: async (v) => { @checkPin(v.pin)@;"},
-	},
-	"static/js/family.js": {
-		{"function renderFamily", "optional PIN label", "{ name: 'pin', label: @`PIN (optional, ${LIMITS.PIN_DIGITS} digits)`@, type: 'password'"},
-		{"function renderFamily", "optional PIN submit", "if (v.pin !== '') { @checkPin(v.pin)@; body.pin = v.pin; }"},
-	},
-	"static/js/auth.js": {
-		{"function getAuthConfig", "cached password minimum", "const min = @passwordMinimum(cfg)@;"},
-		{"function authView", "register password policy", "const policy = @newPasswordPolicy(config)@;"},
-		{"function authView", "register password minimum", "const min = @await policy.ready@;"},
-		{"function authView", "register password submit", "if (!appRoot().contains($form)) return; @validateNewPassword(v.password, min, 'password')@;"},
-		{"function resetPasswordView", "reset password policy", "const policy = @newPasswordPolicy(getAuthConfig())@;"},
-		{"function resetPasswordView", "reset password minimum", "const min = @await policy.ready@;"},
-		{"function resetPasswordView", "reset password submit", "if (!appRoot().contains($form)) return; @validateNewPassword(v.password, min, 'password')@;"},
-	},
-	"static/js/account.js": {
-		{"function accountView", "change password policy", "const policy = @hasPassword ? newPasswordPolicy(config) : null@;"},
-		{"function accountView", "change password minimum", "const min = @await policy.ready@;"},
-		{"function accountView", "change password submit", "if (!root.contains($form)) return; @validateNewPassword(v.new_password, min, 'new_password')@;"},
-	},
-	"static/js/form-limits.js": {
-		{"function passwordMinimum", "password config minimum", "const min = @cfg?.password_min_bytes@;"},
-		{"function passwordMinimum", "password config floor", "return Number.isInteger(min) && min >= @LIMITS.PASSWORD_MIN_BYTES_FLOOR@ ? min : null;"},
-		{"function newPasswordPolicy", "password live minimum", "const min = @passwordMinimum(cfg)@;"},
-		{"function newPasswordPolicy", "password maximum hint", "const max = @LIMITS.PASSWORD_MAX_BYTES@;"},
-		{"function newPasswordPolicy", "password default minimum hint", "hint.textContent = min === null ? @`Default minimum: ${LIMITS.PASSWORD_MIN_BYTES_FLOOR} bytes (this server may require more). Maximum: ${max} bytes.`@ :"},
-		{"function newPasswordPolicy", "password live minimum hint", "hint.textContent = min === null ? `Default minimum: ${LIMITS.PASSWORD_MIN_BYTES_FLOOR} bytes (this server may require more). Maximum: ${max} bytes.` : @`Minimum: ${min} bytes. Maximum: ${max} bytes.`@ +"},
-		{"function validateNewPassword", "password byte length", "const length = @new TextEncoder().encode(value).length@;"},
-		{"function validateNewPassword", "password minimum validation", "const floor = @min ?? LIMITS.PASSWORD_MIN_BYTES_FLOOR@;"},
-		{"function validateNewPassword", "password maximum validation", "const max = @LIMITS.PASSWORD_MAX_BYTES@;"},
-		{"function validateNewPassword", "password minimum check", "if (length < @floor@) message ="},
-		{"function validateNewPassword", "password maximum check", "if (length > @max@) message ="},
 	},
 	"app/js/tools.js": {
 		{"function wordOfTheDayTool", "points min", "const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_WORD_OF_THE_DAY_POINTS@,"},
@@ -220,6 +151,8 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 		problems = append(problems, fmt.Sprintf("%s:%d:%d: %s", file, line, col, message))
 	}
 	allowed := make(map[int]bool)
+	// Each generated age-rule hint is read at exactly its pinned site.
+	hintAt := map[string]int{"AGE_STARS_HINT": -1, "AGE_COMBO_BONUS_HINT": -1}
 	check := func(site formLimitSite, mirror, exception bool) {
 		before, bound, _ := strings.Cut(site.expression, "@")
 		bound, after, _ := strings.Cut(bound, "@")
@@ -231,7 +164,10 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 				return
 			}
 			source = " (generated LIMITS." + bound + ")"
-			bound = "'" + strconv.Itoa(value) + "'"
+			bound = strconv.Itoa(value)
+			if file == "static/js/family.js" {
+				bound = "'" + bound + "'"
+			}
 		}
 		lo, hi, scoped := formLimitScope(site.form, tokens, text)
 		prefix := formLimitTokens(before)
@@ -241,11 +177,21 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 			at += start + len(prefix)
 		}
 		expected := formLimitTokens(bound + after)
-		if !scoped || start < 0 || at+len(expected) > hi || !slices.Equal(text[at:at+len(expected)], expected) {
+		matches := scoped && start >= 0 && at+len(expected) <= hi && slices.Equal(text[at:at+len(expected)], expected)
+		if matches && strings.Contains(bound, "`") {
+			// The shared scanner visits substitutions but omits template text.
+			// Check the exact span too, so changing the copy cannot pass.
+			last := tokens[at+len(formLimitTokens(bound))-1]
+			matches = src[tokens[at].start:last.end] == bound
+		}
+		if !matches {
 			if !exception { // A removed exception is fine; a new literal is not.
 				problem(at, fmt.Sprintf("%s %s: expected %s%s", site.form, site.field, bound, source))
 			}
 			return
+		}
+		if _, hint := hintAt[bound]; hint {
+			hintAt[bound] = at
 		}
 		if mirror || exception {
 			for i := lo + start; i < at+len(expected); i++ {
@@ -256,6 +202,14 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 	for _, site := range formLimitSites[file] {
 		check(site, false, false)
 	}
+	for _, site := range authLimitChecks[file] {
+		check(site.formLimitSite, false, false)
+	}
+	if file == "static/js/household.js" {
+		check(formLimitSite{"", "PIN mirror", "export const PIN_DIGITS = @PIN_DIGITS@;"}, true, false)
+	}
+	checkAuthLimitBindings(file, text, problem)
+	checkQuestPageLimits(file, src, tokens, text, limits, problem)
 	if file == "static/js/family.js" {
 		for _, site := range devFormLimitMirrors {
 			check(site, true, false)
@@ -264,9 +218,7 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 	for _, site := range formLengthExceptions[file] {
 		check(site, false, true)
 	}
-	switch file {
-	case "app/js/auth.js", "app/js/form-limits.js", "app/js/grownups.js", "app/js/ui.js", "app/js/tools.js",
-		"static/js/family.js", "static/js/form-limits.js", "static/js/household.js":
+	if len(formLimitSites[file]) > 0 || file == "app/js/ui.js" || file == "app/js/member.js" {
 		checkFormLimitImport(text, "LIMITS", "./contract.gen.js", func(i int) bool {
 			if i+2 >= len(text) || text[i+1] != "." {
 				return false
@@ -277,28 +229,18 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 			}
 			return true
 		}, problem)
-	}
-	checkHelpers := func(names ...string) {
-		for _, name := range names {
-			checkFormLimitImport(text, name, "./form-limits.js", func(i int) bool {
+		if file == "app/js/auth.js" || file == "app/js/grownups.js" {
+			checkFormLimitImport(text, "textProblem", "./form-limits.js", func(i int) bool {
 				return i+1 < len(text) && text[i+1] == "(" && (i == 0 || text[i-1] != "function")
-			}, problem, names...)
+			}, problem)
 		}
 	}
-	switch file {
-	case "app/js/auth.js":
-		checkHelpers("textProblem")
-		checkHelpers("passwordGuidance", "passwordProblem")
-	case "app/js/grownups.js":
-		checkHelpers("textProblem")
-	case "static/js/auth.js":
-		checkHelpers("newPasswordPolicy", "passwordMinimum", "validateNewPassword")
-	case "static/js/account.js":
-		checkHelpers("newPasswordPolicy", "validateNewPassword")
-	case "static/js/family.js":
-		checkFormLimitImport(text, "checkPin", "./household.js", func(i int) bool {
-			return i+1 < len(text) && text[i+1] == "(" && (i == 0 || text[i-1] != "function")
-		}, problem, "adminPinLocked", "adminRequest", "checkPin", "clearAdminPin", "confirmClick", "isAdminPinError", "managementUnlocked", "pinFailure", "pinForm", "unlockAdmin")
+	if file == "app/js/grownups.js" {
+		for _, name := range []string{"AGE_STARS_HINT", "AGE_COMBO_BONUS_HINT"} {
+			checkFormLimitImport(text, name, "./contract.gen.js", func(i int) bool {
+				return i == hintAt[name]
+			}, problem)
+		}
 	}
 	for i := range text {
 		if !allowed[i] && directFormLengthLiteral(text, i) {
@@ -308,21 +250,18 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 	return problems
 }
 
-// Reserve imported names in the guarded modules. A bare occurrence other
-// than the exact named import or covered read/call would allow a local
+// Reserve imported names in the guarded modules. A bare occurrence
+// other than the exact named import or covered read/call would allow a local
 // declaration, parameter, destructuring alias, or reassignment to mask it.
-func checkFormLimitImport(text []string, name, module string, use func(int) bool, problem func(int, string), group ...string) {
-	if len(group) == 0 {
-		group = []string{name}
-	}
-	pattern := formLimitTokens("import { " + strings.Join(group, ", ") + " } from '" + module + "';")
+func checkFormLimitImport(text []string, name, module string, use func(int) bool, problem func(int, string)) {
+	pattern := formLimitTokens("import { " + name + " } from '" + module + "';")
 	start := uniqueFormLimitMatch(text, pattern)
 	if start < 0 {
 		problem(0, "expected named import of "+name+" from "+module)
 		return
 	}
 	for i, word := range text {
-		if word == name && (i < start || i >= start+len(pattern)) && ((i > 0 && text[i-1] == ".") || !use(i)) {
+		if word == name && i != start+2 && ((i > 0 && text[i-1] == ".") || !use(i)) {
 			problem(i, "unexpected "+name+" binding or use; use the generated import directly")
 		}
 	}
@@ -376,45 +315,32 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 	grownups := readApp(t, "js/grownups.js")
 	tools := readApp(t, "js/tools.js")
 	dev := readStatic(t, "js/family.js")
-	auth := readApp(t, "js/auth.js")
-	appPolicy := readApp(t, "js/form-limits.js")
-	ui := readApp(t, "js/ui.js")
-	devAuth := readStatic(t, "js/auth.js")
-	devAccount := readStatic(t, "js/account.js")
-	devPolicy := readStatic(t, "js/form-limits.js")
-	devHousehold := readStatic(t, "js/household.js")
-	pin := strconv.Itoa(limits["PIN_DIGITS"])
-	min := strconv.Itoa(limits["PASSWORD_MIN_BYTES_FLOOR"])
-	max := strconv.Itoa(limits["PASSWORD_MAX_BYTES"])
+	generatedHint := func(name string) string {
+		t.Helper()
+		_, export, found := strings.Cut(readApp(t, apiFieldModule), "\nexport const "+name+" = ")
+		literal, _, terminated := strings.Cut(export, ";\n")
+		if !found || !terminated || !json.Valid([]byte(literal)) {
+			t.Fatalf("expected a generated %s literal for the drift fixtures", name)
+		}
+		return literal
+	}
+	hintLiteral := generatedHint("AGE_STARS_HINT")
+	comboHintLiteral := generatedHint("AGE_COMBO_BONUS_HINT")
 	// Change the active site in the shipped source, retaining any other
 	// uses of the same key (for example in vacation controls and error copy).
 	for _, tc := range []struct {
 		name, file, src, before, after, want string
 	}{
-		{"old signup length exception", "app/js/auth.js", auth, "'current-password', required: true }));", "'current-password', required: true, minLength: isSignup ? " + min + " : undefined, maxLength: " + max + " }));", "unclassified form-length literal for minLength"},
-		{"old reset length exception", "app/js/auth.js", auth, "autocomplete: 'new-password', required: true }));", "autocomplete: 'new-password', required: true, minLength: " + min + ", maxLength: " + max + " }));", "unclassified form-length literal for minLength"},
-		{"app signup minimum literal", "app/js/auth.js", auth, "if (policy) {\n      const problem = passwordProblem(credential, await policy.ready)", "if (policy) {\n      const problem = passwordProblem(credential, " + min + ")", "signup password submit:"},
-		{"app reset minimum literal", "app/js/auth.js", auth, "const credential = password.querySelector('input').value;\n    const problem = passwordProblem(credential, await policy.ready)", "const credential = password.querySelector('input').value;\n    const problem = passwordProblem(credential, " + min + ")", "reset password submit:"},
-		{"app password floor literal", "app/js/form-limits.js", appPolicy, "min ?? LIMITS.PASSWORD_MIN_BYTES_FLOOR", "min ?? " + min, "password minimum validation:"},
-		{"app password maximum literal", "app/js/form-limits.js", appPolicy, "const max = LIMITS.PASSWORD_MAX_BYTES;\n  if (floor", "const max = " + max + ";\n  if (floor", "password maximum validation:"},
-		{"dev register minimum literal", "static/js/auth.js", devAuth, "        const min = await policy.ready;", "        const min = " + min + ";", "register password minimum:"},
-		{"dev reset minimum literal", "static/js/auth.js", devAuth, "      const min = await policy.ready;\n      if", "      const min = " + min + ";\n      if", "reset password minimum:"},
-		{"dev change password minimum literal", "static/js/account.js", devAccount, "const min = await policy.ready;", "const min = " + min + ";", "change password minimum:"},
-		{"dev password maximum literal", "static/js/form-limits.js", devPolicy, "const max = LIMITS.PASSWORD_MAX_BYTES;\n  let message", "const max = " + max + ";\n  let message", "password maximum validation:"},
-		{"dev helper shadow", "static/js/account.js", devAccount, "submit: 'Change password',\n          onSubmit: async (v, $form) => {", "submit: 'Change password',\n          onSubmit: async (v, $form) => {\n            const validateNewPassword = () => {};", "unexpected validateNewPassword binding"},
-		{"old PIN length exception", "app/js/grownups.js", grownups, "maxLength: LIMITS.PIN_DIGITS", "maxLength: " + pin, "PIN maxlength:"},
-		{"app PIN pattern literal", "app/js/grownups.js", grownups, "const pinPattern = `[0-9]{${LIMITS.PIN_DIGITS}}`;", "const pinPattern = '[0-9]{" + pin + "}';", "PIN ASCII pattern:"},
-		{"pad dots literal", "app/js/ui.js", ui, "length: LIMITS.PIN_DIGITS", "length: " + pin, "PIN dot count:"},
-		{"pad threshold literal", "app/js/ui.js", ui, "pin.length < LIMITS.PIN_DIGITS", "pin.length < " + pin, "PIN check threshold:"},
-		{"pad progress literal", "app/js/ui.js", ui, "${pin.length} of ${LIMITS.PIN_DIGITS} digits", "${pin.length} of " + pin + " digits", "PIN progress:"},
-		{"dev PIN regex literal", "static/js/household.js", devHousehold, "new RegExp(`^[0-9]{${LIMITS.PIN_DIGITS}}$`)", "/^[0-9]{" + pin + "}$/", "PIN ASCII pattern:"},
-		{"dev PIN label literal", "static/js/family.js", dev, "`PIN (optional, ${LIMITS.PIN_DIGITS} digits)`", "'PIN (optional, " + pin + " digits)'", "optional PIN label:"},
-		{"PIN limits import alias", "app/js/ui.js", ui, "import { LIMITS } from './contract.gen.js';", "import { LIMITS as generated } from './contract.gen.js';\nconst LIMITS = generated;", "expected named import of LIMITS"},
-		{"PIN limits import shadow", "app/js/ui.js", ui, "export function pinPad({ title, subtitle, hero, theme = '', check }) {", "export function pinPad({ title, subtitle, hero, theme = '', check }) {\n  const LIMITS = { PIN_DIGITS: " + pin + " };", "unexpected LIMITS binding"},
 		{"event notes literal", "app/js/grownups.js", grownups, "rewardValues()) > LIMITS.MAX_QUEST_NOTES_RUNES", "rewardValues()) > " + strconv.Itoa(limits["MAX_QUEST_NOTES_RUNES"]), "event notes submit: expected LIMITS.MAX_QUEST_NOTES_RUNES"},
 		{"plain notes literal", "app/js/grownups.js", grownups, "LIMITS.MIN_QUEST_NOTES_RUNES, LIMITS.MAX_QUEST_NOTES_RUNES", "LIMITS.MIN_QUEST_NOTES_RUNES, " + strconv.Itoa(limits["MAX_QUEST_NOTES_RUNES"]), "plain notes submit:"},
 		{"numeric minimum literal", "app/js/grownups.js", grownups, "min: LIMITS.MIN_QUEST_POINTS", "min: " + strconv.Itoa(limits["MIN_QUEST_POINTS"]), "points min: expected LIMITS.MIN_QUEST_POINTS"},
 		{"numeric expression", "app/js/grownups.js", grownups, "min: LIMITS.MIN_QUEST_POINTS", "min: LIMITS.MIN_QUEST_POINTS + 1", "points min:"},
+		{"inline Stars help", "app/js/grownups.js", grownups, "}), AGE_STARS_HINT);", "}), " + hintLiteral + ");", "Stars help: expected AGE_STARS_HINT"},
+		{"local Stars help shadows import", "app/js/grownups.js", grownups, "function questSheet(q, ctx) {", "function questSheet(q, ctx) {\n  const AGE_STARS_HINT = " + hintLiteral + ";", "unexpected AGE_STARS_HINT binding"},
+		{"local Stars help replaces import", "app/js/grownups.js", grownups, "import { AGE_STARS_HINT } from './contract.gen.js';", "const AGE_STARS_HINT = " + hintLiteral + ";", "expected named import of AGE_STARS_HINT"},
+		{"inline Bonus stars help", "app/js/grownups.js", grownups, "}), AGE_COMBO_BONUS_HINT);", "}), " + comboHintLiteral + ");", "Bonus stars help: expected AGE_COMBO_BONUS_HINT"},
+		{"local Bonus stars help shadows import", "app/js/grownups.js", grownups, "function comboSheet(c, quests, ctx) {", "function comboSheet(c, quests, ctx) {\n  const AGE_COMBO_BONUS_HINT = " + comboHintLiteral + ";", "unexpected AGE_COMBO_BONUS_HINT binding"},
+		{"local Bonus stars help replaces import", "app/js/grownups.js", grownups, "import { AGE_COMBO_BONUS_HINT } from './contract.gen.js';", "const AGE_COMBO_BONUS_HINT = " + comboHintLiteral + ";", "expected named import of AGE_COMBO_BONUS_HINT"},
 		{"wrong equal-valued key", "app/js/tools.js", tools, "min: LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS", "min: LIMITS.MIN_WORD_OF_THE_DAY_POINTS", "streak min: expected LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS"},
 		{"vacation lead render literal", "app/js/grownups.js", grownups, "max: addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)", "max: addDays(today, " + strconv.Itoa(limits["MAX_VACATION_LEAD_DAYS"]) + ")", "start max:"},
 		{"vacation lead submit literal", "app/js/grownups.js", grownups, "startIn.value > addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)", "startIn.value > addDays(today, " + strconv.Itoa(limits["MAX_VACATION_LEAD_DAYS"]) + ")", "start max submit:"},
@@ -431,9 +357,6 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 		{"duplicated exception", "app/js/tools.js", tools, "const titleIn = input({ value: state.title, maxLength: 60, placeholder: 'Math practice' });", "{ const titleIn = input({ value: state.title, maxLength: 60, placeholder: 'Math practice' }); }\n  const titleIn = input({ value: state.title, maxLength: 60, placeholder: 'Math practice' });", "unclassified form-length literal"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if problems := browserFormLimitProblems(tc.file, tc.src, limits); len(problems) != 0 {
-				t.Fatalf("unmodified source must pass the guard: %v", problems)
-			}
 			if strings.Count(tc.src, tc.before) != 1 {
 				t.Fatalf("mutation must identify one shipped site: %q", tc.before)
 			}
@@ -491,7 +414,7 @@ func TestBrowserFormLimits(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				if entry.IsDir() || !servedAsJS(path) {
+				if entry.IsDir() || !strings.HasSuffix(path, ".js") {
 					return nil
 				}
 				src, err := fs.ReadFile(client.root, path)

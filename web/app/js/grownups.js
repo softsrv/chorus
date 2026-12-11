@@ -7,6 +7,8 @@ import { signOut } from './auth.js';
 import { ROUTES, go, grownupsRoute } from './nav.js';
 import { toolsTab } from './tools.js';
 import { LIMITS } from './contract.gen.js';
+import { AGE_STARS_HINT } from './contract.gen.js';
+import { AGE_COMBO_BONUS_HINT } from './contract.gen.js';
 import { textProblem } from './form-limits.js';
 
 const TABS = [
@@ -384,8 +386,7 @@ function vacationSheet(today, ctx) {
 // A PIN is masked text, not a password field, so password managers don't
 // offer to save it or overlay the page.
 const pinPattern = `[0-9]{${LIMITS.PIN_DIGITS}}`;
-const pinRE = new RegExp(`^${pinPattern}$`);
-const pinError = `Use exactly ${LIMITS.PIN_DIGITS} digits.`;
+const validPin = (value) => new RegExp(`^(?:${pinPattern})$`).test(value);
 const pinInput = () => input({ class: 'input pin-input', type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: LIMITS.PIN_DIGITS, pattern: pinPattern, placeholder: '•'.repeat(LIMITS.PIN_DIGITS), attrs: { 'data-1p-ignore': true, 'data-bwignore': true, 'data-lpignore': 'true' } });
 
 // memberSheet adds or edits a kid. bday is the member's {birthday, age} from
@@ -397,7 +398,7 @@ function memberSheet(m, ctx, bday) {
   const bdayIn = input({ type: 'date', value: bday?.birthday || '', max: today });
   const birthday = (!m || bday) && field('Birthday (optional)', bdayIn, 'Lets you make quests for certain ages, and older kids earn more stars. Only grown-ups see it.');
   const pin = field(m ? 'New secret code (optional)' : 'Secret code (optional)', pinInput(), m?.has_pin ? 'Leave empty to keep the current code.' : `${LIMITS.PIN_DIGITS} digits. Kids type it to open their page.`);
-  const removePin = m?.has_pin && h('label', { class: 'check' }, h('input', { type: 'checkbox' }), 'Remove the secret code');
+  const removePin = m?.has_pin ? h('label', { class: 'check' }, h('input', { type: 'checkbox' }), 'Remove the secret code') : null;
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: m ? 'Save' : 'Add to family' });
   const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, name, birthday, pin, removePin, save);
   const s = sheet({ title: m ? `Edit ${m.name}` : 'Add a kid', body: form });
@@ -412,7 +413,7 @@ function memberSheet(m, ctx, bday) {
     if (problem) { name.setError(problem); return; }
     if (birthday && bdayIn.validity?.badInput) { birthday.setError('Pick a full date.'); return; }
     if (bd > today) { birthday.setError('A birthday can’t be in the future.'); return; }
-    if (p && !pinRE.test(p)) { pin.setError(pinError); return; }
+    if (p && !validPin(p)) { pin.setError(`Use exactly ${LIMITS.PIN_DIGITS} digits.`); return; }
     try {
       if (!m) {
         const made = await admin('POST', hpath('/family-members'), p ? { name: n, pin: p } : { name: n });
@@ -540,12 +541,12 @@ async function questsTab(ctx) {
 // allQuests reads every page of the household's quests, so the list and the
 // combos name every quest, however many there are.
 async function allQuests() {
-  const page = await api('GET', hpath('/quests?limit=100'));
+  const page = await api('GET', hpath(`/quests?limit=${LIMITS.MAX_PAGE_SIZE}`));
   const all = [...(page.items || [])];
   let next = page.next_offset;
   for (let pages = 1; next !== null && next !== undefined; pages += 1) {
     if (pages >= 100) throw new Error('There are too many quests to show.');
-    const more = await api('GET', hpath(`/quests?limit=100&offset=${next}`));
+    const more = await api('GET', hpath(`/quests?limit=${LIMITS.MAX_PAGE_SIZE}&offset=${next}`));
     all.push(...(more.items || []));
     next = more.next_offset;
   }
@@ -602,7 +603,7 @@ function combosSection(combos, quests, ctx) {
 
 function comboSheet(c, quests, ctx) {
   const name = field('Combo name', input({ value: c?.name || '', placeholder: 'e.g. Morning routine' }));
-  const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_COMBO_BONUS_POINTS, value: String(c?.bonus_points ?? 10) }), 'Extra stars for doing every quest in the combo on the same day, for a 5-year-old. Older kids earn more.');
+  const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_COMBO_BONUS_POINTS, value: String(c?.bonus_points ?? 10) }), AGE_COMBO_BONUS_HINT);
   // Which quests: one toggle per household quest, the combo's own picked.
   const picked = new Set(comboQuests(c, quests).quests.map((q) => q.id));
   const toggles = quests.map((q) => {
@@ -669,10 +670,6 @@ function questStatus(q, holder) {
   if (q.available) return 'Ready to pick';
   return holder ? `${holder.name} is on it` : 'Resting';
 }
-
-// AGE_STARS_HINT explains to grown-ups how every star value they set is
-// paid. Kids only ever see their own scaled values.
-const AGE_STARS_HINT = 'What a 5-year-old earns. Each year older earns 10% more, up to 2.2× at 17. Grown-ups (18 and up) earn none.';
 
 const REPEATS = [[1, 'Every day'], [2, 'Every 2 days'], [3, 'Every 3 days'], [7, 'Every week'], [14, 'Every 2 weeks'], [30, 'Every month']];
 
@@ -960,7 +957,7 @@ async function settingsTab(ctx) {
     busy(setPin, async () => {
       newPin.setError('');
       const p = newPin.querySelector('input').value.trim();
-      if (!pinRE.test(p)) { newPin.setError(pinError); return; }
+      if (!validPin(p)) { newPin.setError(`Use exactly ${LIMITS.PIN_DIGITS} digits.`); return; }
       try {
         await admin('PUT', hpath('/admin-pin'), { pin: p });
         store.adminPin = p;

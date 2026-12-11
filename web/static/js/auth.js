@@ -1,25 +1,12 @@
 import { authConfig, clearTokens, DEVICE_NAME, googleSignIn, publicApi, setTokens } from './api.js';
 import { state, views } from './state.js';
 import { alertBox, appRoot, card, el, form, showError, toast } from './dom.js';
-import { newPasswordPolicy, passwordMinimum, validateNewPassword } from './form-limits.js';
 
 export function getAuthConfig() {
-  if (passwordMinimum(state.authConfig) !== null) return Promise.resolve(state.authConfig);
   if (!state.authConfigPromise) {
-    const pending = authConfig().then((cfg) => {
-      // Keep usable Google settings if a later retry cannot read them, but
-      // never cache an absent or invalid password minimum as policy.
-      const result = { ...state.authConfig };
-      if (typeof cfg?.google_sign_in === 'boolean') result.google_sign_in = cfg.google_sign_in;
-      if (typeof cfg?.google_calendar === 'boolean') result.google_calendar = cfg.google_calendar;
-      if (typeof cfg?.google_client_id === 'string') result.google_client_id = cfg.google_client_id;
-      const min = passwordMinimum(cfg);
-      if (min !== null) result.password_min_bytes = min;
-      if (state.authConfigPromise === pending) {
-        state.authConfig = result;
-        state.authConfigPromise = null;
-      }
-      return result;
+    const pending = authConfig().catch(() => {
+      if (state.authConfigPromise === pending) state.authConfigPromise = null;
+      return { google_sign_in: false, google_calendar: false };
     });
     state.authConfigPromise = pending;
   }
@@ -125,7 +112,8 @@ function googleButton(cfg) {
 
 export async function authView(tab, alertMsg = null) {
   views.renderNav();
-  const config = tab === 'forgot' ? null : getAuthConfig();
+  state.removeButtonFocusListener?.();
+  const minimumHint = el('p', { class: 'text-sm opacity-70', text: 'The server checks the minimum password length.' });
   const tabs = [['login', 'Sign in'], ['register', 'Register'], ['forgot', 'Forgot password']];
   const $body = el('div', { class: 'space-y-3' });
   if (alertMsg) {
@@ -150,8 +138,7 @@ export async function authView(tab, alertMsg = null) {
       },
     }));
   } else if (tab === 'register') {
-    const policy = newPasswordPolicy(config);
-    $body.append(policy.hint, form({
+    $body.append(form({
       fields: [
         { name: 'display_name', label: 'Display name', required: true },
         { name: 'email', label: 'Email', type: 'email', required: true, autocomplete: 'email' },
@@ -159,13 +146,11 @@ export async function authView(tab, alertMsg = null) {
       ],
       submit: 'Create account',
       onSubmit: async (v, $form) => {
-        const min = await policy.ready;
-        if (!appRoot().contains($form)) return;
-        validateNewPassword(v.password, min, 'password');
         const res = await publicApi('POST', '/auth/register', { ...v, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '' });
         $form.replaceWith(alertBox('success', `${res.message} (Local dev: open smtp4dev at http://localhost:5080.)`));
       },
     }));
+    $body.append(minimumHint);
   } else {
     $body.append(form({
       fields: [{ name: 'email', label: 'Email', type: 'email', required: true, autocomplete: 'email' }],
@@ -177,9 +162,16 @@ export async function authView(tab, alertMsg = null) {
     }));
   }
   const root = appRoot();
-  root.replaceChildren(el('div', { class: 'max-w-md mx-auto' }, card('Welcome to QuestParty', tabBar, $body)));
-  const cfg = await config;
-  if (root.contains($body) && cfg?.google_sign_in === true) $body.append(...googleButton(cfg));
+  const page = el('div', { class: 'max-w-md mx-auto' }, card('Welcome to QuestParty', tabBar, $body));
+  root.replaceChildren(page);
+  if (tab !== 'login' && tab !== 'register') return;
+  const cfg = await getAuthConfig();
+  if (page.parentNode !== root) return;
+  const minimum = cfg?.password_min_length;
+  if (tab === 'register' && Number.isSafeInteger(minimum) && minimum > 0) {
+    minimumHint.textContent = `At least ${minimum} bytes.`;
+  }
+  if (cfg?.google_sign_in === true) $body.append(...googleButton(cfg));
 }
 
 export async function verifyEmailView(token) {
@@ -197,14 +189,10 @@ export async function verifyEmailView(token) {
 
 export function resetPasswordView(token) {
   views.renderNav();
-  const policy = newPasswordPolicy(getAuthConfig());
-  appRoot().replaceChildren(el('div', { class: 'max-w-md mx-auto' }, card('Choose a new password', policy.hint, form({
+  appRoot().replaceChildren(el('div', { class: 'max-w-md mx-auto' }, card('Choose a new password', form({
     fields: [{ name: 'password', label: 'New password', type: 'password', required: true, autocomplete: 'new-password' }],
     submit: 'Reset password',
-    onSubmit: async (v, $form) => {
-      const min = await policy.ready;
-      if (!appRoot().contains($form)) return;
-      validateNewPassword(v.password, min, 'password');
+    onSubmit: async (v) => {
       await publicApi('POST', '/auth/reset-password', { token, password: v.password });
       toast('Password reset. Sign in with your new password.', 'success');
       clearTokens();

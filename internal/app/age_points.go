@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"math"
 	"time"
 
@@ -43,7 +44,10 @@ func agePointsPercent(birthday pgtype.Date, day time.Time) int32 {
 	if !birthday.Valid {
 		return agePointsFullPercent
 	}
-	age := memberAgeOn(birthday.Time, day)
+	return agePointsPercentAtAge(memberAgeOn(birthday.Time, day))
+}
+
+func agePointsPercentAtAge(age int) int32 {
 	switch {
 	case age >= agePointsAdultAge:
 		return 0
@@ -52,6 +56,20 @@ func agePointsPercent(birthday pgtype.Date, day time.Time) int32 {
 	default:
 		return int32(agePointsFullPercent + agePointsPercentPerYear*(age-agePointsBaseAge))
 	}
+}
+
+// AgeStarsHint explains how the star values a grown-up sets are paid.
+func AgeStarsHint() string {
+	lastChildAge := agePointsAdultAge - 1
+	multiplier := float64(agePointsPercentAtAge(lastChildAge)) / agePointsFullPercent
+	return fmt.Sprintf("What a %d-year-old earns. Each year older earns %d%% more, up to %g× at %d. Grown-ups (%d and up) earn none.",
+		agePointsBaseAge, agePointsPercentPerYear, multiplier, lastChildAge, agePointsAdultAge)
+}
+
+// AgeComboBonusHint explains that a combo's bonus is the base age's amount.
+// Combo bonuses are paid through ScaleAgePoints like every other set value.
+func AgeComboBonusHint() string {
+	return fmt.Sprintf("Extra stars for doing every quest in the combo on the same day, for a %d-year-old. Older kids earn more.", agePointsBaseAge)
 }
 
 // ScaleAgePoints is points at percent, rounded to the nearest whole star

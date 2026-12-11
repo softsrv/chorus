@@ -1,11 +1,17 @@
-import { installBrowser, installFetch, settle, walk, click } from './harness.mjs';
+// Shared browser and API fixtures for the dev client's Family tab tests.
+import { click, installBrowser, installFetch, settle, walk } from './harness.mjs';
 import * as withHistory from './fixtures/family-member-history.fixture.mjs';
 
 export const H = 'h1';
 export const HP = `/households/${H}`;
+
+export let env;
+export let srv;
+export let calls;
+
 export const err = (status, code, message = code) => [status, { error: { code, message } }];
 
-function familyRoutes(srv) {
+function routes() {
   const r = {
     'POST /auth/refresh': () => [200, {
       access_token: 'at', refresh_token: 'rt',
@@ -13,6 +19,7 @@ function familyRoutes(srv) {
     }],
     'GET /households': () => [200, { items: [{ id: H, name: 'Home', timezone: 'UTC', role: 'admin' }] }],
     [`GET ${HP}/admin-pin`]: () => [200, { set: srv.adminPinSet }],
+    [`POST ${HP}/family-members`]: (q) => srv.addMember(q),
     [`POST ${HP}/admin-pin/verify`]: (q) => (q.body.pin === srv.adminPin ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.')),
     [`GET ${HP}/quests`]: () => [200, { items: srv.quests, next_offset: null }],
     [`GET ${HP}/combos`]: () => [200, { items: [] }],
@@ -42,13 +49,14 @@ function familyRoutes(srv) {
   return r;
 }
 
-export function setupFamily() {
-  const env = installBrowser();
+export function resetFamily() {
+  env = installBrowser();
   sessionStorage.setItem('chorus.refresh_token', 'rt');
-  const srv = {
+  srv = {
     adminPinSet: false,
     adminPin: '9999',
     members: withHistory.members,
+    addMember: () => err(500, 'unexpected', 'no add member stub'),
     birthdays: () => [200, { items: [] }],
     history: (_, m) => [200, { items: srv.fixture.pointsHistory[m.id] }],
     rewardHistory: () => [200, { items: [] }],
@@ -69,11 +77,10 @@ export function setupFamily() {
     createVacation: () => err(500, 'unexpected', 'no vacation stub'),
     deleteVacation: (_, v) => { srv.vacations = srv.vacations.filter((x) => x !== v); return [204, null]; },
   };
-  const routes = () => familyRoutes(srv);
-  const calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
-  const openFamily = async () => {
-    await click(walk(env.$app).find((n) => n.tagName === 'A' && n.textContent === 'Family'));
-    await settle();
-  };
-  return { env, srv, routes, calls, openFamily };
+  calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
 }
+
+export const openFamily = async () => {
+  await click(walk(env.$app).find((n) => n.tagName === 'A' && n.textContent === 'Family'));
+  await settle();
+};

@@ -15,10 +15,10 @@ import (
 
 func TestRouter_AuthConfigPasswordMinimum(t *testing.T) {
 	// A value above bcrypt's ceiling makes it visible if the endpoint clamps
-	// the advertised minimum instead of reporting the service configuration.
-	const minBytes = 100
+	// the advertised minimum length instead of reporting the service configuration.
+	const minLength = 100
 	auth := app.NewAuthService(nil, nil, nil, app.AuthServiceConfig{
-		BCryptCost: bcrypt.MinCost, PasswordMinLen: minBytes,
+		BCryptCost: bcrypt.MinCost, PasswordMinLen: minLength,
 	})
 	router := internalhttp.NewRouter(t.Context(), internalhttp.RouterConfig{AuthSvc: auth, Secure: true})
 	rr := httptest.NewRecorder()
@@ -32,7 +32,7 @@ func TestRouter_AuthConfigPasswordMinimum(t *testing.T) {
 	}
 	want := map[string]any{
 		"google_sign_in": false, "google_calendar": false, "google_client_id": "",
-		"password_min_bytes": float64(minBytes),
+		"password_min_length": float64(minLength),
 	}
 	if !reflect.DeepEqual(body, want) {
 		t.Errorf("auth config = %v, want %v", body, want)

@@ -10,20 +10,13 @@ import assert from 'node:assert/strict';
 import {
   loadApp, settle, walk, buttons, click, submit, sectionNode, captureConsoleErrors,
 } from './harness.mjs';
-import { H, HP, err, setupFamily } from './family-test-setup.mjs';
+import { H, HP, calls, env, err, openFamily, resetFamily, srv } from './family-harness.mjs';
 import * as withHistory from './fixtures/family-member-history.fixture.mjs';
 import * as noHistory from './fixtures/family-member-no-history.fixture.mjs';
 import * as adminAdjustment from './fixtures/family-member-admin-adjustment.fixture.mjs';
 import * as overRemoval from './fixtures/family-member-over-removal.fixture.mjs';
 
-let env;
-let srv;
-let calls;
-let openFamily;
-
-beforeEach(() => {
-  ({ env, srv, calls, openFamily } = setupFamily());
-});
+beforeEach(resetFamily);
 
 const use = (fixture) => { srv.fixture = fixture; srv.members = fixture.members; };
 const text = () => env.$app.textContent;

@@ -89,6 +89,45 @@ func (w *adjustWorld) history(m app.Member) []app.PointsAward {
 	return awards
 }
 
+// Each expected count is independent of the paging owner; the extra stored
+// row distinguishes the cap from an uncapped query.
+var directHistoryPages = []struct {
+	name          string
+	limit, offset int32
+	start, count  int
+}{
+	{"zero limit", 0, 0, 0, 50},
+	{"negative limit and offset", -1, -5, 0, 50},
+	{"oversized limit", 1000, 0, 0, 100},
+	{"requested slice", 7, 13, 13, 7},
+}
+
+func TestIntegration_PointsHistoryPaging(t *testing.T) {
+	w := newAdjustWorld(t, "pointspaging")
+	member := w.member("Maya")
+	for i := range 101 {
+		w.mustAdjust(member, 1, fmt.Sprintf("award %d", i))
+	}
+	// Rows written in one tight loop can share created_at = NOW(); give each
+	// its own instant in write order so the newest-first order is exact.
+	if _, err := w.pool.Exec(w.ctx, `UPDATE points_awards SET created_at = TIMESTAMPTZ '2026-01-01 00:00:00Z' + split_part(reason, ' ', 2)::int * INTERVAL '1 second' WHERE household_id = $1 AND member_id = $2`, w.h.ID, member.ID); err != nil {
+		t.Fatalf("spread created_at: %v", err)
+	}
+	for _, tc := range directHistoryPages {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := w.family.PointsHistory(w.ctx, w.admin, w.h.ID, member.ID, "", "", tc.limit, tc.offset)
+			if err != nil || len(rows) != tc.count {
+				t.Fatalf("PointsHistory: got %d rows, err %v; want %d rows", len(rows), err, tc.count)
+			}
+			for i, row := range rows {
+				if want := fmt.Sprintf("award %d", 100-tc.start-i); row.Reason != want {
+					t.Fatalf("row %d: reason %q, want %q", i, row.Reason, want)
+				}
+			}
+		})
+	}
+}
+
 // TestIntegration_AdjustPoints covers the admin points adjustment end to end
 // against Postgres: credit, debit, blank reason, the below-zero refusal, field
 // validation, the admin PIN, rollback on a failed history insert, and
