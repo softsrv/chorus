@@ -2,6 +2,7 @@ package web
 
 import (
 	"io/fs"
+	"mime"
 	"os"
 	"path"
 	"path/filepath"
@@ -24,12 +25,23 @@ func readApp(t *testing.T, name string) string {
 	return string(data)
 }
 
-// appJSFiles reads every .js file under js/ in fsys, nested directories
-// included (the router serves all of /js/), keyed by its path from the root.
+// servedAsJS reports whether the router's file server (http.FileServerFS
+// under /js/) would serve name as JavaScript: it sets Content-Type from
+// mime.TypeByExtension of the extension, so this asks the same table rather
+// than keeping its own extension list (.js and .mjs today). A name with no
+// known type is sniffed, and sniffing never yields JavaScript.
+func servedAsJS(name string) bool {
+	mt, _, err := mime.ParseMediaType(mime.TypeByExtension(path.Ext(name)))
+	return err == nil && (mt == "text/javascript" || mt == "application/javascript")
+}
+
+// appJSFiles reads every file under js/ in fsys that the app serves as
+// JavaScript, nested directories included (the router serves all of /js/),
+// keyed by its path from the root.
 func appJSFiles(fsys fs.FS) (map[string]string, error) {
 	out := map[string]string{}
 	err := fs.WalkDir(fsys, "js", func(name string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || path.Ext(name) != ".js" {
+		if err != nil || d.IsDir() || !servedAsJS(name) {
 			return err
 		}
 		data, err := fs.ReadFile(fsys, name)
@@ -47,7 +59,7 @@ func appJS(t *testing.T) map[string]string {
 	t.Helper()
 	out, err := appJSFiles(App(false))
 	if err != nil || len(out) == 0 {
-		t.Fatalf("list app/js/**/*.js: %v (%d files)", err, len(out))
+		t.Fatalf("list app/js/** served as JavaScript: %v (%d files)", err, len(out))
 	}
 	if _, ok := out["js/app.js"]; !ok {
 		t.Fatal("app/js/app.js missing")
@@ -264,7 +276,10 @@ func TestApp_HashRoutesOwnedByNav(t *testing.T) {
 			"js/views/picker.js":   "go('#/home');",
 			"js/views/nav.js":      "go('#/home');",
 			"js/views/deep/x.js":   "go(`#/m/${id}`);",
+			"js/views/deep/y.mjs":  "go('#/home');",
+			"js/top.mjs":           "go(\"#/home\");",
 			"js/views/notes.txt":   "go('#/home');",
+			"js/views/data.json":   `{"to": "#/home"}`,
 			"js/views/comment.js":  "// go('#/home')",
 			"jsx/outside/other.js": "go('#/home');",
 		} {
@@ -281,7 +296,7 @@ func TestApp_HashRoutesOwnedByNav(t *testing.T) {
 			t.Fatalf("appJSFiles: %v", err)
 		}
 		got := hashRouteViolations(files)
-		want := []string{"app/js/views/deep/x.js ", "app/js/views/nav.js ", "app/js/views/picker.js "}
+		want := []string{"app/js/top.mjs ", "app/js/views/deep/x.js ", "app/js/views/deep/y.mjs ", "app/js/views/nav.js ", "app/js/views/picker.js "}
 		if len(got) != len(want) {
 			t.Fatalf("expected %d violations, got %v", len(want), got)
 		}
