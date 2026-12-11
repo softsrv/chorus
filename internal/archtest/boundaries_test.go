@@ -49,12 +49,15 @@ var prodAllow = map[string][]string{
 // allowlist. internal/http's integration tests and internal/http/handlers'
 // tests mint tokens with internal/auth;
 // internal/app, internal/http and internal/email tests refuse outbound dials
-// with internal/testnet, a test-only helper no production file may import.
+// with internal/testnet, and internal/http/middleware tests open their
+// database pool with it; it is a test-only helper no production file may
+// import.
 var testExtra = map[string][]string{
-	"internal/http":          {"internal/auth", "internal/testnet"},
-	"internal/app":           {"internal/testnet"},
-	"internal/email":         {"internal/testnet"},
-	"internal/http/handlers": {"internal/auth"},
+	"internal/http":            {"internal/auth", "internal/testnet"},
+	"internal/app":             {"internal/testnet"},
+	"internal/email":           {"internal/testnet"},
+	"internal/http/handlers":   {"internal/auth"},
+	"internal/http/middleware": {"internal/testnet"},
 }
 
 // edge is one chorus import: the importing file, its package directory, the

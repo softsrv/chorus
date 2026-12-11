@@ -30,10 +30,8 @@ func TestTestsDoNotFakeOwnedServices(t *testing.T) {
 	t.Run("fixtures", testOwnedFakeFixtures)
 	t.Run("module", func(t *testing.T) {
 		root, module := moduleRoot(t)
-		exceptions := map[ownedFakeSite]string{
-			{"internal/http/middleware/auth_test.go", "stubFetcher"}: "Legacy middleware auth tests; migrate separately to the real store.",
-		}
-		for _, problem := range checkOwnedFakes(t, root, module, exceptions) {
+		// The module takes no exceptions: every detected fake is a problem.
+		for _, problem := range checkOwnedFakes(t, root, module, nil) {
 			t.Error(problem)
 		}
 	})
