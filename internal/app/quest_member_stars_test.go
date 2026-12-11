@@ -12,7 +12,14 @@ import (
 )
 
 func starRow(birthday pgtype.Date, tz string) db.ListMemberStarBirthdaysRow {
-	return db.ListMemberStarBirthdaysRow{ID: uuid.New(), Birthday: birthday, Timezone: tz}
+	id := uuid.New()
+	return db.ListMemberStarBirthdaysRow{ID: &id, Birthday: birthday, Timezone: tz}
+}
+
+// noMemberRow is the one row ListMemberStarBirthdays yields for a household
+// with no members: its timezone and a NULL member.
+func noMemberRow(tz string) db.ListMemberStarBirthdaysRow {
+	return db.ListMemberStarBirthdaysRow{Timezone: tz}
 }
 
 func bornOn(y int, m time.Month, d int) pgtype.Date {
@@ -29,8 +36,8 @@ func TestStarsForEveryAgeBand(t *testing.T) {
 		birthday    pgtype.Date
 		points      int32
 		streak      int32
-		wantPoints  int32
-		wantStreak  int32
+		wantPoints  int64
+		wantStreak  int64
 		wantPercent int32
 	}{
 		{"no birthday", pgtype.Date{}, 15, 5, 15, 5, 100},
@@ -51,11 +58,11 @@ func TestStarsForEveryAgeBand(t *testing.T) {
 		t.Fatalf("memberPercents: %v", err)
 	}
 	for i, tc := range cases {
-		if members[i].id != rows[i].ID || members[i].percent != tc.wantPercent {
-			t.Errorf("%s: member %v percent %d, want %v at %d", tc.name, members[i].id, members[i].percent, rows[i].ID, tc.wantPercent)
+		if members[i].id != *rows[i].ID || members[i].percent != tc.wantPercent {
+			t.Errorf("%s: member %v percent %d, want %v at %d", tc.name, members[i].id, members[i].percent, *rows[i].ID, tc.wantPercent)
 		}
 		got := starsFor(members[i:i+1], tc.points, tc.streak)
-		want := MemberStar{MemberID: rows[i].ID, Points: tc.wantPoints, StreakBonus: tc.wantStreak}
+		want := MemberStar{MemberID: *rows[i].ID, Points: tc.wantPoints, StreakBonus: tc.wantStreak}
 		if len(got) != 1 || got[0] != want {
 			t.Errorf("%s: stars = %+v, want %+v", tc.name, got, want)
 		}
@@ -73,10 +80,29 @@ func TestStarsForKeepsMemberOrderAndIsNeverNil(t *testing.T) {
 	}
 }
 
-func TestStarsForClampsDisplayToInt32(t *testing.T) {
-	got := starsFor([]memberPercent{{uuid.New(), 220}}, 1<<31-1, 1<<31-1)
-	if got[0].Points != 1<<31-1 || got[0].StreakBonus != 1<<31-1 {
-		t.Errorf("stars = %+v, want both clamped to MaxInt32", got[0])
+// TestStarsForIsExactPastInt32 pins the display to ScaleAgePoints over the
+// whole valid range of set values (nonnegative int32): a large set value at a
+// high percent scales past int32 and is shown as Go computes it, never
+// clamped (MaxInt32 at 220% is 4,724,464,023).
+func TestStarsForIsExactPastInt32(t *testing.T) {
+	cases := []struct {
+		set, percent int32
+		want         int64
+	}{
+		{1<<31 - 1, 220, 4724464023},
+		{1<<31 - 1, 110, 2362232012},
+		{1<<31 - 1, 100, 1<<31 - 1},
+		{1<<31 - 1, 0, 0},
+		{1_000_000_000, 220, 2_200_000_000},
+	}
+	for _, tc := range cases {
+		got := starsFor([]memberPercent{{uuid.New(), tc.percent}}, tc.set, tc.set)
+		if got[0].Points != tc.want || got[0].StreakBonus != tc.want {
+			t.Errorf("set %d at %d%%: stars = %+v, want both %d", tc.set, tc.percent, got[0], tc.want)
+		}
+		if exact := ScaleAgePoints(tc.set, tc.percent); got[0].Points != exact {
+			t.Errorf("set %d at %d%%: points %d, ScaleAgePoints %d", tc.set, tc.percent, got[0].Points, exact)
+		}
 	}
 }
 
@@ -110,5 +136,25 @@ func TestMemberPercentsRefuseUnloadableTimezone(t *testing.T) {
 	}
 	if got != nil {
 		t.Errorf("memberPercents returned members %+v with its error", got)
+	}
+}
+
+// TestMemberPercentsCheckZoneOfHouseholdWithNoMembers: a household with no
+// members yields one member-less row; its stored zone is still loaded, so an
+// unloadable one is an error, and a loadable one is no members (never nil).
+func TestMemberPercentsCheckZoneOfHouseholdWithNoMembers(t *testing.T) {
+	got, err := memberPercents([]db.ListMemberStarBirthdaysRow{noMemberRow("Not/AZone")}, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "Not/AZone") {
+		t.Fatalf("memberPercents = %+v, %v; want a timezone error", got, err)
+	}
+	if got != nil {
+		t.Errorf("memberPercents returned members %+v with its error", got)
+	}
+	got, err = memberPercents([]db.ListMemberStarBirthdaysRow{noMemberRow("Pacific/Auckland")}, time.Now())
+	if err != nil {
+		t.Fatalf("memberPercents: %v", err)
+	}
+	if got == nil || len(got) != 0 {
+		t.Errorf("memberPercents = %#v, want empty non-nil", got)
 	}
 }

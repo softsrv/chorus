@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // The family app (web/app) runs under the same strict CSP as the test client,
@@ -203,13 +204,15 @@ func TestApp_ImportGraph(t *testing.T) {
 // Star values are scaled by the server (member_stars on each quest) and the
 // browser only displays them. These patterns find a shipped JS file working a
 // scaled value out itself: any use of a percent other than comparing
-// points_percent with 0 (does this member earn stars at all), or a division by
-// 100 (the percent-then-round step).
+// points_percent with exactly 0 (does this member earn stars at all), or a
+// division by 100 (the percent-then-round step). The comparison's whole
+// operand is captured, with any arithmetic after it, so 0.5, 0x1 or 0 + 1 is
+// not the allowed zero.
 var (
 	jsLineComment   = regexp.MustCompile(`(?m)(^|\s)//.*$`)
 	jsBlockComment  = regexp.MustCompile(`(?s)/\*.*?\*/`)
-	percentUse      = regexp.MustCompile(`(?i)\w*percent\w*(\s*[!=]==\s*0\b)?`)
-	percentCompare0 = regexp.MustCompile(`^points_percent\s*[!=]==\s*0\b`)
+	percentUse      = regexp.MustCompile(`(?i)\w*percent\w*(\s*[!=]==\s*[\w.]+(\s*[-+*/%])?)?`)
+	percentCompare0 = regexp.MustCompile(`^points_percent\s*[!=]==\s*0$`)
 	divideByHundred = regexp.MustCompile(`/\s*100\b`)
 )
 
@@ -227,6 +230,31 @@ func starFormulaViolations(src string) []string {
 	return out
 }
 
+// starViolationsInFS scans every .js file fsys serves, at any depth (the
+// routes serve nested assets, so a module under js/quests/ ships too),
+// except the generated contract, and returns each file's violations.
+func starViolationsInFS(fsys fs.FS) (scanned int, found map[string][]string, err error) {
+	found = map[string][]string{}
+	err = fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || path.Ext(name) != ".js" || name == "js/contract.gen.js" {
+			return nil
+		}
+		data, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return err
+		}
+		scanned++
+		if v := starFormulaViolations(string(data)); len(v) != 0 {
+			found[name] = v
+		}
+		return nil
+	})
+	return scanned, found, err
+}
+
 // TestShippedJS_NoStarArithmetic: no JS file the site ships (the family app
 // and the test client) scales stars; Go owns the rule.
 func TestShippedJS_NoStarArithmetic(t *testing.T) {
@@ -239,6 +267,11 @@ func TestShippedJS_NoStarArithmetic(t *testing.T) {
 			"member.points_percent > 0",
 			"member.points_percent !== 0 && member.points_percent * 2",
 			"const n = points_percent ?? 100;",
+			"if (member.points_percent === 0.5) return;",
+			"if (member.points_percent !== 0x1) return;",
+			"if (member.points_percent === 00) return;",
+			"if (member.points_percent === 0 + 1) return;",
+			"if (member.points_percent === 1) return;",
 		}
 		for _, src := range planted {
 			if len(starFormulaViolations(src)) == 0 {
@@ -250,6 +283,7 @@ func TestShippedJS_NoStarArithmetic(t *testing.T) {
 		allowed := []string{
 			"return member?.points_percent !== 0;",
 			"if (m.points_percent === 0) return;",
+			"if (m.points_percent===0&&x) return;",
 			"// points_percent / 100 explained in a comment\nconst x = 1;",
 			"/* percent: points * percent / 100 */ const y = 2;",
 			"bar.style.width = `${Math.round((pts / r.cost) * 100)}%`;",
@@ -260,22 +294,44 @@ func TestShippedJS_NoStarArithmetic(t *testing.T) {
 			}
 		}
 	})
-	for site, fsys := range map[string]fs.FS{"app": App(false), "static": Static(false)} {
-		names, err := fs.Glob(fsys, "js/*.js")
-		if err != nil || len(names) == 0 {
-			t.Fatalf("list %s/js/*.js: %v (%d files)", site, err, len(names))
+	t.Run("scan reaches nested modules", func(t *testing.T) {
+		fsys := fstest.MapFS{
+			"js/app.js":          {Data: []byte("import { ageStars } from './quests/stars.js';\n")},
+			"js/quests/stars.js": {Data: []byte("export const ageStars = (points, member) => Math.floor((points * member.points_percent + 50) / 100);\n")},
+			"deep/a/b/c.js":      {Data: []byte("const p = member.points_percent;\n")},
+			"js/contract.gen.js": {Data: []byte("export const F = { points_percent: 'points_percent' };\n")},
+			"js/notes.txt":       {Data: []byte("points * percent / 100")},
 		}
+		scanned, found, err := starViolationsInFS(fsys)
+		if err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		if scanned != 3 {
+			t.Errorf("scanned %d files, want 3 (every .js but the generated contract)", scanned)
+		}
+		for _, name := range []string{"js/quests/stars.js", "deep/a/b/c.js"} {
+			if len(found[name]) == 0 {
+				t.Errorf("scan missed %s", name)
+			}
+		}
+		for _, name := range []string{"js/app.js", "js/contract.gen.js", "js/notes.txt"} {
+			if v, ok := found[name]; ok {
+				t.Errorf("scan flagged %s: %v", name, v)
+			}
+		}
+	})
+	for site, fsys := range map[string]fs.FS{"app": App(false), "static": Static(false)} {
+		scanned, found, err := starViolationsInFS(fsys)
+		if err != nil || scanned == 0 {
+			t.Fatalf("scan %s for .js files: %v (%d files)", site, err, scanned)
+		}
+		names := make([]string, 0, len(found))
+		for name := range found {
+			names = append(names, name)
+		}
+		sort.Strings(names)
 		for _, name := range names {
-			if name == "js/contract.gen.js" {
-				continue // generated field names, not code
-			}
-			data, err := fs.ReadFile(fsys, name)
-			if err != nil {
-				t.Fatalf("read %s/%s: %v", site, name, err)
-			}
-			if v := starFormulaViolations(string(data)); len(v) != 0 {
-				t.Errorf("%s/%s does star arithmetic %q; stars come from the quest's member_stars", site, name, v)
-			}
+			t.Errorf("%s/%s does star arithmetic %q; stars come from the quest's member_stars", site, name, found[name])
 		}
 	}
 }

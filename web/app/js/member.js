@@ -129,9 +129,11 @@ export async function memberView(root, memberId) {
       toast(`${questIcon(q.name)} ${q.name} is yours! Finish it before bedtime.`, 'good');
     }),
     done: (q, btn) => run(btn, async () => {
-      await api('POST', `/households/${hid}/quests/${q.id}/done`, memberBody(member.id));
+      // The server's quest, not the listed one: a grown-up may have changed
+      // its points since the list was read.
+      const updated = await api('POST', `/households/${hid}/quests/${q.id}/done`, memberBody(member.id));
       const [icon, title] = cheer();
-      const stars = memberStars(q, v.member)?.points || 0;
+      const stars = memberStars(updated, v.member)?.points || 0;
       celebrate({ icon, title, text: stars > 0 ? `${plural(stars, 'star')} on the way once a grown-up checks!` : 'A grown-up will check it soon.', theme: `theme-${look(v.member).color}` });
     }),
     abandon: async (q, btn) => {

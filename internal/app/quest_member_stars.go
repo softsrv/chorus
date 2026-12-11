@@ -12,12 +12,13 @@ import (
 
 // MemberStar is what one household member earns for a quest today: the
 // quest's set points and streak bonus scaled by the member's age percent
-// (ScaleAgePoints). It is 0 for an adult. Values are clamped to int32 for
-// display; approval refuses an amount past it instead.
+// (ScaleAgePoints), exactly: a set value near int32's limit scales past it
+// (int64), never clamped, so the display always shows what Go computes.
+// It is 0 for an adult. Approval refuses an amount past int32 instead.
 type MemberStar struct {
 	MemberID    uuid.UUID
-	Points      int32
-	StreakBonus int32
+	Points      int64
+	StreakBonus int64
 }
 
 // memberPercent is one member's age percent today.
@@ -28,7 +29,9 @@ type memberPercent struct {
 
 // memberPercents is each row's member with their points percent on the
 // household-local day of now. A timezone that cannot be loaded is an error,
-// never a default: a child would otherwise be shown the wrong reward.
+// never a default: a child would otherwise be shown the wrong reward. The
+// zone is checked on every row, including the member-less row a household
+// with no members yields (nil ID), which adds no member.
 func memberPercents(rows []db.ListMemberStarBirthdaysRow, now time.Time) ([]memberPercent, error) {
 	out := make([]memberPercent, 0, len(rows))
 	for _, r := range rows {
@@ -36,7 +39,10 @@ func memberPercents(rows []db.ListMemberStarBirthdaysRow, now time.Time) ([]memb
 		if err != nil {
 			return nil, fmt.Errorf("load household timezone %q: %w", r.Timezone, err)
 		}
-		out = append(out, memberPercent{id: r.ID, percent: agePointsPercent(r.Birthday, today)})
+		if r.ID == nil {
+			continue
+		}
+		out = append(out, memberPercent{id: *r.ID, percent: agePointsPercent(r.Birthday, today)})
 	}
 	return out, nil
 }
@@ -48,8 +54,8 @@ func starsFor(members []memberPercent, points, streakBonus int32) []MemberStar {
 	for _, m := range members {
 		out = append(out, MemberStar{
 			MemberID:    m.id,
-			Points:      clampInt32(ScaleAgePoints(points, m.percent)),
-			StreakBonus: clampInt32(ScaleAgePoints(streakBonus, m.percent)),
+			Points:      ScaleAgePoints(points, m.percent),
+			StreakBonus: ScaleAgePoints(streakBonus, m.percent),
 		})
 	}
 	return out

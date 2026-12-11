@@ -106,10 +106,11 @@ const chipTexts = (card, cls) => walk(card).filter((n) => classOf(n).includes(cl
 const cheerText = () => walk(globalThis.document.body).findLast((n) => classOf(n).includes('cheer-card'))?.textContent;
 
 test('1.6: the star chip shows the server points for this member, not another member\u2019s', async () => {
-  const q = quest({ points: 5, member_stars: [stars(9, 0, 'm-2'), stars(7, 0)] });
+  // 5 points at Sam's 140% would round to 7 on the client; the server says 11, so only the entry can show 11.
+  const q = quest({ points: 5, member_stars: [stars(9, 0, 'm-2'), stars(11, 0)] });
   installFetch(familyRoutes({ members: [SAM], quests: [q] }));
   await bootFamilyApp('#/m/m-1');
-  assert.deepEqual(chipTexts(cardOf(), 'chip-star'), ['\u2b507']);
+  assert.deepEqual(chipTexts(cardOf(), 'chip-star'), ['\u2b5011']);
 });
 
 test('1.6: no star chip for an adult at 0 percent or for a member with no entry', async () => {
@@ -127,7 +128,8 @@ test('1.7: the streak chip shows the server streak bonus, and none at 0 or witho
     await bootFamilyApp('#/m/m-1');
     return chipTexts(cardOf(), 'chip-coral');
   };
-  assert.deepEqual(await chip([stars(7, 4)]), ['\ud83d\udd25+4 streak bonus']);
+  // a streak bonus of 3 at Sam's 140% would round to 4 on the client; the server says 6.
+  assert.deepEqual(await chip([stars(7, 6)]), ['\ud83d\udd25+6 streak bonus']);
   assert.deepEqual(await chip([stars(7, 0)]), []);
   assert.deepEqual(await chip([stars(7, 4, 'm-2')]), []);
   assert.deepEqual(await chip(undefined), []);

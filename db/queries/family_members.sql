@@ -62,11 +62,13 @@ ORDER BY m.name, m.id;
 -- name: ListMemberStarBirthdays :many
 -- Every member of the household with their birthday and the household's
 -- timezone name, for the per-member stars a quest carries (the Go age rule
--- reads the birthday itself; no age is computed here).
+-- reads the birthday itself; no age is computed here). A household with no
+-- members still yields one row with a NULL id, so its timezone is always
+-- read and checked; no row means no such household.
 SELECT m.id, m.birthday, h.timezone
-FROM family_members m
-JOIN households h ON h.id = m.household_id
-WHERE m.household_id = sqlc.arg(household_id)
+FROM households h
+LEFT JOIN family_members m ON m.household_id = h.id
+WHERE h.id = sqlc.arg(household_id)
 ORDER BY m.name, m.id;
 
 -- name: LockFamilyMember :one

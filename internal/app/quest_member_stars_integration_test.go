@@ -65,31 +65,45 @@ func TestIntegration_QuestMemberStars(t *testing.T) {
 	a := build("starsa", "America/Chicago", -1, 6, 17, 40)
 	b := build("starsb", "Pacific/Auckland", 9, 12)
 
-	// check asserts v lists exactly h's members, each at their percent of
-	// points 15 and streak bonus 5 (halves up: 15 at 110% is 17).
-	check := func(label string, h *household, v app.QuestView) {
+	// membership asserts v lists exactly h's members: each own member once,
+	// no foreign member and no duplicate.
+	membership := func(label string, h *household, v app.QuestView) {
 		t.Helper()
 		if len(v.MemberStars) != len(h.members) {
 			t.Errorf("%s: %d member_stars, want %d: %+v", label, len(v.MemberStars), len(h.members), v.MemberStars)
 		}
 		seen := map[uuid.UUID]bool{}
 		for _, s := range v.MemberStars {
-			percent, own := h.members[s.MemberID]
-			if !own {
+			if _, own := h.members[s.MemberID]; !own {
 				t.Errorf("%s: member_stars lists %s, not a member of this household", label, s.MemberID)
 				continue
 			}
+			if seen[s.MemberID] {
+				t.Errorf("%s: member_stars lists own member %s more than once", label, s.MemberID)
+			}
 			seen[s.MemberID] = true
+		}
+		for id := range h.members {
+			if !seen[id] {
+				t.Errorf("%s: no member_stars entry for own member %s", label, id)
+			}
+		}
+	}
+	// check asserts membership and each member at their percent of
+	// points 15 and streak bonus 5 (halves up: 15 at 110% is 17).
+	check := func(label string, h *household, v app.QuestView) {
+		t.Helper()
+		membership(label, h, v)
+		for _, s := range v.MemberStars {
+			percent, own := h.members[s.MemberID]
+			if !own {
+				continue
+			}
 			if want := app.ScaleAgePoints(15, int32(percent)); int64(s.Points) != want {
 				t.Errorf("%s: member at %d%% points %d, want %d", label, percent, s.Points, want)
 			}
 			if want := app.ScaleAgePoints(5, int32(percent)); int64(s.StreakBonus) != want {
 				t.Errorf("%s: member at %d%% streak bonus %d, want %d", label, percent, s.StreakBonus, want)
-			}
-		}
-		for id := range h.members {
-			if !seen[id] {
-				t.Errorf("%s: no member_stars entry for own member %s", label, id)
 			}
 		}
 	}
@@ -138,14 +152,7 @@ func TestIntegration_QuestMemberStars(t *testing.T) {
 		}
 		// The library item has its own set values; only membership is
 		// checked, the scaling is proved on the quests above.
-		if len(copied.MemberStars) != len(h.members) {
-			t.Errorf("copy from library: %d member_stars, want %d", len(copied.MemberStars), len(h.members))
-		}
-		for _, s := range copied.MemberStars {
-			if _, own := h.members[s.MemberID]; !own {
-				t.Errorf("copy from library lists foreign member %s", s.MemberID)
-			}
-		}
+		membership("copy from library", h, copied)
 
 		var ids []uuid.UUID
 		for id := range h.members {
@@ -176,8 +183,6 @@ func TestIntegration_QuestMemberStars(t *testing.T) {
 		if err != nil {
 			t.Fatalf("abandon: %v", err)
 		}
-		if len(abandoned.MemberStars) != len(h.members) {
-			t.Errorf("abandon: %d member_stars, want %d", len(abandoned.MemberStars), len(h.members))
-		}
+		membership("abandon", h, abandoned)
 	}
 }
