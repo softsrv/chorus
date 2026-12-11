@@ -28,6 +28,9 @@ import (
 type handlerSources struct {
 	funcs   map[string]*ast.FuncDecl // package-level functions, by name
 	methods map[string]*ast.FuncDecl // methods, by "Type.Method"
+	// writerUses are the references to the respond package the walk could
+	// not follow: anything but a direct call of a writer or a respond type.
+	writerUses []string
 }
 
 func loadHandlerSources(sources fs.FS) (*handlerSources, error) {
@@ -45,7 +48,8 @@ func loadHandlerSources(sources fs.FS) (*handlerSources, error) {
 		if err != nil {
 			return nil, err
 		}
-		file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+		positions := token.NewFileSet()
+		file, err := parser.ParseFile(positions, name, src, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, err
 		}
@@ -54,6 +58,7 @@ func loadHandlerSources(sources fs.FS) (*handlerSources, error) {
 				return nil, fmt.Errorf("%s: dot import of %s; a type name could then mean a declaration outside package handlers", name, spec.Path.Value)
 			}
 		}
+		index.writerUses = append(index.writerUses, respondUseProblems(positions, file)...)
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok {
@@ -67,6 +72,53 @@ func loadHandlerSources(sources fs.FS) (*handlerSources, error) {
 		}
 	}
 	return index, nil
+}
+
+// respondPath is the import path of the respond package, whose writers the
+// walk reads.
+const respondPath = "github.com/softsrv/chorus/internal/http/respond"
+
+// respondTypes are the respond package's exported types: a reference to one
+// writes nothing. Every other respond name is a writer.
+var respondTypes = map[string]bool{"ErrorBody": true, "ErrorDetail": true}
+
+// respondUseProblems accounts for every reference to the respond package in
+// a file, package-level declarations included. The walk reads a success
+// body only at a direct call respond.X(...), so a writer used any other way
+// (reply := respond.JSON, a writer passed as an argument or stored in a
+// field or a package var) could write a body the check never sees: each such
+// use, and an import of respond under another name, is a problem.
+func respondUseProblems(positions *token.FileSet, file *ast.File) []string {
+	var problems []string
+	const pkgName = "respond" // the name the walk reads writers by
+	for _, spec := range file.Imports {
+		if path, err := strconv.Unquote(spec.Path.Value); err != nil || path != respondPath {
+			continue
+		}
+		if spec.Name != nil && spec.Name.Name != pkgName {
+			problems = append(problems, fmt.Sprintf("%s: imports respond as %s; import it as respond so its writers can be read", positions.Position(spec.Pos()), spec.Name.Name))
+		}
+	}
+	direct := make(map[*ast.SelectorExpr]bool)
+	ast.Inspect(file, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+				direct[sel] = true
+			}
+		}
+		return true
+	})
+	ast.Inspect(file, func(n ast.Node) bool {
+		sel, ok := n.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == pkgName && !respondTypes[sel.Sel.Name] && !direct[sel] {
+			problems = append(problems, fmt.Sprintf("%s: uses the writer respond.%s other than as a direct call, so the body it writes cannot be read", positions.Position(sel.Pos()), sel.Sel.Name))
+		}
+		return true
+	})
+	return problems
 }
 
 // baseTypeName is the name of a type written T or *T, or "" for anything else.
@@ -252,7 +304,29 @@ func (w *wireWalk) visit(fn *ast.FuncDecl, decodes bool) {
 			w.problems = append(w.problems, fmt.Sprintf("%s binds the name %s itself, so its calls may not reach the package-level %s", fn.Name.Name, name, name))
 		}
 	}
+	// A package function or receiver method referenced as a value (passed
+	// to run(w, r, confirm), or bound reply := h.answer) may still run and
+	// write: it is followed as if called, so its body is never skipped.
+	called := make(map[ast.Expr]bool)
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			called[call.Fun] = true
+		}
+		return true
+	})
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch ref := n.(type) {
+		case *ast.Ident:
+			if !called[ref] && !bound[ref.Name] && w.src.funcs[ref.Name] != nil {
+				if _, isDecoder := decoderNames[ref.Name]; !isDecoder {
+					w.visit(w.src.funcs[ref.Name], decodes)
+				}
+			}
+		case *ast.SelectorExpr:
+			if x, ok := ref.X.(*ast.Ident); ok && !called[ref] && recv != "" && x.Name == recv {
+				w.visit(w.src.methods[recvType+"."+ref.Sel.Name], decodes)
+			}
+		}
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
@@ -401,6 +475,8 @@ func routeHandlerProblems(routerSrc []byte, sliceValues map[string][]string, sou
 	if err != nil {
 		return nil, nil, err
 	}
+	// A writer used as a value can answer any route; it fails every check.
+	problems = append(problems, src.writerUses...)
 	byPattern := make(map[string]routeTypes, len(table))
 	for _, route := range table {
 		byPattern[route.Pattern] = route
@@ -701,6 +777,25 @@ func done(w) { respond.NoContent(w) }`,
 		{"raw write in a helper", getA, `func (h *XHandler) A(w, r) { raw(w); respond.NoContent(w) }
 func raw(w) { w.Write(b) }`,
 			table(nil, nil), "writes the response with w.Write"},
+		// The finding's case: the created branch moves into a helper that
+		// writes a different body through a function value, while the replay
+		// branch still writes the declared body directly.
+		{"writer function value in a helper beside a direct write", post("A"), `func (h *XHandler) A(w, r) { if created { h.created(w, r); return }; respond.JSON(r.Context(), w, 200, probeResponse{}) }
+func (h *XHandler) created(w, r) { reply := respond.JSON; reply(r.Context(), w, 201, messageResponse{}) }`,
+			postTable(nil, ty[probeResponse]()), "uses the writer respond.JSON other than as a direct call"},
+		{"writer passed as an argument", getA, `func (h *XHandler) A(w, r) { send(respond.JSON, w, r); respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), "uses the writer respond.JSON other than as a direct call"},
+		{"writer stored in a field", getA, `func (h *XHandler) A(w, r) { h.out = respond.NoContent; respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), "uses the writer respond.NoContent other than as a direct call"},
+		{"writer in a package-level var", getA, "var reply = respond.JSON\n" + `func (h *XHandler) A(w, r) { respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), "uses the writer respond.JSON other than as a direct call"},
+		{"package helper passed as a value is followed", getA, `func (h *XHandler) A(w, r) { run(w, r, confirm) }
+func confirm(w, r) { respond.JSON(r.Context(), w, 200, probeOther{}) }`,
+			table(nil, ty[probeResponse]()), "answers with probeOther but the route table declares probeResponse"},
+		{"receiver method bound as a value is followed", getA, `func (h *XHandler) A(w, r) { reply := h.answer; reply(w, r) }`,
+			table(nil, ty[probeOther]()), "answers with probeResponse but the route table declares probeOther"},
+		{"respond types are not writers", getA, `func (h *XHandler) A(w, r) { var b respond.ErrorBody; _ = b; _ = respond.ErrorDetail{}; respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), ""},
 		{"the catch-all is not an api route", getA + "\n" + `api.HandleFunc("/api/", func(w, r) {})`, `func (h *XHandler) A(w, r) { respond.NoContent(w) }`,
 			table(nil, nil), ""},
 	} {
@@ -738,6 +833,17 @@ func TestRouterRegistrationsRefuseUnclassifiedPatterns(t *testing.T) {
 		if _, _, err := routeHandlerProblems([]byte(router), nil, fstest.MapFS{"x.go": &fstest.MapFile{Data: []byte(probeSources)}}, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want one containing %q", label, err, tc.want)
 		}
+	}
+}
+
+func TestLoadHandlerSourcesRefusesRenamedRespond(t *testing.T) {
+	src := fstest.MapFS{"x.go": &fstest.MapFile{Data: []byte("package handlers\nimport out \"" + respondPath + "\"\nfunc f(w) { out.NoContent(w) }\n")}}
+	index, err := loadHandlerSources(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(index.writerUses, "\n"); !strings.Contains(got, "imports respond as out") {
+		t.Fatalf("writerUses = %q, want a renamed-import problem", got)
 	}
 }
 
