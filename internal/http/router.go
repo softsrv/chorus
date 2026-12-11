@@ -42,13 +42,18 @@ type RouterConfig struct {
 	Secure            bool // true in production
 	TrustedProxyCount int
 	PINRateLimit      int // requests per 10min window (0 = default 120)
+	// RouteHook, when set, is called once per API route request after its
+	// handler returns, with the route's key, status and observed wire
+	// types. It is the integration tests' observation seam; nil in
+	// production, where no handler is wrapped.
+	RouteHook func(RouteObservation)
 }
 
 // NewRouter builds and returns the main http.Handler with all routes and middleware.
 // ctx controls the lifetime of background goroutines (rate-limiter sweepers); it
 // should be cancelled during application shutdown after the HTTP server drains.
 func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
-	api := http.NewServeMux()
+	api := newAPIRoutes(cfg.RouteHook)
 
 	// ── Handlers ──────────────────────────────────────────────────────────────
 	authH := handlers.NewAuthHandler(cfg.AuthSvc, cfg.TrustedProxyCount)
@@ -281,9 +286,11 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		respond.Error(r.Context(), w, http.StatusNotFound, "not_found", "No such endpoint.")
 	})
+	// Startup check: the routes above are exactly the route table's.
+	api.mustMatch(handlers.APIRoutes)
 
 	// ── Top-level mux: API, health checks, the family app and the test client ─
-	mux := http.NewServeMux()
+	mux := newTopRoutes()
 	mux.Handle("/api/", noStore(apiRL.Middleware(api)))
 	mux.HandleFunc("GET /health", handlers.HandleLiveness)
 	mux.HandleFunc("GET /ready", handlers.HandleReadiness(cfg.Pool))
@@ -337,7 +344,7 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 		middleware.Logging(
 			middleware.Recover(
 				middleware.SecurityHeaders(cfg.Secure,
-					middleware.BodyLimit(64<<10)(mux),
+					middleware.BodyLimit(64<<10)(mux.Handler()),
 				),
 			),
 		),

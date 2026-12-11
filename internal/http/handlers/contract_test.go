@@ -149,7 +149,7 @@ func renderAPIContract(fields []string) ([]byte, error) {
 		module = fmt.Appendf(module, "export const %s = %s;\n", export.name, value)
 	}
 	// Last, so the exports above stay where and as they were.
-	routes, err := renderAPIRoutes(apiRouteTable)
+	routes, err := renderAPIRoutes(APIRoutes)
 	if err != nil {
 		return nil, err
 	}

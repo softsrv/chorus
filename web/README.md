@@ -77,30 +77,27 @@ calls, not general JavaScript data-flow analysis or a test of authentication.
 
 ## API route table
 
-`contract.gen.js` also exports `API_ROUTES` and `API_TYPES`, generated from the
-Go route table in `internal/http/handlers` after `API_FIELDS`, `LIMITS` and the
-other exports above them. `API_ROUTES` maps each `"METHOD /path"` (without the
-`/api/v1` prefix) to the request and response wire types of that route.
-`go test ./web -run '^TestBrowserAPIRoutes'` checks that its keys are exactly
-the routes `NewRouter` registers on the API mux: a route added to or removed
-from `router.go` fails until the table and the generated file follow (HEAD
-aliases of GET routes are not declared). It also fails on a duplicate key, a
-malformed key, and an API pattern the shared router parser cannot classify.
-Every API mux pattern must be `"METHOD /api/v1/..."`: a methodless pattern
-fails, except the `/api/` fallback that answers unknown API paths with a JSON
-404, and so does an API path registered on another mux.
-`router.go` is read closed-world: every reference to a mux `NewRouter` builds
-must be the receiver of a direct `Handle`/`HandleFunc` call (with a literal
-pattern on the API mux) or the API mux at its `/api/` mount. A method value
-(`public := api.HandleFunc`), a mux passed to a helper, or an outer-mux
-pattern that cannot be shown to stay outside `/api` fails with its position.
-The reader is `router_reader_test.go`, a copy of the handlers package's own,
-which `TestRouterReaderCopiesMatch` holds equal.
-Regenerate with the command under "API field spellings".
+`contract.gen.js` also exports `API_ROUTES` and `API_TYPES`, generated after
+`API_FIELDS`, `LIMITS` and the other exports above them from the Go route
+table `handlers.APIRoutes` (`internal/http/handlers/route_table.go`), the one
+owner of each route's request and response wire types. `API_ROUTES` maps each
+`"METHOD /path"` (without the `/api/v1` prefix, with the router's wildcard
+names) to the request and response types of that route; `API_TYPES` spells
+each named type. `json.RawMessage` fields are emitted as `raw` until their
+intended types are declared. Regenerate with the command under "API field
+spellings".
 
-This guard compares route names only. Whether each entry's types are the ones
-its handler decodes and returns is not checked here; the handlers package
-tests own that.
+`NewRouter` registers every API route through one registry
+(`internal/http/routes.go`) and panics at startup unless the routes it
+registers are exactly the table's (HEAD aliases of GET routes are not
+declared): a route added to or removed from `router.go` without the table, or
+the reverse, fails the default Go tests. Every API pattern must be
+`"METHOD /api/v1/..."` of literal or `{name}` segments; the one methodless
+pattern is the `/api/` fallback that answers unknown API paths with a JSON
+404, and no other mux may register anything at or under `/api`. The handlers
+package tests require every request body to be decoded into a named type the
+table lists. The intended integration check compares each route's observed
+request and response types with the table.
 
 ## Form limits
 

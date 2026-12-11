@@ -19,128 +19,10 @@ import (
 	"testing/fstest"
 )
 
-// routeTypes declares one /api/v1 route's wire types: the body it decodes
-// (nil when it reads none) and the body it answers with (nil for a 204).
-// Pattern is the router's own, minus the /api/v1 prefix.
-//
-// The error envelope (respond.ErrorBody) is the answer of every route on
-// failure and is not repeated per route; it is published through API_FIELDS.
-type routeTypes struct {
-	Pattern  string
-	Request  reflect.Type
-	Response reflect.Type
-}
-
-const apiPrefix = "/api/v1"
-
-func ty[T any]() reflect.Type { return reflect.TypeFor[T]() }
-
-// apiRouteTable is the one owner of which wire types each route reads and
-// writes. TestRouterRoutesAreDeclared keeps it equal to router.go's routes,
-// and TestHandlersDecodeNamedRequestTypes keeps handlers from decoding a type
-// it does not name.
-var apiRouteTable = []routeTypes{
-	{"POST /auth/register", ty[registerRequest](), ty[messageResponse]()},
-	{"POST /auth/login", ty[loginRequest](), ty[tokenJSON]()},
-	{"POST /auth/refresh", ty[refreshRequest](), ty[tokenJSON]()},
-	{"POST /auth/verify-email", ty[verifyEmailRequest](), ty[tokenJSON]()},
-	{"POST /auth/forgot-password", ty[forgotPasswordRequest](), ty[messageResponse]()},
-	{"POST /auth/reset-password", ty[resetPasswordRequest](), nil},
-	{"POST /auth/logout", nil, nil},
-	{"GET /auth/config", nil, ty[authConfigJSON]()},
-	{"POST /auth/google", ty[googleSignInRequest](), ty[tokenJSON]()},
-
-	{"GET /me", nil, ty[userJSON]()},
-	{"DELETE /me", ty[deleteAccountRequest](), nil},
-	{"POST /me/resend-verification", nil, ty[messageResponse]()},
-	{"PUT /me", ty[updateProfileRequest](), ty[userJSON]()},
-	{"POST /me/password", ty[changePasswordRequest](), nil},
-	{"GET /me/sessions", nil, ty[listResponse[sessionJSON]]()},
-	{"DELETE /me/sessions/{id}", nil, nil},
-	{"GET /me/google-calendar", nil, ty[calendarStatusResponse]()},
-	{"POST /me/google-calendar/connect", ty[calendarConnectRequest](), ty[calendarStatusResponse]()},
-	{"DELETE /me/google-calendar", nil, ty[calendarStatusResponse]()},
-	{"GET /me/google-calendar/calendars", nil, ty[myCalendarsResponse]()},
-
-	{"GET /households", nil, ty[listResponse[householdJSON]]()},
-	{"POST /households", ty[householdRequest](), ty[householdJSON]()},
-	{"GET /households/{householdID}", nil, ty[householdJSON]()},
-	{"PUT /households/{householdID}", ty[householdRequest](), ty[householdJSON]()},
-	{"DELETE /households/{householdID}", nil, nil},
-
-	{"GET /households/{householdID}/family-members", nil, ty[listResponse[memberResponse]]()},
-	{"POST /households/{householdID}/family-members", ty[createMemberRequest](), ty[memberResponse]()},
-	{"GET /households/{householdID}/family-members/birthdays", nil, ty[listResponse[birthdayJSON]]()},
-	{"GET /households/{householdID}/family-members/{memberID}", nil, ty[memberResponse]()},
-	{"PUT /households/{householdID}/family-members/{memberID}", ty[renameMemberRequest](), ty[memberResponse]()},
-	{"DELETE /households/{householdID}/family-members/{memberID}", nil, nil},
-	{"PUT /households/{householdID}/family-members/{memberID}/pin", ty[setMemberPinRequest](), ty[memberResponse]()},
-	{"DELETE /households/{householdID}/family-members/{memberID}/pin", nil, ty[memberResponse]()},
-	{"PUT /households/{householdID}/family-members/{memberID}/avatar", ty[setAvatarRequest](), ty[memberResponse]()},
-	{"PUT /households/{householdID}/family-members/{memberID}/birthday", ty[setBirthdayRequest](), ty[birthdayJSON]()},
-	{"POST /households/{householdID}/family-members/{memberID}/verify", ty[verifyMemberPinRequest](), ty[memberResponse]()},
-	{"GET /households/{householdID}/family-members/{memberID}/points-history", nil, ty[listResponse[pointsAwardJSON]]()},
-	{"POST /households/{householdID}/family-members/{memberID}/points-adjustments", ty[pointsAdjustmentRequest](), ty[memberResponse]()},
-	{"GET /households/{householdID}/admin-pin", nil, ty[adminPinStatusResponse]()},
-	{"PUT /households/{householdID}/admin-pin", ty[adminPinRequest](), ty[adminPinStatusResponse]()},
-	{"DELETE /households/{householdID}/admin-pin", nil, nil},
-	{"POST /households/{householdID}/admin-pin/verify", ty[adminPinRequest](), ty[emptyBody]()},
-
-	{"GET /quest-library", nil, ty[listResponse[libraryQuestJSON]]()},
-	{"GET /households/{householdID}/quests", nil, ty[questListResponse]()},
-	{"POST /households/{householdID}/quests", ty[questRequest](), ty[questJSON]()},
-	{"POST /households/{householdID}/quests/from-library", ty[fromLibraryRequest](), ty[questJSON]()},
-	{"GET /households/{householdID}/quests/pending", nil, ty[listResponse[pendingCompletionJSON]]()},
-	{"GET /households/{householdID}/quests/{questID}", nil, ty[questJSON]()},
-	{"PUT /households/{householdID}/quests/{questID}", ty[questRequest](), ty[questJSON]()},
-	{"DELETE /households/{householdID}/quests/{questID}", nil, nil},
-	{"POST /households/{householdID}/quests/{questID}/accept", ty[questActionRequest](), ty[questJSON]()},
-	{"POST /households/{householdID}/quests/{questID}/abandon", ty[questActionRequest](), ty[questJSON]()},
-	{"POST /households/{householdID}/quests/{questID}/done", ty[questActionRequest](), ty[questJSON]()},
-	{"POST /households/{householdID}/quests/{questID}/share", ty[shareRequest](), ty[questJSON]()},
-	{"POST /households/{householdID}/quest-completions/{completionID}/approve", ty[emptyBody](), ty[approveResponse]()},
-	{"POST /households/{householdID}/quest-completions/{completionID}/reject", ty[emptyBody](), ty[completionResponse]()},
-	{"GET /households/{householdID}/word-of-the-day", nil, ty[wordOfTheDayJSON]()},
-	{"PUT /households/{householdID}/word-of-the-day", ty[wordOfTheDayRequest](), ty[wordOfTheDayJSON]()},
-	{"POST /households/{householdID}/quest-schedules", ty[questScheduleRequest](), ty[questScheduleJSON]()},
-	{"GET /households/{householdID}/quest-schedules", nil, ty[listResponse[questScheduleJSON]]()},
-	{"DELETE /households/{householdID}/quest-schedules/{scheduleID}", nil, nil},
-	{"POST /households/{householdID}/vacations", ty[vacationRequest](), ty[vacationJSON]()},
-	{"GET /households/{householdID}/vacations", nil, ty[listResponse[vacationJSON]]()},
-	{"DELETE /households/{householdID}/vacations/{vacationID}", nil, nil},
-	{"GET /households/{householdID}/family-members/{memberID}/upcoming-quests", nil, ty[listResponse[upcomingQuestJSON]]()},
-
-	{"GET /reward-library", nil, ty[listResponse[libraryRewardJSON]]()},
-	{"GET /households/{householdID}/rewards", nil, ty[listResponse[rewardJSON]]()},
-	{"POST /households/{householdID}/rewards", ty[rewardRequest](), ty[rewardJSON]()},
-	{"POST /households/{householdID}/rewards/from-library", ty[fromLibraryRequest](), ty[rewardJSON]()},
-	{"GET /households/{householdID}/rewards/{rewardID}", nil, ty[rewardJSON]()},
-	{"PUT /households/{householdID}/rewards/{rewardID}", ty[rewardRequest](), ty[rewardJSON]()},
-	{"DELETE /households/{householdID}/rewards/{rewardID}", nil, nil},
-	{"POST /households/{householdID}/rewards/{rewardID}/redeem", ty[questActionRequest](), ty[rewardRedemptionJSON]()},
-	{"GET /households/{householdID}/family-members/{memberID}/reward-redemptions/pending", nil, ty[listResponse[rewardRedemptionJSON]]()},
-	{"GET /households/{householdID}/family-members/{memberID}/reward-history", nil, ty[listResponse[rewardRedemptionJSON]]()},
-	{"GET /households/{householdID}/reward-redemptions/pending", nil, ty[listResponse[pendingRedemptionJSON]]()},
-	{"POST /households/{householdID}/reward-redemptions/{redemptionID}/approve", ty[emptyBody](), ty[approveRedemptionResponse]()},
-	{"POST /households/{householdID}/reward-redemptions/{redemptionID}/reject", ty[emptyBody](), ty[redemptionResponse]()},
-
-	{"GET /households/{householdID}/combos", nil, ty[listResponse[comboJSON]]()},
-	{"POST /households/{householdID}/combos", ty[comboRequest](), ty[comboJSON]()},
-	{"GET /households/{householdID}/combos/{comboID}", nil, ty[comboJSON]()},
-	{"PUT /households/{householdID}/combos/{comboID}", ty[comboRequest](), ty[comboJSON]()},
-	{"DELETE /households/{householdID}/combos/{comboID}", nil, nil},
-
-	{"GET /households/{householdID}/calendar", nil, ty[householdCalendarJSON]()},
-	{"PUT /households/{householdID}/calendar", ty[setCalendarRequest](), ty[householdCalendarJSON]()},
-	{"DELETE /households/{householdID}/calendar", nil, nil},
-	{"GET /households/{householdID}/events", nil, ty[householdEntriesResponse]()},
-	{"PUT /households/{householdID}/calendar/entries/{eventID}/tags", ty[setTagsRequest](), ty[taggedEntryJSON]()},
-}
-
 // renderAPIRoutes publishes the table as the API_ROUTES and API_TYPES
 // exports: one line per route and one per named struct, both sorted. A route
 // names its types as @Name references into API_TYPES, or null for no body.
-func renderAPIRoutes(table []routeTypes) ([]byte, error) {
+func renderAPIRoutes(table []RouteTypes) ([]byte, error) {
 	enc := newWireEncoder()
 	lines := make(map[string]string, len(table))
 	for _, route := range table {
@@ -194,121 +76,8 @@ func routeRef(enc *wireEncoder, pattern string, t reflect.Type) (string, error) 
 	return string(encoded), err
 }
 
-// routerAPIPatterns reads the /api/v1 registrations of router.go's NewRouter
-// as "METHOD /path" with the prefix removed, through the closed-world reader
-// (readNewRouter): any use of a mux it cannot account for, or an API mux
-// pattern apiMuxRoute cannot classify, is an error rather than a skip.
-func routerAPIPatterns(src []byte, sliceValues map[string][]string) (map[string]bool, error) {
-	regs, err := readNewRouter(src, sliceValues)
-	if err != nil {
-		return nil, err
-	}
-	patterns := make(map[string]bool)
-	for _, reg := range regs {
-		if !reg.onAPI {
-			continue
-		}
-		route, fallback, classifyErr := apiMuxRoute(reg.pattern)
-		switch {
-		case classifyErr != nil:
-			return nil, fmt.Errorf("NewRouter: %w", classifyErr)
-		case !fallback:
-			patterns[route] = true
-		}
-	}
-	if len(patterns) == 0 {
-		return nil, fmt.Errorf("no %s routes found in NewRouter", apiPrefix)
-	}
-	return patterns, nil
-}
-
-func tablePatterns(table []routeTypes) map[string]bool {
-	set := make(map[string]bool, len(table))
-	for _, route := range table {
-		set[route.Pattern] = true
-	}
-	return set
-}
-
-func TestRouterRoutesAreDeclared(t *testing.T) {
-	src, err := os.ReadFile("../router.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	routes, err := routerAPIPatterns(src, routerSliceValues(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	declared := tablePatterns(apiRouteTable)
-	if len(declared) != len(apiRouteTable) {
-		t.Fatalf("the route table declares %d routes but %d distinct patterns", len(apiRouteTable), len(declared))
-	}
-	for _, pattern := range slices.Sorted(maps.Keys(routes)) {
-		if !declared[pattern] {
-			t.Errorf("router.go registers %q, which the route table does not declare", pattern)
-		}
-	}
-	for _, pattern := range slices.Sorted(maps.Keys(declared)) {
-		if !routes[pattern] {
-			t.Errorf("the route table declares %q, which router.go does not register", pattern)
-		}
-	}
-}
-
-// routerFixture wraps registrations in a NewRouter that builds and mounts
-// the api mux the way router.go does, as the closed-world reader requires.
-func routerFixture(body string) string {
-	return "package http\nfunc NewRouter() http.Handler {\n api := http.NewServeMux()\n mux := http.NewServeMux()\n mux.Handle(\"/api/\", noStore(api))\n" + body + "\n return mux\n}\n"
-}
-
-func TestRouterAPIPatterns(t *testing.T) {
-	ok := routerFixture(`
-	api.Handle("GET /api/v1/a/{id}", x)
-	api.HandleFunc("POST /api/v1/b", y)
-	api.HandleFunc("/api/", z)
-	other.Handle("GET /skipped", x)
-	for _, p := range []string{"/{$}", "/verify-email"} { mux.HandleFunc("GET "+p, page) }`)
-	got, err := routerAPIPatterns([]byte(ok), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := map[string]bool{"GET /a/{id}": true, "POST /b": true}; !maps.Equal(got, want) {
-		t.Fatalf("patterns = %v, want %v", got, want)
-	}
-	for label, tc := range map[string]struct{ src, want string }{
-		"computed pattern": {routerFixture(`api.Handle(prefix+"GET /api/v1/a", x)`), "not a string literal"},
-		"no routes":        {routerFixture(``), "no /api/v1 routes"},
-		// An undeclared methodless endpoint on the API mux is a live route.
-		"methodless api route": {routerFixture(`
-	api.Handle("GET /api/v1/a", x)
-	api.HandleFunc("/api/v1/auth/features", googleH.AuthConfig)`), `"/api/v1/auth/features" has no method`},
-		"methodless subtree":                    {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("/api/v1/", x)`), "has no method"},
-		"path outside /api/v1":                  {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("GET /api/v2/a", x)`), "is not \"METHOD /api/v1/...\""},
-		"host pattern":                          {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("GET example.com/api/v1/a", x)`), "is not \"METHOD /api/v1/...\""},
-		"lowercase method":                      {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("get /api/v1/b", x)`), "is not \"METHOD /api/v1/...\""},
-		"api route on the outer mux":            {routerFixture(`api.Handle("GET /api/v1/a", x); mux.HandleFunc("GET /api/v1/b", y)`), "outside the api mux"},
-		"methodless api route on the outer mux": {routerFixture(`api.Handle("GET /api/v1/a", x); mux.Handle("/api/v1/b", y)`), "outside the api mux"},
-		// The finding's case: a method value registers a live API route.
-		"method-value alias of the api mux": {routerFixture(`
-	api.Handle("GET /api/v1/a", x)
-	public := api.HandleFunc
-	public("GET /api/v1/auth/features", googleH.AuthConfig)`), "uses the mux api other than"},
-		"computed outer pattern under /api/": {routerFixture(`
-	api.Handle("GET /api/v1/a", x)
-	for _, p := range []string{"/health", "/api/v1/b"} { mux.HandleFunc("GET "+p, page) }`), "outside the api mux"},
-		"computed outer pattern of unknown values": {routerFixture(`
-	api.Handle("GET /api/v1/a", x)
-	for _, p := range pages { mux.HandleFunc("GET "+p, page) }`), "cannot be shown to stay outside /api"},
-	} {
-		_, err := routerAPIPatterns([]byte(tc.src), nil)
-		if err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("%s: err = %v, want one containing %q", label, err, tc.want)
-		}
-	}
-}
-
 func TestAPIRouteTableRenders(t *testing.T) {
-	out, err := renderAPIRoutes(apiRouteTable)
+	out, err := renderAPIRoutes(APIRoutes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,10 +102,10 @@ func TestRenderAPIRoutesRefusals(t *testing.T) {
 	type badRequest struct {
 		Fields map[string]string `json:"fields"`
 	}
-	for label, table := range map[string][]routeTypes{
+	for label, table := range map[string][]RouteTypes{
 		"duplicate route": {{"GET /a", nil, nil}, {"GET /a", nil, nil}},
-		"unmappable type": {{"POST /a", ty[badRequest](), nil}},
-		"non-struct type": {{"GET /a", nil, ty[int]()}},
+		"unmappable type": {{"POST /a", typeFor[badRequest](), nil}},
+		"non-struct type": {{"GET /a", nil, typeFor[int]()}},
 	} {
 		if out, err := renderAPIRoutes(table); err == nil {
 			t.Errorf("%s: rendered %q; want an error", label, out)
@@ -384,7 +153,7 @@ func TestAPIContractRoutesStale(t *testing.T) {
 
 func TestRenderAPIRoutesFollowsStructFields(t *testing.T) {
 	render := func(typ reflect.Type) string {
-		out, err := renderAPIRoutes([]routeTypes{{"POST /a", typ, typ}})
+		out, err := renderAPIRoutes([]RouteTypes{{"POST /a", typ, typ}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -393,13 +162,13 @@ func TestRenderAPIRoutesFollowsStructFields(t *testing.T) {
 	type body struct {
 		Name string `json:"name"`
 	}
-	before := render(ty[body]())
+	before := render(typeFor[body]())
 	func() {
 		type body struct {
 			Name string `json:"name"`
 			Age  int    `json:"age"`
 		}
-		if render(ty[body]()) == before {
+		if render(typeFor[body]()) == before {
 			t.Error("adding a field did not change the rendered contract")
 		}
 	}()
@@ -407,7 +176,7 @@ func TestRenderAPIRoutesFollowsStructFields(t *testing.T) {
 		type body struct {
 			Name int `json:"name"`
 		}
-		if render(ty[body]()) == before {
+		if render(typeFor[body]()) == before {
 			t.Error("retyping a field did not change the rendered contract")
 		}
 	}()
@@ -415,7 +184,7 @@ func TestRenderAPIRoutesFollowsStructFields(t *testing.T) {
 		type body struct {
 			Name string `json:"title"`
 		}
-		if render(ty[body]()) == before {
+		if render(typeFor[body]()) == before {
 			t.Error("renaming a field did not change the rendered contract")
 		}
 	}()
@@ -653,28 +422,6 @@ func addIdents(names map[string]bool, expr ast.Expr) {
 	}
 }
 
-// boundTypeNames lists the names in a type expression that bound binds, so
-// the expression may not mean the package-level type it spells. A package
-// qualifier counts (a local respond or uuid); the name after it does not.
-func boundTypeNames(expr ast.Expr, bound map[string]bool) []string {
-	var shadowed []string
-	ast.Inspect(expr, func(n ast.Node) bool {
-		switch n := n.(type) {
-		case *ast.SelectorExpr:
-			if id, ok := n.X.(*ast.Ident); ok && bound[id.Name] {
-				shadowed = append(shadowed, id.Name)
-			}
-			return false
-		case *ast.Ident:
-			if bound[n.Name] {
-				shadowed = append(shadowed, n.Name)
-			}
-		}
-		return true
-	})
-	return shadowed
-}
-
 func funcHasParam(fn *ast.FuncDecl, name string) bool {
 	for _, field := range fn.Type.Params.List {
 		for _, id := range field.Names {
@@ -740,7 +487,7 @@ func declaredTypes(fn *ast.FuncDecl, name string) []string {
 
 // handlersPkg is this package's import path: the package every route type
 // must be declared in, so its name in source means the type the table holds.
-var handlersPkg = reflect.TypeFor[routeTypes]().PkgPath()
+var handlersPkg = reflect.TypeFor[RouteTypes]().PkgPath()
 
 var qualifiedName = regexp.MustCompile(`([\w.\-]+/)*([\w.\-]+)\.(\w+)`)
 
@@ -765,7 +512,7 @@ func sourceTypeName(t reflect.Type) (string, error) {
 
 // requestTypeNames lists the source names of the table's request types, and
 // a problem for each one sourceTypeName cannot name.
-func requestTypeNames(table []routeTypes) (map[string]bool, []string) {
+func requestTypeNames(table []RouteTypes) (map[string]bool, []string) {
 	names := make(map[string]bool)
 	var problems []string
 	for _, route := range table {
@@ -785,31 +532,31 @@ func requestTypeNames(table []routeTypes) (map[string]bool, []string) {
 // A table type must be the package-level declaration its source name means.
 func TestRequestTypeNamesRequireHandlersTypes(t *testing.T) {
 	type goodRequest struct{}
-	names, problems := requestTypeNames([]routeTypes{{"POST /a", ty[loginRequest](), nil}, {"POST /b", ty[listResponse[questJSON]](), nil}})
+	names, problems := requestTypeNames([]RouteTypes{{"POST /a", typeFor[loginRequest](), nil}, {"POST /b", typeFor[listResponse[questJSON]](), nil}})
 	if len(problems) != 0 || !names["loginRequest"] || !names["listResponse[questJSON]"] {
 		t.Fatalf("names = %v, problems = %v", names, problems)
 	}
 	for label, typ := range map[string]reflect.Type{
-		"another package's type": ty[fstest.MapFile](),
-		"unnamed type":           ty[struct{ A int }](),
-		"pointer":                ty[*loginRequest](),
+		"another package's type": typeFor[fstest.MapFile](),
+		"unnamed type":           typeFor[struct{ A int }](),
+		"pointer":                typeFor[*loginRequest](),
 	} {
-		if _, problems := requestTypeNames([]routeTypes{{"POST /a", typ, nil}}); len(problems) != 1 || !strings.Contains(problems[0], "not a named type declared in package handlers") {
+		if _, problems := requestTypeNames([]RouteTypes{{"POST /a", typ, nil}}); len(problems) != 1 || !strings.Contains(problems[0], "not a named type declared in package handlers") {
 			t.Errorf("%s: problems = %v, want one refusing it", label, problems)
 		}
 	}
 	// A function-local test type is declared in this package; its source name
 	// is its own, and boundBy refuses the handler-side twin.
-	if name, err := sourceTypeName(ty[goodRequest]()); err != nil || name != "goodRequest" {
+	if name, err := sourceTypeName(typeFor[goodRequest]()); err != nil || name != "goodRequest" {
 		t.Errorf("sourceTypeName = %q, %v", name, err)
 	}
-	if name, err := sourceTypeName(ty[listResponse[fstest.MapFile]]()); err != nil || name != "listResponse[fstest.MapFile]" {
+	if name, err := sourceTypeName(typeFor[listResponse[fstest.MapFile]]()); err != nil || name != "listResponse[fstest.MapFile]" {
 		t.Errorf("a foreign type argument keeps its qualifier: %q, %v", name, err)
 	}
 }
 
 func TestHandlersDecodeNamedRequestTypes(t *testing.T) {
-	requests, tableProblems := requestTypeNames(apiRouteTable)
+	requests, tableProblems := requestTypeNames(APIRoutes)
 	for _, problem := range tableProblems {
 		t.Error(problem)
 	}
