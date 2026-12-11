@@ -84,3 +84,40 @@ func TestAuthShutdownDeadline(t *testing.T) {
 		}
 	})
 }
+
+func TestAuthShutdownDrainsAfterTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		mailer := make(heldMailer)
+		svc := NewAuthService(nil, nil, mailer, AuthServiceConfig{BCryptCost: bcrypt.MinCost})
+		if err := svc.Shutdown(t.Context()); err != nil {
+			t.Fatalf("Shutdown of initially idle service: %v", err)
+		}
+
+		releaseFirst := startHeldEmail(t, svc, mailer, "first")
+		defer releaseFirst()
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		if err := svc.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("first Shutdown: got %v, want DeadlineExceeded", err)
+		}
+
+		done := make(chan error, 1)
+		go func() { done <- svc.Shutdown(t.Context()) }()
+		requirePendingDrain(t, done)
+		releaseSecond := startHeldEmail(t, svc, mailer, "second")
+		defer releaseSecond()
+		releaseFirst()
+		requirePendingDrain(t, done)
+
+		releaseSecond()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("Shutdown after both sends finished: %v", err)
+			}
+		default:
+			t.Fatal("Shutdown stayed pending after both sends finished")
+		}
+	})
+}
