@@ -282,10 +282,10 @@ func TestRouterAPIPatterns(t *testing.T) {
 		"methodless api route": {routerFixture(`
 	api.Handle("GET /api/v1/a", x)
 	api.HandleFunc("/api/v1/auth/features", googleH.AuthConfig)`), `"/api/v1/auth/features" has no method`},
-		"methodless subtree":   {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("/api/v1/", x)`), "has no method"},
-		"path outside /api/v1": {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("GET /api/v2/a", x)`), "is not \"METHOD /api/v1/...\""},
-		"host pattern":         {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("GET example.com/api/v1/a", x)`), "is not \"METHOD /api/v1/...\""},
-		"lowercase method":     {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("get /api/v1/b", x)`), "is not \"METHOD /api/v1/...\""},
+		"methodless subtree":                    {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("/api/v1/", x)`), "has no method"},
+		"path outside /api/v1":                  {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("GET /api/v2/a", x)`), "is not \"METHOD /api/v1/...\""},
+		"host pattern":                          {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("GET example.com/api/v1/a", x)`), "is not \"METHOD /api/v1/...\""},
+		"lowercase method":                      {routerFixture(`api.Handle("GET /api/v1/a", x); api.Handle("get /api/v1/b", x)`), "is not \"METHOD /api/v1/...\""},
 		"api route on the outer mux":            {routerFixture(`api.Handle("GET /api/v1/a", x); mux.HandleFunc("GET /api/v1/b", y)`), "outside the api mux"},
 		"methodless api route on the outer mux": {routerFixture(`api.Handle("GET /api/v1/a", x); mux.Handle("/api/v1/b", y)`), "outside the api mux"},
 		// The finding's case: a method value registers a live API route.

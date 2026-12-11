@@ -728,10 +728,10 @@ func raw(w) { w.Write(b) }`,
 // or a computed pattern under /api/ fails it too.
 func TestRouterRegistrationsRefuseUnclassifiedPatterns(t *testing.T) {
 	for label, tc := range map[string]struct{ register, want string }{
-		"methodless api route":       {`api.HandleFunc("/api/v1/auth/features", googleH.AuthConfig)`, "has no method"},
-		"path outside /api/v1":       {`api.Handle("GET /api/v2/a", xH.A)`, "is not \"METHOD /api/v1/...\""},
-		"api route on the outer mux": {`mux.HandleFunc("GET /api/v1/b", xH.A)`, "outside the api mux"},
-		"method-value alias":         {"public := api.HandleFunc\npublic(\"GET /api/v1/auth/features\", xH.A)", "uses the mux api other than"},
+		"methodless api route":               {`api.HandleFunc("/api/v1/auth/features", googleH.AuthConfig)`, "has no method"},
+		"path outside /api/v1":               {`api.Handle("GET /api/v2/a", xH.A)`, "is not \"METHOD /api/v1/...\""},
+		"api route on the outer mux":         {`mux.HandleFunc("GET /api/v1/b", xH.A)`, "outside the api mux"},
+		"method-value alias":                 {"public := api.HandleFunc\npublic(\"GET /api/v1/auth/features\", xH.A)", "uses the mux api other than"},
 		"computed outer pattern under /api/": {`for _, p := range []string{"/api/v1/b"} { mux.HandleFunc("GET "+p, xH.A) }`, "outside the api mux"},
 	} {
 		router := routerFixture("xH := handlers.NewXHandler()\n" + `api.HandleFunc("/api/", z)` + "\n" + tc.register)
