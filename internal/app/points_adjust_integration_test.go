@@ -108,6 +108,11 @@ func TestIntegration_PointsHistoryPaging(t *testing.T) {
 	for i := range 101 {
 		w.mustAdjust(member, 1, fmt.Sprintf("award %d", i))
 	}
+	// Rows written in one tight loop can share created_at = NOW(); give each
+	// its own instant in write order so the newest-first order is exact.
+	if _, err := w.pool.Exec(w.ctx, `UPDATE points_awards SET created_at = TIMESTAMPTZ '2026-01-01 00:00:00Z' + split_part(reason, ' ', 2)::int * INTERVAL '1 second' WHERE household_id = $1 AND member_id = $2`, w.h.ID, member.ID); err != nil {
+		t.Fatalf("spread created_at: %v", err)
+	}
 	for _, tc := range directHistoryPages {
 		t.Run(tc.name, func(t *testing.T) {
 			rows, err := w.family.PointsHistory(w.ctx, w.admin, w.h.ID, member.ID, "", "", tc.limit, tc.offset)
