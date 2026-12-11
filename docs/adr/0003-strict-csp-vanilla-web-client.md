@@ -34,7 +34,8 @@ The family app (`web/app/`, served at the site root) is held to the same decisio
 ## Enforced by
 
 - `internal/http/middleware/securityheaders_test.go`: `TestSecurityHeaders_CSPDirectives`
-- `web/client_guards_test.go`: `TestClient_NoInlineMarkupStylesOrScripts`, `TestClientFiles_UnderSizeBar`, `TestClientJS_ImportGraph`
-- `web/app_guards_test.go`: the same rules for the family app (`web/app/`): `TestApp_NoInlineMarkupStylesOrScripts`, `TestApp_ReferencedAssetsExist`, `TestApp_PinsNeverPersisted`, `TestApp_FilesUnderSizeBar`, `TestApp_ImportGraph`
+- `web/client_guards_test.go`: `TestClient_NoInlineMarkupStylesOrScripts`, `TestClientJS_ImportGraph`
+- `web/app_guards_test.go`: family app checks (`web/app/`): `TestApp_NoInlineMarkupStylesOrScripts`, `TestApp_ReferencedAssetsExist`, `TestApp_PinsNeverPersisted`, `TestApp_ImportGraph`, and `TestApp_FilesUnderSizeBar` for `css/app.css` and `index.html`
+- `internal/archtest/jsfilelength_test.go`: `TestJSFilesStayUnderBar` checks tracked `.js`, `.mjs`, and `.cjs` files across the repository, with generated and vendored files exempted by `.gitattributes`.
 - `internal/archtest/boundaries_test.go`: `TestWebClientImportsStayInWeb`
 - `Makefile`: `test-js` (`node --test web/jstest/*.test.mjs`)
