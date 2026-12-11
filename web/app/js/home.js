@@ -3,7 +3,7 @@ import { emoji, h, mount } from './dom.js';
 import { avatar, brand, empty, errorText, look, pinPad, toast } from './ui.js';
 import { plural } from './util.js';
 import { store } from './store.js';
-import { go } from './nav.js';
+import { go, grownupsRoute, memberRoute } from './nav.js';
 
 // unlockMember checks a member in: with their PIN pad when they have one, or
 // straight through when not. Resolves true once the PIN is in the store.
@@ -41,7 +41,7 @@ export function homeView(root) {
   const members = store.members;
   const open = async (m, tile) => {
     tile.classList.add('picked');
-    if (await unlockMember(m)) go(`#/m/${encodeURIComponent(m.id)}`);
+    if (await unlockMember(m)) go(memberRoute(m.id));
     tile.classList.remove('picked');
   };
   const tiles = members.map((m, i) => {
@@ -57,7 +57,7 @@ export function homeView(root) {
 
   mount(root, h('div', { class: 'page' },
     h('header', { class: 'topbar' }, brand(), h('span', { class: 'spacer' }),
-      h('a', { class: 'btn btn-soft btn-small', href: '#/grownups' }, emoji('🔐'), 'Grown-ups')),
+      h('a', { class: 'btn btn-soft btn-small', href: grownupsRoute() }, emoji('🔐'), 'Grown-ups')),
     h('main', {},
       h('div', { class: 'picker-head' },
         h('h1', { text: members.length ? 'Who’s ready for a quest?' : 'Welcome to QuestParty!' }),
@@ -65,7 +65,7 @@ export function homeView(root) {
       members.length
         ? h('div', { class: 'picker-grid' }, tiles)
         : h('div', { class: 'page narrow' }, empty('🐣', 'No family members yet', 'Add your kids in the grown-ups area and they’ll show up right here.',
-          h('a', { class: 'btn btn-grape', href: '#/grownups/family', text: 'Add your family' }))),
+          h('a', { class: 'btn btn-grape', href: grownupsRoute('family'), text: 'Add your family' }))),
       h('div', { class: 'grownup-door' },
         h('p', { class: 'small faint center', text: store.household?.name || '' })))));
 }

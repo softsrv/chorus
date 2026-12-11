@@ -1,5 +1,23 @@
-// Hash navigation. app.js registers the renderer; views call go() to move,
-// which re-renders even when the hash is already the target.
+// Hash navigation, and the one owner of the app's hash routes: every link and
+// redirect is built from ROUTES, memberRoute() or grownupsRoute(), never a
+// '#/...' literal elsewhere (TestApp_HashRoutesOwnedByNav). These are page
+// routes, not API paths. app.js registers the renderer; views call go() to
+// move, which re-renders even when the hash is already the target.
+export const ROUTES = Object.freeze({
+  landing: '#/',
+  signin: '#/signin',
+  signup: '#/signup',
+  forgot: '#/forgot',
+  verify: '#/verify',
+  reset: '#/reset',
+  home: '#/home',
+  grownups: '#/grownups',
+});
+
+export const memberRoute = (id) => `#/m/${encodeURIComponent(id)}`;
+
+export const grownupsRoute = (tab) => (tab ? `${ROUTES.grownups}/${encodeURIComponent(tab)}` : ROUTES.grownups);
+
 let render = () => {};
 
 export function onNavigate(fn) { render = fn; }
