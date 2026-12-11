@@ -40,7 +40,9 @@ func finish(code int, checks []func() []string, out io.Writer) int {
 	for _, check := range checks {
 		for _, problem := range check() {
 			failed = true
-			_, _ = fmt.Fprintln(out, "route contract:", problem)
+			if _, err := fmt.Fprintln(out, "route contract:", problem); err != nil {
+				return 1 // the problem could not even be told: the run still fails
+			}
 		}
 	}
 	if failed {

@@ -285,8 +285,12 @@ func TestRunFilter(t *testing.T) {
 	}
 	oldRun, oldSkip := run.Value.String(), skip.Value.String()
 	t.Cleanup(func() {
-		_ = run.Value.Set(oldRun)
-		_ = skip.Value.Set(oldSkip)
+		if err := run.Value.Set(oldRun); err != nil {
+			t.Errorf("restore test.run: %v", err)
+		}
+		if err := skip.Value.Set(oldSkip); err != nil {
+			t.Errorf("restore test.skip: %v", err)
+		}
 	})
 	for _, tc := range []struct{ run, skip, want string }{
 		{"", "", ""},
