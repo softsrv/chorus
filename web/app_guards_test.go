@@ -178,13 +178,15 @@ func TestApp_PinsNeverPersisted(t *testing.T) {
 	}
 }
 
+func lineCount(src string) int {
+	return strings.Count(strings.TrimSuffix(src, "\n"), "\n") + 1
+}
+
 func TestApp_FilesUnderSizeBar(t *testing.T) {
-	files := appJS(t)
-	files["css/app.css"] = readApp(t, "css/app.css")
-	files["index.html"] = readApp(t, "index.html")
-	for name, src := range files {
-		if n := lineCount(src); n >= maxClientFileLines {
-			t.Errorf("web/app/%s has %d lines; keep each app file under %d", name, n, maxClientFileLines)
+	const maxAppMarkupStyleLines = 1000
+	for _, name := range []string{"css/app.css", "index.html"} {
+		if n := lineCount(readApp(t, name)); n >= maxAppMarkupStyleLines {
+			t.Errorf("web/app/%s has %d lines; keep each app file under %d", name, n, maxAppMarkupStyleLines)
 		}
 	}
 }

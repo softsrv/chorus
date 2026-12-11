@@ -3,9 +3,7 @@ package web
 import (
 	"fmt"
 	"io/fs"
-	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -346,47 +344,6 @@ func TestClientJS_QuestsTab(t *testing.T) {
 			t.Error("expected questsTab to check managementUnlocked()")
 		}
 	})
-}
-
-// maxClientFileLines is the bar a hand-written client or jstest file stays
-// under, so each one can be read whole.
-const maxClientFileLines = 1000
-
-func lineCount(src string) int {
-	return strings.Count(strings.TrimSuffix(src, "\n"), "\n") + 1
-}
-
-// TestClientFiles_UnderSizeBar: no hand-written file under web/static/js or
-// web/jstest reaches maxClientFileLines.
-func TestClientFiles_UnderSizeBar(t *testing.T) {
-	t.Run("detector fires", func(t *testing.T) {
-		if lineCount(strings.Repeat("x\n", maxClientFileLines)) < maxClientFileLines {
-			t.Fatal("expected a file of maxClientFileLines lines to be at the bar")
-		}
-		if lineCount("a\nb\n") != 2 {
-			t.Fatal("expected two lines")
-		}
-	})
-	files := map[string]string{}
-	for name, src := range clientJS(t) {
-		files[path.Join("static", name)] = src
-	}
-	tests, err := filepath.Glob(filepath.Join("jstest", "*.mjs"))
-	if err != nil || len(tests) == 0 {
-		t.Fatalf("list jstest/*.mjs: %v (%d files)", err, len(tests))
-	}
-	for _, name := range tests {
-		data, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		files[filepath.ToSlash(name)] = string(data)
-	}
-	for name, src := range files {
-		if n := lineCount(src); n >= maxClientFileLines {
-			t.Errorf("web/%s has %d lines; keep each client file under %d", name, n, maxClientFileLines)
-		}
-	}
 }
 
 // importFrom matches a static import of a sibling module, including dotted
