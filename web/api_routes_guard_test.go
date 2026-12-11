@@ -42,8 +42,11 @@ func apiMuxPatterns(src []byte) (api, outside []string, err error) {
 			if !ok || (sel.Sel.Name != "Handle" && sel.Sel.Name != "HandleFunc") {
 				return true
 			}
-			mux, _ := sel.X.(*ast.Ident)
-			onAPI := mux != nil && mux.Name == "api"
+			muxName := ""
+			if mux, ok := sel.X.(*ast.Ident); ok {
+				muxName = mux.Name
+			}
+			onAPI := muxName == "api"
 			lit, ok := call.Args[0].(*ast.BasicLit)
 			if !ok || lit.Kind != token.STRING {
 				if onAPI {
@@ -57,10 +60,11 @@ func apiMuxPatterns(src []byte) (api, outside []string, err error) {
 				err = unquoteErr
 				return false
 			}
+			isMount := muxName == "mux" && pattern == apiFallback
 			switch {
 			case onAPI:
 				api = append(api, pattern)
-			case strings.HasPrefix(patternPath(pattern), "/api") && !(mux != nil && mux.Name == "mux" && pattern == apiFallback):
+			case strings.HasPrefix(patternPath(pattern), "/api") && !isMount:
 				outside = append(outside, pattern)
 			}
 			return true
