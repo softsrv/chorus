@@ -21,7 +21,15 @@ const apiFallback = "/api/"
 // passed to a helper), a non-literal API pattern, or an outer pattern not
 // shown to stay outside /api is an error, never a skip.
 func apiMuxPatterns(src []byte) ([]string, error) {
-	regs, err := readNewRouter(src, map[string][]string{"web.AppAssetPaths": AppAssetPaths})
+	embedSrc, err := os.ReadFile("embed.go")
+	if err != nil {
+		return nil, err
+	}
+	sliceValues, err := stringSliceVars(embedSrc)
+	if err != nil {
+		return nil, err
+	}
+	regs, err := readNewRouter(src, sliceValues)
 	if err != nil {
 		return nil, err
 	}
