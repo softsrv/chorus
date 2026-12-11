@@ -141,7 +141,7 @@ Allowed import directions are enforced by `make boundaries` and owned by `intern
 - **Test rules (`_test.go` files):**
   - Tests may import the package under test plus anything that package is allowed to import.
   - `internal/http` and `internal/http/handlers` tests may additionally import `internal/auth` (for token minting).
-  - `internal/app`, `internal/http` and `internal/email` tests may additionally import `internal/testnet` (to refuse outbound dials); no production file may import it.
+  - `internal/app`, `internal/http`, `internal/http/middleware` and `internal/email` tests may additionally import `internal/testnet` (to refuse outbound dials, or to open the test database pool); no production file may import it.
   - Tests may never import `cmd/app`.
   - `systest`: test-only, imports no chorus package, runs `cmd/app` as a built binary.
 - **Web client rules:**
