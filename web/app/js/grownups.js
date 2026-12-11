@@ -540,12 +540,12 @@ async function questsTab(ctx) {
 // allQuests reads every page of the household's quests, so the list and the
 // combos name every quest, however many there are.
 async function allQuests() {
-  const page = await api('GET', hpath('/quests?limit=100'));
+  const page = await api('GET', hpath(`/quests?limit=${LIMITS.MAX_PAGE_SIZE}`));
   const all = [...(page.items || [])];
   let next = page.next_offset;
   for (let pages = 1; next !== null && next !== undefined; pages += 1) {
     if (pages >= 100) throw new Error('There are too many quests to show.');
-    const more = await api('GET', hpath(`/quests?limit=100&offset=${next}`));
+    const more = await api('GET', hpath(`/quests?limit=${LIMITS.MAX_PAGE_SIZE}&offset=${next}`));
     all.push(...(more.items || []));
     next = more.next_offset;
   }

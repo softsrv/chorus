@@ -207,6 +207,7 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 		check(formLimitSite{"", "PIN mirror", "export const PIN_DIGITS = @PIN_DIGITS@;"}, true, false)
 	}
 	checkAuthLimitBindings(file, text, problem)
+	checkQuestPageLimits(file, src, tokens, text, limits, problem)
 	if file == "static/js/family.js" {
 		for _, site := range devFormLimitMirrors {
 			check(site, true, false)
@@ -215,7 +216,7 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 	for _, site := range formLengthExceptions[file] {
 		check(site, false, true)
 	}
-	if len(formLimitSites[file]) > 0 || file == "app/js/ui.js" {
+	if len(formLimitSites[file]) > 0 || file == "app/js/ui.js" || file == "app/js/member.js" {
 		checkFormLimitImport(text, "LIMITS", "./contract.gen.js", func(i int) bool {
 			if i+2 >= len(text) || text[i+1] != "." {
 				return false

@@ -108,6 +108,7 @@ export const managementVisible = () => !state.activeMember || !state.adminPinSta
 // managementUnlocked: admin-gated writes can be sent.
 export const managementUnlocked = () => !state.adminPinState.set || state.adminPin !== null;
 
+export const MAX_PAGE_SIZE = 100; // Checked against the generated app contract.
 export const PIN_DIGITS = 4; // Checked against the generated app contract.
 const PIN_RE = new RegExp(`^[0-9]{${PIN_DIGITS}}$`);
 

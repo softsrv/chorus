@@ -5,6 +5,7 @@ import { BUDDIES, COLORS, agoText, cheer, earnsStars, eventRestingText, eventWin
 import { memberBody, memberById, memberHeaders, store } from './store.js';
 import { unlockMember } from './home.js';
 import { ROUTES, go, route } from './nav.js';
+import { LIMITS } from './contract.gen.js';
 
 const POLL_MS = 45000;
 let pollTimer = null;
@@ -44,7 +45,7 @@ export async function memberView(root, memberId) {
     const all = [];
     let offset = 0;
     for (let i = 0; i < 10 && offset !== null && offset !== undefined; i += 1) {
-      const page = await api('GET', `/households/${hid}/quests?limit=100${offset ? `&offset=${offset}` : ''}`);
+      const page = await api('GET', `/households/${hid}/quests?limit=${LIMITS.MAX_PAGE_SIZE}${offset ? `&offset=${offset}` : ''}`);
       all.push(...(page.items || []));
       offset = page.next_offset;
     }

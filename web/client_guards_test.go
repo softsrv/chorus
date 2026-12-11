@@ -317,7 +317,7 @@ func TestClientJS_QuestsTab(t *testing.T) {
 			name string
 			want string
 		}{
-			{"list quests", "api('GET', `/households/${h.id}/quests?limit=100`)"},
+			{"list quests", "api('GET', `/households/${h.id}/quests?limit=${MAX_PAGE_SIZE}`)"},
 			{"list library", "api('GET', '/quest-library')"},
 			{"create quest", "adminRequest('POST', `/households/${h.id}/quests`, toBody(v))"},
 			{"update quest", "adminRequest('PUT', `/households/${h.id}/quests/${q.id}`, toBody(v))"},

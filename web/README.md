@@ -92,4 +92,8 @@ length attributes: the server counts UTF-8 bytes, not UTF-16 code units.
 The client-only worksheet title cap and the checked dev reason mirror are
 allowed only at their listed sites. The quest age picker’s upper cap and worksheet
 numeric limits are client policy; the birthday hint uses the household date.
-This is a source guard, not a general check of computed JavaScript bounds.
+The same guard pins all six mapped quest-list GETs (including continuation
+reads) to `LIMITS.MAX_PAGE_SIZE` in the app or the single checked
+`MAX_PAGE_SIZE` mirror in `static/js/household.js`. A same-value literal at a
+request is not a valid substitute. These are source checks, not general checks
+of computed JavaScript bounds.
