@@ -9,8 +9,9 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
-  installBrowser, installFetch, loadApp, walk, buttons, buttonStarting, click, submit, sectionNode,
+  installBrowser, loadApp, walk, buttons, buttonStarting, click, submit, sectionNode,
 } from './harness.mjs';
+import { installTypedFetch } from './typed-fetch.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -103,7 +104,7 @@ beforeEach(() => {
     pendingRedemptions: [],
     extra: {},
   };
-  calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  calls = installTypedFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
 });
 
 const text = () => env.$app.textContent;

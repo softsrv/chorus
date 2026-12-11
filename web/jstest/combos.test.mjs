@@ -4,8 +4,9 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, loadApp, walk, click, submit, buttons, buttonStarting,
+  installBrowser, loadApp, walk, click, submit, buttons, buttonStarting,
 } from './harness.mjs';
+import { installTypedFetch } from './typed-fetch.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -19,7 +20,7 @@ let signedOut;
 const quest = (over) => ({
   id: 'q1', household_id: H, library_id: null, name: 'Feed the cat', points: 5, repeat_days: 1,
   notes: '', available: true, claimed_by: null, claimed_at: null,
-  done_at: null, awaiting_approval: false, completed_at: null, available_at: null,
+  awaiting_approval: false, completed_at: null, available_at: null,
   created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z', ...over,
 });
 
@@ -69,7 +70,7 @@ beforeEach(() => {
   };
   signedOut = 0;
   window.addEventListener('chorus:signed-out', () => { signedOut += 1; });
-  calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  calls = installTypedFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
 });
 
 const text = () => env.$app.textContent;

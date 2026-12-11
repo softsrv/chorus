@@ -4,8 +4,9 @@
 
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, settle, walk, buttons, buttonStarting, click, submit,
+  installBrowser, settle, walk, buttons, buttonStarting, click, submit,
 } from './harness.mjs';
+import { installTypedFetch } from './typed-fetch.mjs';
 import { MEMBERS } from './fixtures/age_range.mjs';
 
 export const H = 'h1';
@@ -27,6 +28,14 @@ export const quest = (over) => ({
   shareable: false, teamwork_bonus: 0, shared: false, participants: [],
   min_age: null, max_age: null, ineligible_member_ids: [], ...over,
 });
+
+// stored is a request body as the server would store it: an integer field the
+// client sent as typed text (a blank, see wire-allowances.json) is not echoed.
+export const stored = (body) => Object.fromEntries(Object.entries(body).filter(([, v]) => typeof v !== 'string' || !/^\s*$/.test(v)));
+
+// approvedMember is a household member as the approve response's member
+// (familyMemberJSON) carries it: no household_id.
+export const approvedMember = ({ id, name, has_pin, points }) => ({ id, name, has_pin, points });
 
 export const err = (status, code, message = code) => [status, { error: { code, message } }];
 
@@ -84,7 +93,7 @@ export function setup() {
     pending: () => [200, { items: [] }],
     extra: {},
   };
-  calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  calls = installTypedFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
 }
 
 export const text = () => env.$app.textContent;

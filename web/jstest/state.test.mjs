@@ -7,8 +7,9 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, loadApp, walk, buttons, buttonStarting, click, submit, unavailableStorage,
+  installBrowser, loadApp, walk, buttons, buttonStarting, click, submit, unavailableStorage,
 } from './harness.mjs';
+import { installTypedFetch } from './typed-fetch.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -49,7 +50,7 @@ const routes = {
 beforeEach(() => {
   env = installBrowser();
   sessionStorage.setItem('chorus.refresh_token', 'rt');
-  calls = installFetch(routes);
+  calls = installTypedFetch(routes);
 });
 
 const text = () => env.$app.textContent;
@@ -74,7 +75,7 @@ test('CLM-7: a re-loaded app starts clean: no member, no PIN, the Quests tab, th
   // Second load of app.js, in a fresh page.
   env = installBrowser();
   sessionStorage.setItem('chorus.refresh_token', 'rt');
-  calls = installFetch(routes);
+  calls = installTypedFetch(routes);
   await loadApp();
   assert.match(text(), /Viewing as: Administrator/, 'no member carried over');
   assert.doesNotMatch(text(), /Ben ·|Quests for Ben/);
@@ -96,7 +97,7 @@ test('CLM-7: a member picked after a re-load is the only one shown; the previous
 
   env = installBrowser();
   sessionStorage.setItem('chorus.refresh_token', 'rt');
-  calls = installFetch(routes);
+  calls = installTypedFetch(routes);
   await loadApp();
   await click(buttons(env.$app, 'Switch member')[0]);
   await click(buttonStarting(env.$app, 'Ben'));
@@ -113,7 +114,7 @@ test('blocked household storage uses the first household and still permits selec
   globalThis.localStorage = unavailableStorage('private household storage exception');
   const first = { id: H, name: 'Home', timezone: 'UTC', role: 'admin' };
   const second = { ...first, id: 'h2', name: 'Other household' };
-  installFetch({
+  installTypedFetch({
     ...routes,
     'GET /households': () => [200, { items: [first, second] }],
     [`GET /households/${second.id}/admin-pin`]: () => [200, { set: true }],

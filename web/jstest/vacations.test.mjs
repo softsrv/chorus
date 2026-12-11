@@ -7,8 +7,9 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, loadApp, settle, walk, buttons, click, submit,
+  installBrowser, loadApp, settle, walk, buttons, click, submit,
 } from './harness.mjs';
+import { installTypedFetch } from './typed-fetch.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -58,7 +59,7 @@ beforeEach(() => {
     [`PUT ${HP}/family-members/m-maya/birthday`]: (q) => [200, { member_id: 'm-maya', birthday: q.body.birthday, age: 5 }],
     [`DELETE ${HP}/vacations/v1`]: () => { srv.vacations = srv.vacations.filter((v) => v.id !== 'v1'); return [204, null]; },
   };
-  calls = installFetch(routes);
+  calls = installTypedFetch(routes);
 });
 
 const text = () => env.$app.textContent;

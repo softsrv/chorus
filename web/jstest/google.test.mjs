@@ -8,7 +8,8 @@
 
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { installBrowser, installFetch, loadApp, settle, walk, click } from './harness.mjs';
+import { installBrowser, loadApp, settle, walk, click } from './harness.mjs';
+import { installTypedFetch } from './typed-fetch.mjs';
 
 const REFRESH_KEY = 'chorus.refresh_token';
 const CLIENT_ID = 'fake-web-client.apps.googleusercontent.example';
@@ -36,7 +37,7 @@ beforeEach(() => {
   env = installBrowser();
   installGIS();
   srv = { config: { google_sign_in: true, google_calendar: false, google_client_id: CLIENT_ID } };
-  calls = installFetch({
+  calls = installTypedFetch({
     'GET /auth/config': () => [200, srv.config],
     'POST /auth/google': () => [401, { error: { code: 'invalid_google_token', message: SENTINEL } }],
   });
@@ -192,7 +193,7 @@ const TOKENS = { access_token: 'fake-access', refresh_token: 'fake-refresh', use
 test('CLM-2: a GIS credential is exchanged at POST /auth/google, tokens are stored and goHome renders the app without a page navigation', async () => {
   const replaced = [];
   history.replaceState = (_s, _t, url) => replaced.push(url);
-  calls = installFetch({
+  calls = installTypedFetch({
     'GET /auth/config': () => [200, srv.config],
     'POST /auth/google': () => [200, TOKENS],
     'GET /households': () => [200, { items: [] }],
@@ -233,7 +234,7 @@ async function openAccount(connectHandler) {
   srv.config = { google_sign_in: true, google_calendar: true, google_client_id: CLIENT_ID };
   sessionStorage.setItem(REFRESH_KEY, 'fake-refresh');
   location.pathname = '/dev/account';
-  calls = installFetch({
+  calls = installTypedFetch({
     'GET /auth/config': () => [200, srv.config],
     'POST /auth/refresh': () => [200, TOKENS],
     'GET /me/sessions': () => [200, { items: [] }],
