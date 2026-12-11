@@ -26,16 +26,6 @@ func readApp(t *testing.T, name string) string {
 	return string(data)
 }
 
-// servedAsJS reports whether the router's file server (http.FileServerFS
-// under /js/) would serve name as JavaScript: it sets Content-Type from
-// mime.TypeByExtension of the extension, so this asks the same table rather
-// than keeping its own extension list (.js and .mjs today). A name with no
-// known type is sniffed, and sniffing never yields JavaScript.
-func servedAsJS(name string) bool {
-	mt, _, err := mime.ParseMediaType(mime.TypeByExtension(path.Ext(name)))
-	return err == nil && (mt == "text/javascript" || mt == "application/javascript")
-}
-
 // appJSFiles reads every file under js/ in fsys that the app serves as
 // JavaScript, nested directories included (the router serves all of /js/),
 // keyed by its path from the root.
