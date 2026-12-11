@@ -119,7 +119,7 @@ test('dev PIN forms use the generated digit count and keep member creation optio
   assert.ok(setter);
   await click(setter);
   const pinFields = () => walk(env.$app).filter((n) => n.tagName === 'INPUT' && n.name === 'pin');
-  const required = pinFields().find((n) => n.placeholder === `${digits} digits`);
+  const required = pinFields().find((n) => n.getAttribute('placeholder') === `${digits} digits`);
   assert.ok(required?.required);
   const optional = pinFields().find((n) => n.parentNode.textContent.includes(`PIN (optional, ${digits} digits)`));
   assert.ok(optional && !optional.required);
@@ -137,9 +137,14 @@ test('dev PIN forms use the generated digit count and keep member creation optio
   const blank = pinFields().find((n) => n.parentNode.textContent.includes(`PIN (optional, ${digits} digits)`));
   const addForm = blank.parentNode.parentNode;
   walk(addForm).find((n) => n.name === 'name').value = 'New kid';
+  const adds = () => calls.filter((c) => c.method === 'POST' && c.path === `${HP}/family-members`).map((c) => c.body);
+  blank.value = '７'.repeat(digits);
+  await submit(addForm);
+  assert.ok(blank.parentNode.textContent.includes(`must be exactly ${digits} digits`));
+  assert.deepEqual(adds(), []);
   blank.value = '';
   await submit(addForm);
-  assert.deepEqual(calls.filter((c) => c.method === 'POST' && c.path === `${HP}/family-members`).map((c) => c.body), [{ name: 'New kid' }]);
+  assert.deepEqual(adds(), [{ name: 'New kid' }]);
 });
 
 const historyCalls = (id) => calls.filter((c) => c.method === 'GET' && c.path === `${HP}/family-members/${id}/points-history`);
