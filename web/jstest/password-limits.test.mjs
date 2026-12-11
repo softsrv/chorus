@@ -63,6 +63,13 @@ function formFor($app, key) {
   return { input, form };
 }
 
+function assertUnconstrained(input) {
+  for (const attr of ['minlength', 'maxlength', 'pattern']) assert.equal(input.getAttribute(attr), null);
+  assert.equal(input.minLength, undefined);
+  assert.equal(input.maxLength, undefined);
+  assert.equal(input.pattern, undefined);
+}
+
 for (const c of cases) {
   for (const [boundary, accepted] of [['minimum', ` ${'é'.repeat((min - 1) / 2)}`], ['maximum', '😀'.repeat(max / 4)]]) {
     test(`${c.title}: applies inclusive UTF-8 bounds and sends the ${boundary} unchanged`, async () => {
@@ -88,7 +95,11 @@ for (const c of cases) {
       input.value = accepted;
       await submit(form);
       assert.deepEqual(writes().map((req) => req.body[key]), [accepted]);
-      if (c.key) assert.equal(writes()[0].body.current_password, ' old ');
+      if (c.key) {
+        const current = walk(form).find((n) => n.name === 'current_password');
+        assertUnconstrained(current);
+        assert.equal(writes()[0].body.current_password, ' old ');
+      }
       if (c.path === '/auth/reset-password') assert.equal(writes()[0].body.token, 'reset-test');
     });
   }
@@ -213,6 +224,37 @@ test('app signup config and pending submit cannot affect sign-in after navigatio
   assert.match($app.textContent, /Welcome back!/);
   assert.ok(!$app.textContent.includes(`Minimum: ${min} bytes`));
   assert.deepEqual(calls.map((req) => [req.method, req.path]), [['GET', '/auth/config']]);
+});
+
+for (const c of [{ title: 'app', family: true, url: '#/signin' }, { title: 'dev', url: '/dev/' }]) {
+  test(`${c.title}: sign-in sends existing credentials unchanged without a new-password limit`, async () => {
+    const $app = browser(c);
+    const calls = installFetch({ 'GET /auth/config': config,
+      'POST /auth/login': () => [401, { error: { code: 'invalid_credentials', message: 'Invalid credentials.' } }],
+    });
+    await open(c, $app);
+    const { input, form } = formFor($app, 'password');
+    assertUnconstrained(input);
+    assert.doesNotMatch($app.textContent, /minimum|maximum/i);
+    const existingPasswords = [' old ', 'x'.repeat(max + 1)];
+    for (const value of existingPasswords) {
+      input.value = value;
+      await submit(form);
+    }
+    assert.deepEqual(calls.filter((req) => req.path === '/auth/login').map((req) => req.body.password), existingPasswords);
+  });
+}
+
+test('dev delete account sends a shorter existing password unchanged', async () => {
+  const c = cases.find((entry) => entry.key);
+  const $app = browser(c);
+  const calls = installFetch({ ...accountRoutes, 'GET /auth/config': config, 'DELETE /me': () => [204, null] });
+  await open(c, $app);
+  const { input, form } = formFor($app, 'password');
+  assertUnconstrained(input);
+  input.value = ' old ';
+  await submit(form);
+  assert.deepEqual(calls.filter((req) => req.method === 'DELETE' && req.path === '/me').map((req) => req.body), [{ password: ' old ' }]);
 });
 
 for (const c of cases) {

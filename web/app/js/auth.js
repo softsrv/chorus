@@ -85,7 +85,7 @@ export function authView(root, mode) {
         if (root.contains(form)) checkInboxView(root, address);
         return;
       }
-      setTokens(await publicApi('POST', '/auth/login', { email: val(email).trim(), password: val(password), device_name: DEVICE_NAME }));
+      setTokens(await publicApi('POST', '/auth/login', { email: address, password: credential, device_name: DEVICE_NAME }));
       go(ROUTES.home);
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {

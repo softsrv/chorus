@@ -109,8 +109,8 @@ export async function authConfig() {
   });
   try {
     return await Promise.race([request('GET', '/auth/config', undefined, { auth: false, signal: controller.signal }), deadline]);
-  } catch {
-    // request logs the failure; callers explain the default password policy.
+  } catch (err) {
+    logFallback('auth-config-unavailable', err instanceof ApiError ? err.status : undefined);
     return null;
   } finally {
     clearTimeout(timer);
