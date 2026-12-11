@@ -110,12 +110,13 @@ request and response types with the table.
 `go test ./web -run '^TestBrowserPayload'` reads every call in `static/js`
 that sends a body against that route's request type in `API_ROUTES` and
 `API_TYPES`: a body written as an object literal (or as a local `toBody(...)`
-arrow, or as the values of a `dom.js` `form()` read from its field specs) may
+arrow, or as the values a `dom.js` `form()` hands its `onSubmit` as the first
+parameter, read from its field specs; the second parameter is the form) may
 only use keys the type declares, a literal value (string, number,
 `true`/`false`, `null`, grouping parentheses removed) must be of the field's
 kind, and a body sent to a route with no request type fails. An explicit
 `null` body is sent (`JSON.stringify(null)`) and so is checked; only an omitted
-or `undefined` body is none. A body or spread the guard cannot read (a
+body or one that is exactly `undefined` is none (`void 0 ?? {...}` is a body). A body or spread the guard cannot read (a
 variable or a call) is allowed only where `browserPayloadUnresolvedBodies`
 names it by file, `METHOD /path` and body (or `...spread`) text, with the
 number of sites; a stale entry fails.
@@ -125,8 +126,9 @@ source check of the dev client only; the app client is not checked.
 
 `TestBrowserPayloadScope` keeps the app client's tests and fixtures out of any
 typed check: no script that is or reaches `jstest/family-app-boot.mjs`
-(through any chain of relative imports, `.mjs`, `.js` or `.cjs`, resolved
-against `web/` so a chain that leaves `jstest` and comes back is followed) may
+(through any chain of relative imports, `.mjs`, `.js` or `.cjs`, each resolved
+from the importing file's repo-relative path, so a chain that leaves `jstest`
+or the checkout's `web/` and comes back is followed) may
 reach `jstest/typed-fetch.mjs` or `jstest/wire-check.mjs`, and `harness.mjs`
 may reach neither. A dynamic `import()` whose path is not a literal fails the
 scan.
