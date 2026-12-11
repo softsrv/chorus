@@ -106,7 +106,10 @@ func (m *SMTPMailer) Send(to, subject, htmlBody, textBody string) error {
 
 // deliver runs the SMTP exchange smtp.SendMail would, over the mailer's dial.
 func (m *SMTPMailer) deliver(to string, auth smtp.Auth, msg []byte) (err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
+	// One deadline, fixed before the dial, bounds the dial and every later
+	// phase: a slow dial leaves the exchange only what remains of it.
+	deadline := time.Now().Add(m.timeout)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 
 	conn, err := m.dial(ctx, "tcp", net.JoinHostPort(m.host, m.port))
@@ -120,7 +123,7 @@ func (m *SMTPMailer) deliver(to string, auth smtp.Auth, msg []byte) (err error) 
 			err = cerr
 		}
 	}()
-	if err := conn.SetDeadline(time.Now().Add(m.timeout)); err != nil {
+	if err := conn.SetDeadline(deadline); err != nil {
 		return err
 	}
 

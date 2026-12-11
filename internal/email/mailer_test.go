@@ -298,10 +298,48 @@ func TestSendIsBoundedByTimeout(t *testing.T) {
 	if err == nil {
 		t.Fatal("want an error from a server that never replies")
 	}
-	if elapsed := time.Since(start); elapsed > 3*time.Second {
-		t.Errorf("Send took %v, want it bounded by the 300ms timeout", elapsed)
+	if elapsed := time.Since(start); elapsed > m.timeout+timeoutSlack {
+		t.Errorf("Send took %v, want it bounded by the %v timeout", elapsed, m.timeout)
 	}
 	// waitDone fails the test unless the server sees the connection end (EOF).
+	if err := f.waitDone(t); err != nil {
+		t.Errorf("server should see the client close the connection: %v", err)
+	}
+}
+
+// timeoutSlack is how far past the configured timeout Send may return: room
+// for scheduling under -race, well short of a second full timeout window.
+const timeoutSlack = 200 * time.Millisecond
+
+// A slow dial uses up most of the timeout; the exchange gets only what is left,
+// never a fresh window, so dial plus exchange stays within one timeout.
+func TestSendTimeoutBoundsDialAndExchangeTogether(t *testing.T) {
+	f := startFakeSMTP(t, &fakeSMTP{silent: true})
+	m := f.mailer(t, "")
+	m.timeout = 600 * time.Millisecond
+	const dialDelay = 450 * time.Millisecond
+	m.WithDial(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		select {
+		case <-time.After(dialDelay):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		return testnet.DialContext(ctx, network, addr)
+	})
+
+	start := time.Now()
+	err := m.Send("to@chorus.test", "s", "h", "t")
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("want an error from a server that never replies")
+	}
+	// A fresh exchange window after the dial would take dialDelay+timeout (1.05s).
+	if elapsed > m.timeout+timeoutSlack {
+		t.Errorf("Send took %v; dial plus exchange must stay within the %v timeout", elapsed, m.timeout)
+	}
+	if elapsed < dialDelay {
+		t.Errorf("Send took %v, less than the %v dial: the slow dial was not exercised", elapsed, dialDelay)
+	}
 	if err := f.waitDone(t); err != nil {
 		t.Errorf("server should see the client close the connection: %v", err)
 	}

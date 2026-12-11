@@ -80,7 +80,9 @@ func dialViolations(rel, module, src string, allow []dialAllow) (bad []string, u
 
 	isTest := strings.HasSuffix(rel, "_test.go")
 	emailPath := module + "/internal/email"
-	mailerRule := isTest && !strings.HasPrefix(rel, "internal/email/")
+	inEmail := strings.HasPrefix(rel, "internal/email/")
+	mailerRule := isTest && !inEmail
+	emailTestRule := isTest && inEmail
 
 	// local name -> import path of the watched packages this file imports
 	local := map[string]string{}
@@ -90,7 +92,7 @@ func dialViolations(rel, module, src string, allow []dialAllow) (bad []string, u
 			return nil, nil, uerr
 		}
 		_, watched := nonDialing[ip]
-		if !watched && (!mailerRule || ip != emailPath) {
+		if !watched && (!(mailerRule || emailTestRule) || ip != emailPath) {
 			continue
 		}
 		name := path.Base(ip)
@@ -105,6 +107,10 @@ func dialViolations(rel, module, src string, allow []dialAllow) (bad []string, u
 			continue
 		}
 		local[name] = ip
+	}
+
+	if emailTestRule {
+		bad = append(bad, emailTestMailerViolations(f, local, emailPath, pos)...)
 	}
 
 	ast.Inspect(f, func(n ast.Node) bool {
@@ -122,7 +128,7 @@ func dialViolations(rel, module, src string, allow []dialAllow) (bad []string, u
 		}
 		ident := sel.Sel.Name
 		if ip == emailPath {
-			if ident == "NewSMTPMailer" || ident == "SMTPMailer" {
+			if mailerRule && (ident == "NewSMTPMailer" || ident == "SMTPMailer") {
 				bad = append(bad, fmt.Sprintf("%s: email.%s in a test file: %s", pos(sel), ident, mailerRuleMsg))
 			}
 			return true
@@ -145,6 +151,73 @@ func dialViolations(rel, module, src string, allow []dialAllow) (bad []string, u
 		return true
 	})
 	return bad, used, nil
+}
+
+const emailTestRuleMsg = "internal/email tests build the mailer only as NewSMTPMailer(...).WithDial(dial), so its default (real) dial never runs"
+
+// emailTestMailerViolations holds internal/email's own test files to the
+// mailer rule by default: the only allowed use of NewSMTPMailer is as the
+// call WithDial is chained onto in the same expression
+// (NewSMTPMailer(...).WithDial(dial)), and SMTPMailer may appear only behind a
+// pointer (*SMTPMailer), never as a value, literal or new(SMTPMailer). Anything
+// else (a mailer built and sent without WithDial, WithDial on a later line, a
+// function value of NewSMTPMailer) is refused, because it could Send through
+// the default net.Dialer. Both the in-package (bare identifier) and the
+// external email_test (selector) spellings are resolved.
+func emailTestMailerViolations(f *ast.File, local map[string]string, emailPath string, pos func(ast.Node) string) []string {
+	// A file in internal/email that is not the external _test package is the
+	// email package itself, where the mailer is named by bare identifiers.
+	inPkg := !strings.HasSuffix(f.Name.Name, "_test")
+	// refName returns the mailer identifier e names, or "".
+	refName := func(e ast.Expr) string {
+		switch x := e.(type) {
+		case *ast.Ident:
+			if inPkg && (x.Name == "NewSMTPMailer" || x.Name == "SMTPMailer") {
+				return x.Name
+			}
+		case *ast.SelectorExpr:
+			if id, ok := x.X.(*ast.Ident); ok && local[id.Name] == emailPath &&
+				(x.Sel.Name == "NewSMTPMailer" || x.Sel.Name == "SMTPMailer") {
+				return x.Sel.Name
+			}
+		}
+		return ""
+	}
+
+	ok := map[ast.Expr]bool{}   // references in an allowed position
+	skip := map[ast.Expr]bool{} // Sel idents of selectors, judged with their selector
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			if s, isSel := x.Fun.(*ast.SelectorExpr); isSel && s.Sel.Name == "WithDial" {
+				if inner, isCall := s.X.(*ast.CallExpr); isCall && refName(inner.Fun) == "NewSMTPMailer" {
+					ok[inner.Fun] = true
+				}
+			}
+		case *ast.StarExpr:
+			if refName(x.X) == "SMTPMailer" {
+				ok[x.X] = true
+			}
+		case *ast.SelectorExpr:
+			skip[x.Sel] = true
+		}
+		return true
+	})
+
+	var bad []string
+	ast.Inspect(f, func(n ast.Node) bool {
+		e, isExpr := n.(ast.Expr)
+		if !isExpr || skip[e] {
+			return true
+		}
+		name := refName(e)
+		if name == "" || ok[e] {
+			return true
+		}
+		bad = append(bad, fmt.Sprintf("%s: %s outside NewSMTPMailer(...).WithDial(dial): %s", pos(e), name, emailTestRuleMsg))
+		return true
+	})
+	return bad
 }
 
 // scanDials runs dialViolations over every Go file under root that builds
@@ -237,8 +310,21 @@ func TestNoDirectDials(t *testing.T) {
 		{name: "aliased email import", rel: "internal/app/a_test.go", src: imp(`var _ = mail.NewSMTPMailer`, `mail "example.com/chorus/internal/email"`), want: []string{"email.NewSMTPMailer"}},
 		{name: "dot-imported email package", rel: "internal/app/a_test.go", src: imp(`var _ = NewSMTPMailer`, `. "example.com/chorus/internal/email"`), want: []string{"dot-import"}},
 		{name: "external test package outside email", rel: "internal/http/handlers/a_test.go", src: "package handlers_test\n\nimport \"example.com/chorus/internal/email\"\n\nvar _ = email.NewSMTPMailer\n", want: []string{"email.NewSMTPMailer"}},
-		{name: "email tests may use the mailer", rel: "internal/email/mailer_test.go", src: imp(`var _ = NewSMTPMailer`)},
-		{name: "email external test package may use the mailer", rel: "internal/email/x_test.go", src: "package email_test\n\nimport \"example.com/chorus/internal/email\"\n\nvar _ = email.NewSMTPMailer\n"},
+		{name: "email tests may use the mailer with an injected dial", rel: "internal/email/mailer_test.go", src: imp("var _ = NewSMTPMailer(\"h\", \"25\", \"\", \"\", \"f\", \"n\").WithDial(nil)\nfunc f(m *SMTPMailer) {}")},
+		{name: "email external test package may use the mailer with an injected dial", rel: "internal/email/x_test.go", src: "package email_test\n\nimport \"example.com/chorus/internal/email\"\n\nvar _ = email.NewSMTPMailer(\"h\", \"25\", \"\", \"\", \"f\", \"n\").WithDial(nil)\nvar _ *email.SMTPMailer\n"},
+		{name: "email production file is not held to the test rule", rel: "internal/email/mailer.go", src: "package email\n\nvar _ = NewSMTPMailer\nvar _ SMTPMailer\n"},
+
+		// internal/email's own tests: the real mailer only with WithDial chained on
+		{name: "email test sends through the default dial", rel: "internal/email/mailer_test.go", src: imp(`func f() error { return NewSMTPMailer("smtp.example.com", "25", "", "", "f", "n").Send("t", "s", "h", "x") }`), want: []string{"NewSMTPMailer outside"}},
+		{name: "email test builds then sends without WithDial", rel: "internal/email/mailer_test.go", src: imp("func f() error {\n\tm := NewSMTPMailer(\"h\", \"25\", \"\", \"\", \"f\", \"n\")\n\treturn m.Send(\"t\", \"s\", \"h\", \"x\")\n}"), want: []string{"NewSMTPMailer outside"}},
+		{name: "email test adds WithDial on a later statement", rel: "internal/email/mailer_test.go", src: imp("func f() {\n\tm := NewSMTPMailer(\"h\", \"25\", \"\", \"\", \"f\", \"n\")\n\tm.WithDial(nil)\n}"), want: []string{"NewSMTPMailer outside"}},
+		{name: "email test takes NewSMTPMailer as a value", rel: "internal/email/mailer_test.go", src: imp(`var _ = NewSMTPMailer`), want: []string{"NewSMTPMailer outside"}},
+		{name: "email test builds an SMTPMailer literal", rel: "internal/email/mailer_test.go", src: imp(`var _ = &SMTPMailer{}`), want: []string{"SMTPMailer outside"}},
+		{name: "email test builds new(SMTPMailer)", rel: "internal/email/mailer_test.go", src: imp(`var _ = new(SMTPMailer)`), want: []string{"SMTPMailer outside"}},
+		{name: "email test holds an SMTPMailer value", rel: "internal/email/mailer_test.go", src: imp(`var _ SMTPMailer`), want: []string{"SMTPMailer outside"}},
+		{name: "email external test sends through the default dial", rel: "internal/email/x_test.go", src: "package email_test\n\nimport \"example.com/chorus/internal/email\"\n\nvar _ = email.NewSMTPMailer(\"h\", \"25\", \"\", \"\", \"f\", \"n\").Send(\"t\", \"s\", \"h\", \"x\")\n", want: []string{"NewSMTPMailer outside"}},
+		{name: "email external test, aliased import, no WithDial", rel: "internal/email/x_test.go", src: "package email_test\n\nimport mail \"example.com/chorus/internal/email\"\n\nvar _ = mail.NewSMTPMailer(\"h\", \"25\", \"\", \"\", \"f\", \"n\")\n", want: []string{"NewSMTPMailer outside"}},
+		{name: "email external test dot-imports email", rel: "internal/email/x_test.go", src: "package email_test\n\nimport . \"example.com/chorus/internal/email\"\n\nvar _ = NewSMTPMailer\n", want: []string{"dot-import"}},
 		{name: "production wiring uses the mailer", rel: "cmd/app/main.go", src: imp(`var _ = email.NewSMTPMailer`, `"example.com/chorus/internal/email"`)},
 		{name: "tests use other email identifiers", rel: "internal/app/a_test.go", src: imp(`var _ email.Mailer`, `"example.com/chorus/internal/email"`)},
 		{name: "systest may name the mailer", rel: "systest/a_test.go", src: imp(`var _ = email.NewSMTPMailer`, `"example.com/chorus/internal/email"`)},

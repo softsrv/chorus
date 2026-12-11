@@ -164,10 +164,46 @@ func TestDialContextDialsLoopback(t *testing.T) {
 		}
 	}
 
-	if err := testnet.CheckLoopback("[::1]:" + port); err != nil {
-		t.Errorf("::1 with port should pass the check: %v", err)
+}
+
+// TestDialContextDialsIPv6Loopback drives the real DialContext path to a ::1
+// listener: the IPv6 loopback outcome is a connection, not just a passed check.
+func TestDialContextDialsIPv6Loopback(t *testing.T) {
+	ln, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("host cannot listen on IPv6 loopback [::1], so the ::1 dial cannot be driven here: %v", err)
 	}
-	if err := testnet.CheckLoopback("::1"); err != nil {
-		t.Errorf("bare ::1 should pass the check: %v", err)
+	accepted := make(chan struct{}, 1)
+	defer func() {
+		if err := ln.Close(); err != nil {
+			t.Errorf("close listener: %v", err)
+		}
+	}()
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		accepted <- struct{}{}
+		if err := c.Close(); err != nil {
+			return
+		}
+	}()
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		t.Fatalf("split: %v", err)
+	}
+
+	conn, err := testnet.DialContext(context.Background(), "tcp", net.JoinHostPort("::1", port))
+	if err != nil {
+		t.Fatalf("[::1]:%s: expected loopback dial to succeed, got %v", port, err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Errorf("close: %v", err)
+	}
+	select {
+	case <-accepted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the ::1 listener never accepted the dial")
 	}
 }
