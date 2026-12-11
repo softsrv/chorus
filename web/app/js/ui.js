@@ -1,5 +1,6 @@
 import { h, emoji } from './dom.js';
 import { lookFor } from './util.js';
+import { ROUTES } from './nav.js';
 
 const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
@@ -228,7 +229,7 @@ export function empty(icon, title, text, action) {
 }
 
 export function brand() {
-  return h('a', { class: 'brand', href: '#/', attrs: { 'aria-label': 'QuestParty home' } }, h('span', { class: 'brand-mark' }, emoji('⭐')), 'QuestParty');
+  return h('a', { class: 'brand', href: ROUTES.landing, attrs: { 'aria-label': 'QuestParty home' } }, h('span', { class: 'brand-mark' }, emoji('⭐')), 'QuestParty');
 }
 
 export function sectionHead(title, count, extra) {

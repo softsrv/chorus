@@ -377,7 +377,7 @@ func newFamilyTestServer(t *testing.T, fake *fakeFamilyGoogle) *calendarServer {
 		JWTSecret: secret, AccessExpiry: 15 * time.Minute, RefreshExpiry: 24 * time.Hour,
 		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "QuestParty",
 	})
-	t.Cleanup(authSvc.Shutdown)
+	cleanupAuthEmail(t, authSvc)
 	cipher, err := app.NewTokenCipher(calendarKey)
 	if err != nil {
 		t.Fatalf("NewTokenCipher: %v", err)

@@ -178,8 +178,15 @@ func TestGoogleCalendar_ConnectPlatformRedirectURI(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			web := tc.body["platform"] == "web"
+			if web {
+				fake.set(func(f *fakeCalendarGoogle) { f.grantedScope = calScopeList + " " + calScopeEventsRO })
+				t.Cleanup(func() {
+					fake.set(func(f *fakeCalendarGoogle) { f.grantedScope = calBothScopes })
+				})
+			}
 			hitsBefore := fake.codeHits.Load()
-			status, _, _ := s.connect(user.AccessToken, tc.body)
+			status, st, _ := s.connect(user.AccessToken, tc.body)
 			if status != tc.wantCode {
 				t.Fatalf("status = %d, want %d", status, tc.wantCode)
 			}
@@ -193,6 +200,12 @@ func TestGoogleCalendar_ConnectPlatformRedirectURI(t *testing.T) {
 				t.Fatalf("fake token endpoint hits = %d, want %d", fake.codeHits.Load(), hitsBefore+1)
 			}
 			ex := fake.lastExchange()
+			if want := tc.body["code"]; ex.Code != want {
+				t.Errorf("exchange code = %q, want %q", ex.Code, want)
+			}
+			if web && (st.Status != "connected" || st.Access != "read_only") {
+				t.Errorf("web connect status = %+v, want connected read_only", st)
+			}
 			if ex.RedirectURI != tc.wantURI {
 				t.Errorf("exchange redirect_uri = %q, want %q", ex.RedirectURI, tc.wantURI)
 			}
@@ -230,7 +243,11 @@ func TestGoogleCalendar_CallbackRefusals(t *testing.T) {
 			fake.set(func(f *fakeCalendarGoogle) { f.tokenStatus = tc.tokenStatus })
 			hits := fake.codeHits.Load()
 			status, body := s.doRaw("POST", "/api/v1/me/google-calendar/connect", user.AccessToken, tc.body)
-			if status < 400 || status >= 500 {
+			if !tc.callGoogle {
+				if status != http.StatusBadRequest {
+					t.Errorf("status = %d, want 400", status)
+				}
+			} else if status < 400 || status >= 500 {
 				t.Fatalf("status = %d, want 4xx", status)
 			}
 			var res struct {
@@ -250,7 +267,7 @@ func TestGoogleCalendar_CallbackRefusals(t *testing.T) {
 				}
 			}
 			if !tc.callGoogle && fake.codeHits.Load() != hits {
-				t.Error("token endpoint was hit for empty code")
+				t.Error("token endpoint was hit for empty or whitespace-only code")
 			}
 			if n := s.connectionCount(user.User.ID); n != 0 {
 				t.Errorf("connections = %d, want 0", n)

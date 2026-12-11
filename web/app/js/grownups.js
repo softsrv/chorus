@@ -4,7 +4,7 @@ import { avatar, brand, confirmSheet, empty, errorText, loading, pinPad, section
 import { addDays, ageRangeText, agoText, comboQuests, dateRangeText, eventWindowText, formatQuestNotes, forMemberPlan, goTrim, isEvent, localToday, parseAgeLimit, parseQuestNotes, plural, questIcon, questNotesLength, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
 import { adminHeaders, memberById, store } from './store.js';
 import { signOut } from './auth.js';
-import { go } from './nav.js';
+import { ROUTES, go, grownupsRoute } from './nav.js';
 import { toolsTab } from './tools.js';
 import { LIMITS } from './contract.gen.js';
 import { textProblem } from './form-limits.js';
@@ -67,7 +67,7 @@ export async function grownupsView(root, tab = 'approvals') {
     } catch (err) {
       toast(errorText(err), 'error');
     }
-    if (store.adminPinSet && !(await askAdminPin())) { go('#/home'); return; }
+    if (store.adminPinSet && !(await askAdminPin())) { go(ROUTES.home); return; }
   }
 
   const body = h('div', { class: 'stack-l' }, loading());
@@ -75,13 +75,13 @@ export async function grownupsView(root, tab = 'approvals') {
   const tabs = h('nav', { class: 'gu-tabs', attrs: { role: 'tablist', 'aria-label': 'Grown-up sections' } },
     TABS.map(([id, icon, label]) => h('button', {
       type: 'button',
-      onclick: () => go(`#/grownups/${id}`),
+      onclick: () => go(grownupsRoute(id)),
       attrs: { role: 'tab', 'aria-selected': String(id === tab) },
     }, emoji(icon), label, id === 'approvals' && pendingBadge)));
 
   mount(root, h('div', { class: 'page' },
     h('header', { class: 'topbar' }, brand(), h('span', { class: 'spacer' }),
-      h('button', { class: 'btn btn-grape btn-small', type: 'button', onclick: () => go('#/home') }, emoji('🔒'), 'Done')),
+      h('button', { class: 'btn btn-grape btn-small', type: 'button', onclick: () => go(ROUTES.home) }, emoji('🔒'), 'Done')),
     h('div', { class: 'gu-head' },
       h('h1', { text: 'Grown-ups corner' }),
       h('p', { class: 'muted', text: store.household.name })),
@@ -182,7 +182,7 @@ async function approvalsTab(ctx) {
     !store.adminPinSet && h('div', { class: 'notice' }, emoji('🔓'),
       h('span', { text: 'Tip: set a grown-up PIN so kids can’t approve their own quests.' }),
       h('span', { class: 'spacer' }),
-      h('a', { class: 'btn btn-sun btn-small', href: '#/grownups/settings', text: 'Set PIN' })),
+      h('a', { class: 'btn btn-sun btn-small', href: grownupsRoute('settings'), text: 'Set PIN' })),
     h('section', { class: 'stack' }, sectionHead('Finished quests', quests.length || null),
       questItems.length ? h('div', { class: 'gu-list' }, questItems) : empty('🧹', 'Nothing to check', 'Finished quests show up here for you to approve.')),
     h('section', { class: 'stack' }, sectionHead('Treasure requests', rewards.length || null),
@@ -482,7 +482,7 @@ async function questsTab(ctx) {
   const items = quests.map((q) => {
     // A Word of the Day quest is set up in Educational tools, not edited here.
     const edit = q.word_of_the_day
-      ? h('a', { class: 'btn btn-soft btn-small', href: '#/grownups/tools', text: 'Set up' })
+      ? h('a', { class: 'btn btn-soft btn-small', href: grownupsRoute('tools'), text: 'Set up' })
       : h('button', { class: 'btn btn-soft btn-small', type: 'button', text: 'Edit', onclick: () => questSheet(q, ctx) });
     const del = h('button', { class: 'btn btn-ghost btn-small', type: 'button', text: 'Delete' });
     del.addEventListener('click', async () => {
@@ -982,7 +982,7 @@ async function settingsTab(ctx) {
   });
 
   const out = h('button', { class: 'btn btn-coral', type: 'button', text: 'Sign out' });
-  out.addEventListener('click', () => busy(out, async () => { await signOut(); go('#/'); }));
+  out.addEventListener('click', () => busy(out, async () => { await signOut(); go(ROUTES.landing); }));
 
   return h('div', { class: 'gu-grid cols' },
     h('section', { class: 'card stack' }, h('h2', { class: 'card-title' }, emoji('🏡'), 'Household'), hhForm),
