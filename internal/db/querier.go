@@ -378,7 +378,9 @@ type Querier interface {
 	ListMemberRewardHistory(ctx context.Context, arg ListMemberRewardHistoryParams) ([]RewardRedemption, error)
 	// Every member of the household with their birthday and the household's
 	// timezone name, for the per-member stars a quest carries (the Go age rule
-	// reads the birthday itself; no age is computed here).
+	// reads the birthday itself; no age is computed here). A household with no
+	// members still yields one row with a NULL id, so its timezone is always
+	// read and checked; no row means no such household.
 	ListMemberStarBirthdays(ctx context.Context, householdID uuid.UUID) ([]ListMemberStarBirthdaysRow, error)
 	// The member's schedules with quest details, filtered by household_id and
 	// member_id. Event quests (event_start_date set) are never listed.

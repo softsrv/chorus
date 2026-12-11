@@ -545,6 +545,26 @@ func TestQuestMemberStarsJSON(t *testing.T) {
 		t.Errorf("set values = %v/%v/%v, want 15/5/3", raw["points"], raw["streak_bonus"], raw["teamwork_bonus"])
 	}
 
+	// A scaled value past int32 (MaxInt32 at 220%) reaches the wire exactly,
+	// never clamped; decoded as json.Number so no float rounding hides it.
+	const big = int64(4724464023)
+	data, err := json.Marshal(toQuest(app.QuestView{HouseholdQuest: quest, MemberStars: []app.MemberStar{{MemberID: kid, Points: big, StreakBonus: big + 1}}}))
+	if err != nil {
+		t.Fatalf("json.Marshal failed: %v", err)
+	}
+	var exact struct {
+		MemberStars []struct {
+			Points      json.Number `json:"points"`
+			StreakBonus json.Number `json:"streak_bonus"`
+		} `json:"member_stars"`
+	}
+	if err := json.Unmarshal(data, &exact); err != nil {
+		t.Fatalf("json.Unmarshal failed: %v", err)
+	}
+	if len(exact.MemberStars) != 1 || exact.MemberStars[0].Points != "4724464023" || exact.MemberStars[0].StreakBonus != "4724464024" {
+		t.Errorf("member_stars past int32 = %+v, want 4724464023/4724464024", exact.MemberStars)
+	}
+
 	for name, v := range map[string]app.QuestView{
 		"nil":   {HouseholdQuest: quest},
 		"empty": {HouseholdQuest: quest, MemberStars: []app.MemberStar{}},

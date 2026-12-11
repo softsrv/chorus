@@ -184,8 +184,8 @@ type questJSON struct {
 // streak bonus scaled by their age.
 type memberStarJSON struct {
 	MemberID    uuid.UUID `json:"member_id"`
-	Points      int32     `json:"points"`
-	StreakBonus int32     `json:"streak_bonus"`
+	Points      int64     `json:"points"`
+	StreakBonus int64     `json:"streak_bonus"`
 }
 
 func toMemberStars(in []app.MemberStar) []memberStarJSON {

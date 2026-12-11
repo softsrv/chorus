@@ -236,21 +236,23 @@ func (q *Queries) ListFamilyMembers(ctx context.Context, householdID uuid.UUID) 
 
 const listMemberStarBirthdays = `-- name: ListMemberStarBirthdays :many
 SELECT m.id, m.birthday, h.timezone
-FROM family_members m
-JOIN households h ON h.id = m.household_id
-WHERE m.household_id = $1
+FROM households h
+LEFT JOIN family_members m ON m.household_id = h.id
+WHERE h.id = $1
 ORDER BY m.name, m.id
 `
 
 type ListMemberStarBirthdaysRow struct {
-	ID       uuid.UUID   `json:"id"`
+	ID       *uuid.UUID  `json:"id"`
 	Birthday pgtype.Date `json:"birthday"`
 	Timezone string      `json:"timezone"`
 }
 
 // Every member of the household with their birthday and the household's
 // timezone name, for the per-member stars a quest carries (the Go age rule
-// reads the birthday itself; no age is computed here).
+// reads the birthday itself; no age is computed here). A household with no
+// members still yields one row with a NULL id, so its timezone is always
+// read and checked; no row means no such household.
 func (q *Queries) ListMemberStarBirthdays(ctx context.Context, householdID uuid.UUID) ([]ListMemberStarBirthdaysRow, error) {
 	rows, err := q.db.Query(ctx, listMemberStarBirthdays, householdID)
 	if err != nil {
