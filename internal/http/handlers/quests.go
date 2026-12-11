@@ -13,9 +13,6 @@ import (
 	"github.com/softsrv/chorus/internal/http/respond"
 )
 
-// defaultPageSize is the page size of a list request with no ?limit=.
-const defaultPageSize = 50
-
 type questServicer interface {
 	List(ctx context.Context, userID, householdID uuid.UUID, p app.QuestPage) ([]app.QuestView, bool, error)
 	Get(ctx context.Context, userID, householdID, questID uuid.UUID) (app.QuestView, error)
@@ -162,7 +159,7 @@ func (h *QuestHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 	var p app.QuestPage
 	var err error
-	if p.Limit, err = queryInt(r, "limit", defaultPageSize); err != nil {
+	if p.Limit, err = queryInt(r, "limit", app.DefaultPageSize); err != nil {
 		writeError(w, r, err)
 		return
 	}
