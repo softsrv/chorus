@@ -285,9 +285,9 @@ func (js browserRouteSource) formValues(body []catchToken) ([]browserBodyField, 
 		}
 		// The arrow must bind the body's name among its parameters.
 		start := i - 1
-		switch {
-		case toks[start].kind == body[0].kind:
-		case toks[start].kind == ")":
+		switch toks[start].kind {
+		case body[0].kind:
+		case ")":
 			open := start - 1
 			for open >= 0 && toks[open].kind != "(" {
 				open--
@@ -1149,6 +1149,19 @@ func TestBrowserPayloadScope(t *testing.T) {
 			jstestHarness: "", jstestAppBoot: "",
 			"/shared/w.mjs": "import '../jstest/gone.mjs';\n",
 		}, []string{"shared/w.mjs: imports ../jstest/gone.mjs, which does not exist"}},
+		// Alternate spellings of the same relative path resolve to one file.
+		{"app test imports wire-check by alternate relative spellings", map[string]string{
+			jstestHarness: "", jstestAppBoot: "", jstestWireFile: "", jstestTypedFile: "",
+			"a.test.mjs": app + "import './../jstest/wire-check.mjs';\n",
+			"b.test.mjs": app + "import './x/../typed-fetch.mjs';\n",
+			"c.test.mjs": app + "export * from './/wire-check.mjs?v=1';\n",
+			"d.test.mjs": "import '../jstest/./family-app-boot.mjs';\nawait import('./../jstest/typed-fetch.mjs#x');\n",
+		}, []string{
+			"a.test.mjs is or reaches family-app-boot.mjs and reaches wire-check.mjs",
+			"b.test.mjs is or reaches family-app-boot.mjs and reaches typed-fetch.mjs",
+			"c.test.mjs is or reaches family-app-boot.mjs and reaches wire-check.mjs",
+			"d.test.mjs is or reaches family-app-boot.mjs and reaches typed-fetch.mjs",
+		}},
 		{"an outside test using a checker without the app boot is allowed", map[string]string{
 			jstestHarness: "", jstestAppBoot: "", jstestTypedFile: "",
 			"/dev.test.mjs": "import './jstest/typed-fetch.mjs';\n",
