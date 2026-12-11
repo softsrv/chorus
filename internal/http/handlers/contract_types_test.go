@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/softsrv/chorus/internal/http/respond"
 )
 
 // The wire vocabulary of the generated API_TYPES. One Go type maps to one
@@ -48,6 +50,8 @@ type wireEncoder struct {
 	// A raw field with no entry fails: the encoder never publishes an
 	// untyped field.
 	raw map[string]string
+	// Only the shared error export allows ErrorDetail.Fields to be a map.
+	allowErrorFields bool
 }
 
 func newWireEncoder() *wireEncoder {
@@ -193,9 +197,17 @@ func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct
 		}
 		var kind string
 		var err error
-		if field.Type == rawMessageType {
+		switch {
+		case field.Type == rawMessageType:
 			kind, err = e.rawKind(rawOwnerName(t), field.Name, where)
-		} else {
+		case e.allowErrorFields && t == reflect.TypeFor[respond.ErrorDetail]() &&
+			field.Name == "Fields" && field.Type == reflect.TypeFor[map[string]string]():
+			kind = "{" + wireString + "}"
+			options := strings.Split(opts, ",")
+			if !slices.Contains(options, "omitempty") && !slices.Contains(options, "omitzero") {
+				kind += wireNullable // A nil map is null unless omitted.
+			}
+		default:
 			kind, err = e.value(field.Type, where)
 		}
 		if err != nil {
