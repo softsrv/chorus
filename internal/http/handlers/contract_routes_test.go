@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -490,6 +491,12 @@ func decodeFileProblems(positions *token.FileSet, file *ast.File, name string, r
 	report := func(pos token.Pos, format string, args ...any) {
 		problems = append(problems, fmt.Sprintf("%s: %s", positions.Position(pos), fmt.Sprintf(format, args...)))
 	}
+	// A dot import would let an unbound name mean another package's type.
+	for _, spec := range file.Imports {
+		if spec.Name != nil && spec.Name.Name == "." {
+			report(spec.Pos(), "dot import of %s; a type name could then mean a declaration outside package handlers", spec.Path.Value)
+		}
+	}
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Body == nil {
@@ -497,6 +504,12 @@ func decodeFileProblems(positions *token.FileSet, file *ast.File, name string, r
 		}
 		inParseJSON := name == "json.go" && fn.Recv == nil && fn.Name.Name == "parseJSON"
 		inDecodeJSON := name == "json.go" && fn.Recv == nil && fn.Name.Name == "decodeJSON"
+		bound := boundBy(fn)
+		for decoder := range decoderNames {
+			if bound[decoder] {
+				report(fn.Pos(), "%s binds the name %s itself, so its calls may not reach the package-level decoder", fn.Name.Name, decoder)
+			}
+		}
 		direct := make(map[*ast.Ident]bool) // identifiers used as the function of a call
 		ast.Inspect(fn.Body, func(n ast.Node) bool {
 			switch n := n.(type) {
@@ -579,12 +592,113 @@ func decodeTarget(fn *ast.FuncDecl, call *ast.CallExpr, index int, passThrough b
 				return "", fmt.Sprintf("%s: the target %s is declared with more than one type", fn.Name.Name, id.Name)
 			case types[0] == "":
 				return "", fmt.Sprintf("%s decodes into %s, an unnamed type; declare a named request type", fn.Name.Name, id.Name)
+			case boundBy(fn)[types[0]]:
+				return "", fmt.Sprintf("%s decodes into %s, a type it declares itself; the route table names package-level types only, so a local %s is not the one it lists", fn.Name.Name, types[0], types[0])
 			default:
 				return types[0], ""
 			}
 		}
 	}
 	return "", fmt.Sprintf("%s: the decode target is not &name of a local declaration", fn.Name.Name)
+}
+
+// boundBy lists every name fn binds itself: its receiver and the receiver's
+// type parameters, its type parameters, parameters and results, and every
+// type, var, const, := name, range variable and func-literal parameter in its
+// body. Within one package, a name fn uses that is not listed resolves to the
+// package-level declaration of that name, the same one the package-level
+// route table names; a listed name may be another declaration spelled the
+// same (a handler-local loginRequest), so the guards refuse it.
+func boundBy(fn *ast.FuncDecl) map[string]bool {
+	names := make(map[string]bool)
+	fields := func(list *ast.FieldList) {
+		if list == nil {
+			return
+		}
+		for _, field := range list.List {
+			for _, id := range field.Names {
+				names[id.Name] = true
+			}
+		}
+	}
+	fields(fn.Recv)
+	fields(fn.Type.TypeParams)
+	fields(fn.Type.Params)
+	fields(fn.Type.Results)
+	if fn.Recv != nil {
+		for _, field := range fn.Recv.List {
+			recv := field.Type
+			if star, ok := recv.(*ast.StarExpr); ok {
+				recv = star.X
+			}
+			switch generic := recv.(type) {
+			case *ast.IndexExpr:
+				addIdents(names, generic.Index)
+			case *ast.IndexListExpr:
+				for _, index := range generic.Indices {
+					addIdents(names, index)
+				}
+			}
+		}
+	}
+	if fn.Body == nil {
+		return names
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.TypeSpec:
+			names[n.Name.Name] = true
+			fields(n.TypeParams)
+		case *ast.ValueSpec:
+			for _, id := range n.Names {
+				names[id.Name] = true
+			}
+		case *ast.AssignStmt:
+			if n.Tok == token.DEFINE {
+				for _, lhs := range n.Lhs {
+					addIdents(names, lhs)
+				}
+			}
+		case *ast.RangeStmt:
+			if n.Tok == token.DEFINE {
+				addIdents(names, n.Key)
+				addIdents(names, n.Value)
+			}
+		case *ast.FuncLit:
+			fields(n.Type.Params)
+			fields(n.Type.Results)
+		}
+		return true
+	})
+	return names
+}
+
+func addIdents(names map[string]bool, expr ast.Expr) {
+	if id, ok := expr.(*ast.Ident); ok {
+		names[id.Name] = true
+	}
+}
+
+// boundTypeNames lists the names in a type expression that bound binds, so
+// the expression may not mean the package-level type it spells. A package
+// qualifier counts (a local respond or uuid); the name after it does not.
+func boundTypeNames(expr ast.Expr, bound map[string]bool) []string {
+	var shadowed []string
+	ast.Inspect(expr, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.SelectorExpr:
+			if id, ok := n.X.(*ast.Ident); ok && bound[id.Name] {
+				shadowed = append(shadowed, id.Name)
+			}
+			return false
+		case *ast.Ident:
+			if bound[n.Name] {
+				shadowed = append(shadowed, n.Name)
+			}
+		}
+		return true
+	})
+	return shadowed
 }
 
 func funcHasParam(fn *ast.FuncDecl, name string) bool {
@@ -650,18 +764,82 @@ func declaredTypes(fn *ast.FuncDecl, name string) []string {
 	return types
 }
 
-func requestTypeNames(table []routeTypes) map[string]bool {
+// handlersPkg is this package's import path: the package every route type
+// must be declared in, so its name in source means the type the table holds.
+var handlersPkg = reflect.TypeFor[routeTypes]().PkgPath()
+
+var qualifiedName = regexp.MustCompile(`([\w.\-]+/)*([\w.\-]+)\.(\w+)`)
+
+// sourceTypeName is how this package's source spells a table type: its own
+// package's qualifier dropped, another package's kept as its last path
+// element (listResponse[uuid.UUID]). It fails for a type declared in another
+// package, or an unnamed one: the source name could then be a different
+// declaration spelled the same.
+func sourceTypeName(t reflect.Type) (string, error) {
+	if t.Name() == "" || t.PkgPath() != handlersPkg {
+		return "", fmt.Errorf("route type %s is not a named type declared in package handlers", t)
+	}
+	return qualifiedName.ReplaceAllStringFunc(t.Name(), func(m string) string {
+		parts := qualifiedName.FindStringSubmatch(m)
+		pkg := strings.TrimSuffix(m, "."+parts[3])
+		if pkg == handlersPkg {
+			return parts[3]
+		}
+		return parts[2] + "." + parts[3]
+	}), nil
+}
+
+// requestTypeNames lists the source names of the table's request types, and
+// a problem for each one sourceTypeName cannot name.
+func requestTypeNames(table []routeTypes) (map[string]bool, []string) {
 	names := make(map[string]bool)
+	var problems []string
 	for _, route := range table {
-		if route.Request != nil {
-			names[route.Request.Name()] = true
+		if route.Request == nil {
+			continue
+		}
+		name, err := sourceTypeName(route.Request)
+		if err != nil {
+			problems = append(problems, route.Pattern+": "+err.Error())
+			continue
+		}
+		names[name] = true
+	}
+	return names, problems
+}
+
+// A table type must be the package-level declaration its source name means.
+func TestRequestTypeNamesRequireHandlersTypes(t *testing.T) {
+	type goodRequest struct{}
+	names, problems := requestTypeNames([]routeTypes{{"POST /a", ty[loginRequest](), nil}, {"POST /b", ty[listResponse[questJSON]](), nil}})
+	if len(problems) != 0 || !names["loginRequest"] || !names["listResponse[questJSON]"] {
+		t.Fatalf("names = %v, problems = %v", names, problems)
+	}
+	for label, typ := range map[string]reflect.Type{
+		"another package's type": ty[fstest.MapFile](),
+		"unnamed type":           ty[struct{ A int }](),
+		"pointer":                ty[*loginRequest](),
+	} {
+		if _, problems := requestTypeNames([]routeTypes{{"POST /a", typ, nil}}); len(problems) != 1 || !strings.Contains(problems[0], "not a named type declared in package handlers") {
+			t.Errorf("%s: problems = %v, want one refusing it", label, problems)
 		}
 	}
-	return names
+	// A function-local test type is declared in this package; its source name
+	// is its own, and boundBy refuses the handler-side twin.
+	if name, err := sourceTypeName(ty[goodRequest]()); err != nil || name != "goodRequest" {
+		t.Errorf("sourceTypeName = %q, %v", name, err)
+	}
+	if name, err := sourceTypeName(ty[listResponse[fstest.MapFile]]()); err != nil || name != "listResponse[fstest.MapFile]" {
+		t.Errorf("a foreign type argument keeps its qualifier: %q, %v", name, err)
+	}
 }
 
 func TestHandlersDecodeNamedRequestTypes(t *testing.T) {
-	decoded, problems, err := decodeSiteProblems(os.DirFS("."), requestTypeNames(apiRouteTable))
+	requests, tableProblems := requestTypeNames(apiRouteTable)
+	for _, problem := range tableProblems {
+		t.Error(problem)
+	}
+	decoded, problems, err := decodeSiteProblems(os.DirFS("."), requests)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -707,6 +885,14 @@ func parseJSON(r, dst any) func() { dec := json.NewDecoder(r.Body); dec.Decode(d
 		{"decodeJSON forwarding dst outside json.go", map[string]string{"a.go": header + `func decodeJSON(w, r, dst any) bool { return parseJSON(r, dst) == nil }`}, nil, "not &name"},
 		{"own decoder", map[string]string{"a.go": header + `func h() { json.NewDecoder(in) }`}, nil, "builds its own decoder"},
 		{"body read", map[string]string{"a.go": header + `func h() { b, _ := io.ReadAll(r.Body); _ = b }`}, nil, "reads a request body"},
+		// The finding's case: Login scopes its own loginRequest, spelled like
+		// the package type the table names, with an extra field.
+		{"local type shadowing a request type", map[string]string{"a.go": header + `func h() { type goodRequest struct{ A, Timezone string }; var req goodRequest; decodeJSON(w, r, &req) }`}, nil, "a type it declares itself"},
+		{"local type through a short declaration", map[string]string{"a.go": header + `func h() { type goodRequest struct{}; req := goodRequest{}; decodeJSON(w, r, &req) }`}, nil, "a type it declares itself"},
+		{"local type in a nested block", map[string]string{"a.go": header + `func h() { if ok { type goodRequest struct{} }; var req goodRequest; decodeJSON(w, r, &req) }`}, nil, "a type it declares itself"},
+		{"type parameter spelled like a request type", map[string]string{"a.go": header + `func h[goodRequest any]() { var req goodRequest; decodeJSON(w, r, &req) }`}, nil, "a type it declares itself"},
+		{"parameter shadowing the decoder", map[string]string{"a.go": header + `func h(decodeJSON func(w, r, any) bool) { var req goodRequest; decodeJSON(w, r, &req) }`}, []string{"goodRequest"}, "binds the name decodeJSON itself"},
+		{"dot import", map[string]string{"a.go": header + "import . \"example.com/other\"\nfunc h() { var req goodRequest; decodeJSON(w, r, &req) }"}, []string{"goodRequest"}, "dot import"},
 		{"test files are not handlers", map[string]string{"a_test.go": header + `func h() { var req struct{}; decodeJSON(w, r, &req) }`}, nil, ""},
 	} {
 		t.Run(tc.label, func(t *testing.T) {

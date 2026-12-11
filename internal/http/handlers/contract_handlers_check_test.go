@@ -49,6 +49,11 @@ func loadHandlerSources(sources fs.FS) (*handlerSources, error) {
 		if err != nil {
 			return nil, err
 		}
+		for _, spec := range file.Imports {
+			if spec.Name != nil && spec.Name.Name == "." {
+				return nil, fmt.Errorf("%s: dot import of %s; a type name could then mean a declaration outside package handlers", name, spec.Path.Value)
+			}
+		}
 		for _, decl := range file.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok {
@@ -247,6 +252,12 @@ func (w *wireWalk) visit(fn *ast.FuncDecl, collect bool) {
 	}
 	w.visited[fn] = true
 	recv, recvType := recvIdentName(fn), recvTypeName(fn)
+	bound := boundBy(fn)
+	for _, name := range []string{"respond", "parseJSON", "decodeJSON"} {
+		if bound[name] {
+			w.problems = append(w.problems, fmt.Sprintf("%s binds the name %s itself, so its calls may not reach the package-level %s", fn.Name.Name, name, name))
+		}
+	}
 	ast.Inspect(fn.Body, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
@@ -263,7 +274,9 @@ func (w *wireWalk) visit(fn *ast.FuncDecl, collect bool) {
 				}
 				return true
 			}
-			w.visit(w.src.funcs[fun.Name], false)
+			if !bound[fun.Name] { // a local closure is read in place, never the package func
+				w.visit(w.src.funcs[fun.Name], false)
+			}
 		case *ast.SelectorExpr:
 			x, ok := fun.X.(*ast.Ident)
 			switch {
@@ -287,33 +300,50 @@ func (w *wireWalk) response(fn *ast.FuncDecl, call *ast.CallExpr) {
 		w.problems = append(w.problems, fmt.Sprintf("%s: a respond.JSON call without a body argument", fn.Name.Name))
 		return
 	}
+	bound := boundBy(fn)
+	shadowed := func(owner *ast.FuncDecl, expr ast.Expr, ownerBound map[string]bool) bool {
+		names := boundTypeNames(expr, ownerBound)
+		if len(names) > 0 {
+			w.problems = append(w.problems, fmt.Sprintf("%s: respond.JSON writes %s, whose name %s %s declares itself; the route table names package-level types only", fn.Name.Name, types.ExprString(expr), names[0], owner.Name.Name))
+		}
+		return len(names) > 0
+	}
 	switch arg := call.Args[3].(type) {
 	case *ast.CompositeLit:
 		if arg.Type != nil {
-			w.responded[types.ExprString(arg.Type)] = true
+			if !shadowed(fn, arg.Type, bound) {
+				w.responded[types.ExprString(arg.Type)] = true
+			}
 			return
 		}
 	case *ast.CallExpr:
-		if id, ok := arg.Fun.(*ast.Ident); ok {
+		if id, ok := arg.Fun.(*ast.Ident); ok && !bound[id.Name] {
 			if decl := w.src.funcs[id.Name]; decl != nil && decl.Type.Results != nil && len(decl.Type.Results.List) == 1 && len(decl.Type.Results.List[0].Names) == 0 {
-				w.responded[types.ExprString(decl.Type.Results.List[0].Type)] = true
+				result := decl.Type.Results.List[0].Type
+				if !shadowed(decl, result, boundBy(decl)) {
+					w.responded[types.ExprString(result)] = true
+				}
 				return
 			}
 		}
 	case *ast.Ident:
 		if declared := declaredTypes(fn, arg.Name); len(declared) == 1 && declared[0] != "" {
-			w.responded[declared[0]] = true
+			if !shadowed(fn, ast.NewIdent(declared[0]), bound) {
+				w.responded[declared[0]] = true
+			}
 			return
 		}
 	}
 	w.problems = append(w.problems, fmt.Sprintf("%s: cannot resolve the type respond.JSON writes", fn.Name.Name))
 }
 
-func wireNameOrNone(t reflect.Type) string {
+// sourceNameOrNone is how the handlers' source spells a table entry, "" for
+// no body, or a problem when the entry is not a handlers-package type.
+func sourceNameOrNone(t reflect.Type) (string, error) {
 	if t == nil {
-		return ""
+		return "", nil
 	}
-	return wireName(t)
+	return sourceTypeName(t)
 }
 
 func describeType(name string) string {
@@ -399,16 +429,19 @@ func routeHandlerProblems(routerSrc []byte, sources fs.FS, table []routeTypes) (
 		for _, side := range []struct {
 			label string
 			got   map[string]bool
-			want  string
+			entry reflect.Type
 		}{
-			{"decodes", walk.decoded, wireNameOrNone(route.Request)},
-			{"answers with", walk.responded, wireNameOrNone(route.Response)},
+			{"decodes", walk.decoded, route.Request},
+			{"answers with", walk.responded, route.Response},
 		} {
+			want, nameErr := sourceNameOrNone(side.entry)
 			got, many := soleType(side.got)
-			if many {
+			if nameErr != nil {
+				fail("%v", nameErr)
+			} else if many {
 				fail("%s.%s %s more than one type: %v", handlerType, call.method, side.label, slices.Sorted(maps.Keys(side.got)))
-			} else if got != side.want && len(walk.problems) == 0 {
-				fail("%s.%s %s %s but the route table declares %s", handlerType, call.method, side.label, describeType(got), describeType(side.want))
+			} else if got != want && len(walk.problems) == 0 {
+				fail("%s.%s %s %s but the route table declares %s", handlerType, call.method, side.label, describeType(got), describeType(want))
 			}
 		}
 	}
@@ -590,6 +623,22 @@ func (h *XHandler) run(w, r) { decodeProbe(w, r); respond.JSON(r.Context(), w, 2
 			table(nil, nil), "GET /b: router.go registers it"},
 		{"declared but not registered", getA, `func (h *XHandler) A(w, r) {}`,
 			append(table(nil, nil), routeTypes{"GET /gone", nil, nil}), "GET /gone: the route table declares it"},
+		// The finding's case: a handler-local type spelled like the
+		// package-level one the table names is a different type.
+		{"local request type shadowing the table's", post("A"), `func (h *XHandler) A(w, r) { type probeRequest struct{ Timezone string }; var req probeRequest; decodeJSON(w, r, &req); respond.NoContent(w) }`,
+			postTable(ty[probeRequest](), nil), "a type it declares itself"},
+		{"local response type shadowing the table's", getA, `func (h *XHandler) A(w, r) { type probeResponse struct{ X int }; respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), "probeResponse A declares itself"},
+		{"local response variable of a shadowing type", getA, `func (h *XHandler) A(w, r) { type probeResponse struct{}; var resp probeResponse; respond.JSON(r.Context(), w, 200, resp) }`,
+			table(nil, ty[probeResponse]()), "declares itself"},
+		{"generic argument shadowed", getA, `func (h *XHandler) A(w, r) { type questJSON struct{}; respond.JSON(r.Context(), w, 200, listResponse[questJSON]{}) }`,
+			table(nil, ty[listResponse[questJSON]]()), "questJSON A declares itself"},
+		{"local closure spelled like a package helper is not followed", getA, `func (h *XHandler) A(w, r) { toProbe := func(v any) probeOther { return probeOther{} }; respond.JSON(r.Context(), w, 200, toProbe(v)) }`,
+			table(nil, ty[probeResponse]()), "cannot resolve the type respond.JSON writes"},
+		{"respond shadowed", getA, `func (h *XHandler) A(w, r) { respond := fake; respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), "binds the name respond itself"},
+		{"table type from another package", getA, `func (h *XHandler) A(w, r) { respond.JSON(r.Context(), w, 200, MapFile{}) }`,
+			table(nil, ty[fstest.MapFile]()), "not a named type declared in package handlers"},
 		{"the catch-all is not an api route", getA + "\n" + `api.HandleFunc("/api/", func(w, r) {})`, `func (h *XHandler) A(w, r) {}`,
 			table(nil, nil), ""},
 	} {
@@ -624,5 +673,12 @@ func TestRouterRegistrationsRefuseUnclassifiedPatterns(t *testing.T) {
 		if _, _, err := routeHandlerProblems([]byte(router), fstest.MapFS{"x.go": &fstest.MapFile{Data: []byte(probeSources)}}, nil); err == nil {
 			t.Errorf("%s: want an error", label)
 		}
+	}
+}
+
+func TestLoadHandlerSourcesRefusesDotImport(t *testing.T) {
+	src := fstest.MapFS{"x.go": &fstest.MapFile{Data: []byte("package handlers\nimport . \"example.com/other\"\n")}}
+	if _, err := loadHandlerSources(src); err == nil || !strings.Contains(err.Error(), "dot import") {
+		t.Fatalf("err = %v, want a dot-import refusal", err)
 	}
 }
