@@ -63,6 +63,60 @@ test('CLM-1: with google_sign_in on, login and register each render the GIS butt
   assert.ok(gis.initialize.every((o) => o.client_id === CLIENT_ID));
 });
 
+test('dev registration ignores a successful config reply after leaving the tab', async () => {
+  const fetch = globalThis.fetch;
+  let release;
+  globalThis.fetch = (url, options) => url.endsWith('/auth/config')
+    ? new Promise((resolve) => { release = resolve; }) : fetch(url, options);
+  await loadApp();
+  await click(tab('Register'));
+  assert.match(text(), /server checks the minimum/i);
+  await click(tab('Forgot password'));
+  release({ status: 200, ok: true, json: async () => ({ ...srv.config, password_min_length: 15 }) });
+  await settle();
+  assert.match(text(), /Send reset link/);
+  assert.equal(gis.initialize.length, 0);
+  await click(tab('Register'));
+  assert.match(text(), /At least 15 bytes/);
+  assert.equal(buttonSlots().length, 1);
+});
+
+test('dev registration renders while config is pending, ignores a late reply, and retries a timeout', async (t) => {
+  const setTimeout = globalThis.setTimeout;
+  const clearTimeout = globalThis.clearTimeout;
+  const fetch = globalThis.fetch;
+  let expire, stale, signal, attempts = 0;
+  globalThis.setTimeout = (fn, delay, ...args) => {
+    if (delay !== 3000) return setTimeout(fn, delay, ...args);
+    expire = fn;
+    return undefined;
+  };
+  t.after(() => { globalThis.setTimeout = setTimeout; globalThis.clearTimeout = clearTimeout; });
+  globalThis.fetch = (url, options) => {
+    if (!url.endsWith('/auth/config')) return fetch(url, options);
+    signal = options.signal;
+    if (++attempts === 1) return new Promise((resolve) => { stale = resolve; });
+    return fetch(url, options);
+  };
+  srv.config.password_min_length = 15;
+  await loadApp();
+  await click(tab('Register'));
+  assert.match(text(), /Create account/);
+  assert.match(text(), /server checks the minimum/i);
+  await click(tab('Forgot password'));
+  expire();
+  assert.equal(signal.aborted, true);
+  await settle();
+  stale({ status: 200, ok: true, json: async () => ({ password_min_length: 23, google_sign_in: true }) });
+  await settle();
+  assert.match(text(), /Send reset link/);
+  assert.equal(gis.initialize.length, 0);
+  await click(tab('Register'));
+  assert.match(text(), /At least 15 bytes/);
+  assert.equal(attempts, 2);
+  assert.equal(buttonSlots().length, 1);
+});
+
 test('CLM-1: with google_sign_in off, neither tab has a button container and GIS is never initialised', async () => {
   srv.config = { google_sign_in: false, google_calendar: false, google_client_id: '' };
   await loadApp();

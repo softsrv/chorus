@@ -66,13 +66,6 @@ var devFormLimitMirrors = []formLimitSite{
 // Bind each exception to one unique field initializer; a second copy is not
 // exempt. The dev reason field is exempt only after its mirror check passes.
 var formLengthExceptions = map[string][]formLimitSite{
-	"app/js/auth.js": {
-		{"function authView", "password lengths (out of scope)", "const password = field('Password', input({ name: 'password', type: 'password', autocomplete: isSignup ? 'new-password' : 'current-password', required: true, @minLength: isSignup ? 8 : undefined, maxLength: 72@ })"},
-		{"function resetView", "reset password lengths (out of scope)", "const password = field('New password', input({ name: 'password', type: 'password', autocomplete: 'new-password', required: true, @minLength: 8, maxLength: 72@ })"},
-	},
-	"app/js/grownups.js": {
-		{"", "PIN length (out of scope)", "const pinInput = () => input({ class: 'input pin-input', type: 'text', inputMode: 'numeric', autocomplete: 'off', @maxLength: 4@,"},
-	},
 	"app/js/tools.js": {
 		{"function worksheetTool", "worksheet title (client-only)", "const titleIn = input({ value: state.title, @maxLength: 60@, placeholder: 'Math practice' });"},
 	},
@@ -169,7 +162,10 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 				return
 			}
 			source = " (generated LIMITS." + bound + ")"
-			bound = "'" + strconv.Itoa(value) + "'"
+			bound = strconv.Itoa(value)
+			if file == "static/js/family.js" {
+				bound = "'" + bound + "'"
+			}
 		}
 		lo, hi, scoped := formLimitScope(site.form, tokens, text)
 		prefix := formLimitTokens(before)
@@ -179,7 +175,14 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 			at += start + len(prefix)
 		}
 		expected := formLimitTokens(bound + after)
-		if !scoped || start < 0 || at+len(expected) > hi || !slices.Equal(text[at:at+len(expected)], expected) {
+		matches := scoped && start >= 0 && at+len(expected) <= hi && slices.Equal(text[at:at+len(expected)], expected)
+		if matches && strings.Contains(bound, "`") {
+			// The shared scanner visits substitutions but omits template text.
+			// Check the exact span too, so changing the copy cannot pass.
+			last := tokens[at+len(formLimitTokens(bound))-1]
+			matches = src[tokens[at].start:last.end] == bound
+		}
+		if !matches {
 			if !exception { // A removed exception is fine; a new literal is not.
 				problem(at, fmt.Sprintf("%s %s: expected %s%s", site.form, site.field, bound, source))
 			}
@@ -197,6 +200,13 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 	for _, site := range formLimitSites[file] {
 		check(site, false, false)
 	}
+	for _, site := range authLimitChecks[file] {
+		check(site.formLimitSite, false, false)
+	}
+	if file == "static/js/household.js" {
+		check(formLimitSite{"", "PIN mirror", "export const PIN_DIGITS = @PIN_DIGITS@;"}, true, false)
+	}
+	checkAuthLimitBindings(file, text, problem)
 	if file == "static/js/family.js" {
 		for _, site := range devFormLimitMirrors {
 			check(site, true, false)
@@ -205,7 +215,7 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 	for _, site := range formLengthExceptions[file] {
 		check(site, false, true)
 	}
-	if len(formLimitSites[file]) > 0 {
+	if len(formLimitSites[file]) > 0 || file == "app/js/ui.js" {
 		checkFormLimitImport(text, "LIMITS", "./contract.gen.js", func(i int) bool {
 			if i+2 >= len(text) || text[i+1] != "." {
 				return false
@@ -216,7 +226,7 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 			}
 			return true
 		}, problem)
-		if file != "app/js/tools.js" {
+		if file == "app/js/auth.js" || file == "app/js/grownups.js" {
 			checkFormLimitImport(text, "textProblem", "./form-limits.js", func(i int) bool {
 				return i+1 < len(text) && text[i+1] == "(" && (i == 0 || text[i-1] != "function")
 			}, problem)

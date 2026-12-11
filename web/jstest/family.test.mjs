@@ -10,6 +10,8 @@ import assert from 'node:assert/strict';
 import {
   installBrowser, installFetch, loadApp, settle, walk, buttons, click, submit, sectionNode, captureConsoleErrors,
 } from './harness.mjs';
+import { LIMITS } from '../app/js/contract.gen.js';
+import { pinForm } from '../static/js/household.js';
 import * as withHistory from './fixtures/family-member-history.fixture.mjs';
 import * as noHistory from './fixtures/family-member-no-history.fixture.mjs';
 import * as adminAdjustment from './fixtures/family-member-admin-adjustment.fixture.mjs';
@@ -32,6 +34,7 @@ function routes() {
     }],
     'GET /households': () => [200, { items: [{ id: H, name: 'Home', timezone: 'UTC', role: 'admin' }] }],
     [`GET ${HP}/admin-pin`]: () => [200, { set: srv.adminPinSet }],
+    [`POST ${HP}/family-members`]: (q) => srv.addMember(q),
     [`POST ${HP}/admin-pin/verify`]: (q) => (q.body.pin === srv.adminPin ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.')),
     [`GET ${HP}/quests`]: () => [200, { items: srv.quests, next_offset: null }],
     [`GET ${HP}/combos`]: () => [200, { items: [] }],
@@ -68,6 +71,7 @@ beforeEach(() => {
     adminPinSet: false,
     adminPin: '9999',
     members: withHistory.members,
+    addMember: () => err(500, 'unexpected', 'no add member stub'),
     birthdays: () => [200, { items: [] }],
     history: (_, m) => [200, { items: srv.fixture.pointsHistory[m.id] }],
     rewardHistory: () => [200, { items: [] }],
@@ -102,6 +106,38 @@ const unlock = async (pin) => {
   $pin.value = pin;
   await submit($pin.parentNode.parentNode);
 };
+test('dev member and household PIN forms use the generated width', async () => {
+  const { PIN_DIGITS: count } = LIMITS;
+  srv.addMember = () => [204, null];
+  await loadApp();
+  await openFamily();
+  const add = buttons(env.$app, 'Add member')[0].parentNode;
+  assert.match(add.textContent, new RegExp(`PIN \\(optional, ${count} digits\\)`));
+  const inputNamed = (root, name) => walk(root).find((n) => n.tagName === 'INPUT' && n.name === name);
+  const memberPin = inputNamed(add, 'pin');
+  inputNamed(add, 'name').value = 'Pat';
+  memberPin.value = '7'.repeat(count - 1);
+  await submit(add);
+  assert.match(add.textContent, new RegExp(`must be exactly ${count} digits`, 'i'));
+  const posted = () => calls.filter(({ method, path }) => method === 'POST' && path === `${HP}/family-members`);
+  assert.deepEqual(posted(), []);
+  memberPin.value = '7'.repeat(count);
+  await submit(add);
+  assert.deepEqual(posted().map(({ body }) => body.pin), ['7'.repeat(count)]);
+
+  const received = [];
+  const household = pinForm({ submit: 'Unlock', onPin: (pin) => received.push(pin) });
+  const input = inputNamed(household, 'pin');
+  assert.equal(input.getAttribute('placeholder'), `${count} digits`);
+  input.value = '7'.repeat(count + 1);
+  await submit(household);
+  assert.match(household.textContent, new RegExp(`must be exactly ${count} digits`, 'i'));
+  assert.deepEqual(received, []);
+  input.value = '7'.repeat(count);
+  await submit(household);
+  assert.deepEqual(received, ['7'.repeat(count)]);
+});
+
 const historyCalls = (id) => calls.filter((c) => c.method === 'GET' && c.path === `${HP}/family-members/${id}/points-history`);
 const h3s = () => walk(env.$app).filter((n) => n.tagName === 'H3' && !['New household', 'Admin PIN', 'Vacations'].includes(n.textContent)).map((n) => n.textContent);
 

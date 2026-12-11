@@ -4,7 +4,11 @@ import { alertBox, appRoot, card, el, form, showError, toast } from './dom.js';
 
 export function getAuthConfig() {
   if (!state.authConfigPromise) {
-    state.authConfigPromise = authConfig().catch(() => ({ google_sign_in: false, google_calendar: false }));
+    const pending = authConfig().catch(() => {
+      if (state.authConfigPromise === pending) state.authConfigPromise = null;
+      return { google_sign_in: false, google_calendar: false };
+    });
+    state.authConfigPromise = pending;
   }
   return state.authConfigPromise;
 }
@@ -108,7 +112,8 @@ function googleButton(cfg) {
 
 export async function authView(tab, alertMsg = null) {
   views.renderNav();
-  const cfg = await getAuthConfig();
+  state.removeButtonFocusListener?.();
+  const minimumHint = el('p', { class: 'text-sm opacity-70', text: 'The server checks the minimum password length.' });
   const tabs = [['login', 'Sign in'], ['register', 'Register'], ['forgot', 'Forgot password']];
   const $body = el('div', { class: 'space-y-3' });
   if (alertMsg) {
@@ -132,13 +137,12 @@ export async function authView(tab, alertMsg = null) {
         views.goHome();
       },
     }));
-    if (cfg?.google_sign_in === true) $body.append(...googleButton(cfg));
   } else if (tab === 'register') {
     $body.append(form({
       fields: [
         { name: 'display_name', label: 'Display name', required: true },
         { name: 'email', label: 'Email', type: 'email', required: true, autocomplete: 'email' },
-        { name: 'password', label: 'Password (8+ characters)', type: 'password', required: true, autocomplete: 'new-password' },
+        { name: 'password', label: 'Password', type: 'password', required: true, autocomplete: 'new-password' },
       ],
       submit: 'Create account',
       onSubmit: async (v, $form) => {
@@ -146,7 +150,7 @@ export async function authView(tab, alertMsg = null) {
         $form.replaceWith(alertBox('success', `${res.message} (Local dev: open smtp4dev at http://localhost:5080.)`));
       },
     }));
-    if (cfg?.google_sign_in === true) $body.append(...googleButton(cfg));
+    $body.append(minimumHint);
   } else {
     $body.append(form({
       fields: [{ name: 'email', label: 'Email', type: 'email', required: true, autocomplete: 'email' }],
@@ -157,7 +161,17 @@ export async function authView(tab, alertMsg = null) {
       },
     }));
   }
-  appRoot().replaceChildren(el('div', { class: 'max-w-md mx-auto' }, card('Welcome to QuestParty', tabBar, $body)));
+  const root = appRoot();
+  const page = el('div', { class: 'max-w-md mx-auto' }, card('Welcome to QuestParty', tabBar, $body));
+  root.replaceChildren(page);
+  if (tab !== 'login' && tab !== 'register') return;
+  const cfg = await getAuthConfig();
+  if (page.parentNode !== root) return;
+  const minimum = cfg?.password_min_length;
+  if (tab === 'register' && Number.isSafeInteger(minimum) && minimum > 0) {
+    minimumHint.textContent = `At least ${minimum} bytes.`;
+  }
+  if (cfg?.google_sign_in === true) $body.append(...googleButton(cfg));
 }
 
 export async function verifyEmailView(token) {
