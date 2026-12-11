@@ -48,11 +48,12 @@ var prodAllow = map[string][]string{
 // packages) may import beyond the package under test and its production
 // allowlist. internal/http's integration tests and internal/http/handlers'
 // tests mint tokens with internal/auth;
-// internal/app and internal/http tests refuse outbound dials with
-// internal/testnet, a test-only helper no production file may import.
+// internal/app, internal/http and internal/email tests refuse outbound dials
+// with internal/testnet, a test-only helper no production file may import.
 var testExtra = map[string][]string{
 	"internal/http":          {"internal/auth", "internal/testnet"},
 	"internal/app":           {"internal/testnet"},
+	"internal/email":         {"internal/testnet"},
 	"internal/http/handlers": {"internal/auth"},
 }
 
@@ -150,16 +151,20 @@ func modulePath(gomod string) (string, error) {
 	return "", fmt.Errorf("%s: no module line", gomod)
 }
 
-// scanEdges parses the imports of every .go file under root that builds with
-// the given tags (filename and //go:build constraints both apply), test files
-// included, and returns the edges into the module. A file is a test file when
-// its name ends in _test.go, which covers internal and external test packages.
-func scanEdges(root, module string, tags []string) ([]edge, error) {
+// walkGoFiles calls visit with the absolute and the module-relative
+// (slash-separated) path of every .go file under root that builds with the
+// given tags (filename and //go:build constraints both apply), skipping hidden,
+// underscore, testdata, vendor and node_modules directories.
+func walkGoFiles(root string, tags []string, visit func(abs, rel string) error) error {
 	ctx := build.Default
 	ctx.BuildTags = tags
-	fset := token.NewFileSet()
-	var edges []edge
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	return walkGoTree(root, ctx.MatchFile, visit)
+}
+
+// walkGoTree is the shared walk: every .go file under root that match accepts,
+// skipping hidden, underscore, testdata, vendor and node_modules directories.
+func walkGoTree(root string, match func(dir, name string) (bool, error), visit func(abs, rel string) error) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -173,25 +178,32 @@ func scanEdges(root, module string, tags []string) ([]edge, error) {
 		if !strings.HasSuffix(name, ".go") {
 			return nil
 		}
-		dir := filepath.Dir(p)
-		if ok, err := ctx.MatchFile(dir, name); err != nil {
+		if ok, err := match(filepath.Dir(p), name); err != nil {
 			return fmt.Errorf("%s: %w", p, err)
 		} else if !ok {
 			return nil
-		}
-		f, err := parser.ParseFile(fset, p, nil, parser.ImportsOnly)
-		if err != nil {
-			return err
-		}
-		relDir, err := filepath.Rel(root, dir)
-		if err != nil {
-			return err
 		}
 		relFile, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
 		}
-		from := filepath.ToSlash(relDir)
+		return visit(p, filepath.ToSlash(relFile))
+	})
+}
+
+// scanEdges parses the imports of every .go file under root that builds with
+// the given tags, test files included, and returns the edges into the module.
+// A file is a test file when its name ends in _test.go, which covers internal
+// and external test packages.
+func scanEdges(root, module string, tags []string) ([]edge, error) {
+	fset := token.NewFileSet()
+	var edges []edge
+	err := walkGoFiles(root, tags, func(p, rel string) error {
+		f, err := parser.ParseFile(fset, p, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		from := path.Dir(rel)
 		for _, imp := range f.Imports {
 			ip, err := strconv.Unquote(imp.Path.Value)
 			if err != nil {
@@ -206,7 +218,7 @@ func scanEdges(root, module string, tags []string) ([]edge, error) {
 			default:
 				continue
 			}
-			edges = append(edges, edge{File: filepath.ToSlash(relFile), From: from, To: to, Test: strings.HasSuffix(name, "_test.go")})
+			edges = append(edges, edge{File: rel, From: from, To: to, Test: strings.HasSuffix(rel, "_test.go")})
 		}
 		return nil
 	})
@@ -301,6 +313,8 @@ func TestImportBoundaries(t *testing.T) {
 		}{
 			{edge{"internal/http/a_integration_test.go", "internal/http", "internal/auth", true}, true},
 			{edge{"internal/users/v_test.go", "internal/users", "internal/users", true}, true},
+			{edge{"internal/email/mailer_test.go", "internal/email", "internal/testnet", true}, true},
+			{edge{"internal/email/mailer.go", "internal/email", "internal/testnet", false}, false},
 			{edge{"internal/http/handlers/h_test.go", "internal/http/handlers", "internal/email", true}, false},
 			{edge{"internal/auth/a_test.go", "internal/auth", "internal/db", true}, false},
 			{edge{"internal/app/a_test.go", "internal/app", "cmd/app", true}, false},

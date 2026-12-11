@@ -2,6 +2,7 @@
 // web/jstest/app-util.test.mjs.
 
 import { AVATAR_BUDDIES as BUDDIES, AVATAR_COLORS as COLORS } from './contract.gen.js';
+import { ROUTES } from './nav.js';
 
 export { BUDDIES, COLORS };
 
@@ -158,13 +159,12 @@ export function plural(n, one, many = `${one}s`) {
   return `${n} ${Math.abs(n) === 1 ? one : many}`;
 }
 
-// ageStars is a set star value (what a 5-year-old earns) as this member
-// earns it: points at the member's points_percent from the API, rounded to
-// the nearest star with halves up, the way the server pays it. A member
-// without points_percent (an older server) earns the set value.
-export function ageStars(points, member) {
-  const percent = Number.isInteger(member?.points_percent) ? member.points_percent : 100;
-  return Math.floor(((points || 0) * percent + 50) / 100);
+// memberStars is this member's entry on a quest's member_stars: the stars
+// ({ points, streak_bonus }) the server says the member earns for it, already
+// scaled for the member's age. null when the quest has no entry for the member
+// (a member added after the quest was read); the next reload brings it.
+export function memberStars(q, member) {
+  return (q?.member_stars || []).find((e) => e.member_id === member?.id) || null;
 }
 
 // earnsStars says whether a member earns stars at all: an adult (18 or
@@ -338,7 +338,7 @@ export function sortVacations(items, today) {
 // Emailed links land on real paths (so native apps can claim them as
 // universal links). emailLinkRoute maps one to the app's hash route and the
 // link's token ('' when it has none), or returns null for any other path.
-const EMAIL_LINKS = { '/verify-email': '#/verify', '/reset-password': '#/reset', '/forgot-password': '#/forgot' };
+const EMAIL_LINKS = { '/verify-email': ROUTES.verify, '/reset-password': ROUTES.reset, '/forgot-password': ROUTES.forgot };
 export function emailLinkRoute(pathname, search) {
   const hash = Object.hasOwn(EMAIL_LINKS, pathname) ? EMAIL_LINKS[pathname] : null;
   if (!hash) return null;

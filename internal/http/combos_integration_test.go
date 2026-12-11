@@ -3,9 +3,14 @@
 package http_test
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -168,6 +173,50 @@ func TestAPI_Combos(t *testing.T) {
 		t.Fatalf("approve finishing combo: member %+v, want points %d", last.Member, 10+15+20+50)
 	}
 
+	// Exercise both insert paths before enabling the admin PIN below.
+	t.Run("quest link foreign key violation", func(t *testing.T) {
+		installComboQuestFKTrigger(t, s, hh.Items[0].ID, q3.ID)
+		payload, err := json.Marshal(map[string]any{
+			"name":         "Quest Link Duo",
+			"bonus_points": 30,
+			"quest_ids":    []uuid.UUID{q2.ID, q3.ID},
+		})
+		if err != nil {
+			t.Fatalf("marshal combo request: %v", err)
+		}
+		for _, route := range []struct{ method, path string }{
+			{http.MethodPost, basePath},
+			{http.MethodPut, comboPath},
+		} {
+			t.Run(route.method, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				req, err := http.NewRequestWithContext(ctx, route.method, s.srv.URL+route.path, bytes.NewReader(payload))
+				if err != nil {
+					t.Fatalf("build combo request: %v", err)
+				}
+				req.Header.Set("Authorization", "Bearer "+user.AccessToken)
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := s.srv.Client().Do(req)
+				if err != nil {
+					t.Fatalf("send combo request: %v", err)
+				}
+				defer func() {
+					if err := resp.Body.Close(); err != nil {
+						t.Errorf("close combo response: %v", err)
+					}
+				}()
+				var body apiError
+				if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+					t.Fatalf("decode combo response (status %d): %v", resp.StatusCode, err)
+				}
+				if resp.StatusCode != http.StatusNotFound || body.Error.Code != "not_found" {
+					t.Fatalf("got status %d, code %q; want 404 not_found", resp.StatusCode, body.Error.Code)
+				}
+			})
+		}
+	})
+
 	// 7. Admin PIN protection (CLM-9)
 	s.expect(http.StatusOK, "PUT", "/api/v1/households/"+hid+"/admin-pin", user.AccessToken,
 		map[string]string{"pin": "4321"}, nil)
@@ -232,4 +281,33 @@ func TestAPI_Combos(t *testing.T) {
 	if listResp.Items == nil || len(listResp.Items) != 0 {
 		t.Fatalf("expected empty items after delete, got %+v", listResp.Items)
 	}
+}
+
+func installComboQuestFKTrigger(t *testing.T, s *testServer, householdID, questID uuid.UUID) {
+	t.Helper()
+	// Only typed UUIDs and a generated identifier are interpolated in this DDL.
+	name := "test_combo_quest_fk_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	create := func(sql, drop string) {
+		t.Helper()
+		if _, err := s.pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("install combo quest FK fixture: %v", err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if _, err := s.pool.Exec(ctx, drop); err != nil {
+				t.Errorf("remove combo quest FK fixture: %v", err)
+			}
+		})
+	}
+	create(fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			RAISE EXCEPTION 'test combo quest foreign key violation' USING ERRCODE = 'foreign_key_violation';
+		END;
+	$$`, name), "DROP FUNCTION "+name+"()")
+	create(fmt.Sprintf(`CREATE TRIGGER %[1]s BEFORE INSERT ON combo_quests
+		FOR EACH ROW WHEN (NEW.household_id = '%[2]s'::uuid AND NEW.quest_id = '%[3]s'::uuid)
+		EXECUTE FUNCTION %[1]s()`, name, householdID, questID), "DROP TRIGGER "+name+" ON combo_quests")
 }

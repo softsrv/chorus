@@ -24,6 +24,7 @@ import (
 	"github.com/softsrv/chorus/internal/auth"
 	"github.com/softsrv/chorus/internal/db"
 	internalhttp "github.com/softsrv/chorus/internal/http"
+	"github.com/softsrv/chorus/internal/testnet"
 )
 
 // The shared harness for the integration tests: a real router over a real
@@ -67,6 +68,17 @@ type testServer struct {
 
 const secret = "router-integration-secret-at-least-32-bytes"
 
+func cleanupAuthEmail(t *testing.T, svc *app.AuthService) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := svc.Shutdown(ctx); err != nil {
+			t.Errorf("drain auth email: %v", err)
+		}
+	})
+}
+
 func newTestServer(t *testing.T) *testServer {
 	t.Helper()
 	return newTestServerWith(t, nil)
@@ -80,7 +92,7 @@ func newTestServerWith(t *testing.T, configure func(*internalhttp.RouterConfig))
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	pool, err := testnet.NewPool(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -92,7 +104,7 @@ func newTestServerWith(t *testing.T, configure func(*internalhttp.RouterConfig))
 		JWTSecret: secret, AccessExpiry: 15 * time.Minute, RefreshExpiry: 24 * time.Hour,
 		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "QuestParty",
 	})
-	t.Cleanup(authSvc.Shutdown)
+	cleanupAuthEmail(t, authSvc)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

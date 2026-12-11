@@ -16,11 +16,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/softsrv/chorus/internal/app"
 	"github.com/softsrv/chorus/internal/db"
 	internalhttp "github.com/softsrv/chorus/internal/http"
+	"github.com/softsrv/chorus/internal/testnet"
 )
 
 type vacationWire struct {
@@ -503,7 +503,7 @@ func TestAPI_VacationPINRateLimit(t *testing.T) {
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	pool, err := testnet.NewPool(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -515,7 +515,7 @@ func TestAPI_VacationPINRateLimit(t *testing.T) {
 		JWTSecret: secret, AccessExpiry: 15 * time.Minute, RefreshExpiry: 24 * time.Hour,
 		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "QuestParty",
 	})
-	t.Cleanup(authSvc.Shutdown)
+	cleanupAuthEmail(t, authSvc)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

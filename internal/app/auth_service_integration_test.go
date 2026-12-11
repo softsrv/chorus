@@ -20,6 +20,7 @@ import (
 
 	"github.com/softsrv/chorus/internal/app"
 	"github.com/softsrv/chorus/internal/db"
+	"github.com/softsrv/chorus/internal/testnet"
 )
 
 // testDB connects to the database pointed to by TEST_DATABASE_URL.
@@ -30,7 +31,7 @@ func testDB(t *testing.T) *pgxpool.Pool {
 	if dsn == "" {
 		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
 	}
-	pool, err := pgxpool.New(context.Background(), dsn)
+	pool, err := testnet.NewPool(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -103,7 +104,13 @@ func testAuthService(t *testing.T, pool *pgxpool.Pool, mailer *captureMailer) *a
 		AppBaseURL:     "http://localhost:8080",
 		AppName:        "QuestParty",
 	})
-	t.Cleanup(svc.Shutdown)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := svc.Shutdown(ctx); err != nil {
+			t.Errorf("drain auth email: %v", err)
+		}
+	})
 	return svc
 }
 
@@ -193,13 +200,22 @@ func TestIntegration_RegisterDuplicateEmail(t *testing.T) {
 		t.Fatalf("first Register: %v", err)
 	}
 	t.Cleanup(func() { _, _ = pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email) })
+	stored, err := db.New(pool).GetUserByEmail(ctx, email)
+	if err != nil {
+		t.Fatalf("read registered account: %v", err)
+	}
 
-	if err := svc.Register(ctx, email, "second-password-123", "Second", ""); err != nil {
+	if err := svc.Register(ctx, "  "+strings.ToUpper(email)+"  ", "second-password-123", "Second", ""); err != nil {
 		t.Fatalf("duplicate Register should return nil, got %v", err)
 	}
-	svc.Shutdown() // flush background sends
-	if n := mailer.count(email, "Your QuestParty account"); n != 1 {
-		t.Errorf("expected 1 account-exists email, got %d", n)
+	// Flush background sends before inspecting the mailbox.
+	drainCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err := svc.Shutdown(drainCtx); err != nil {
+		t.Fatalf("drain auth email: %v", err)
+	}
+	if n := mailer.count(stored.Email, "Your QuestParty account"); n != 1 {
+		t.Errorf("expected 1 account-exists email to stored address %q, got %d", stored.Email, n)
 	}
 	// The original password still works; the second one doesn't.
 	if _, err := svc.Login(ctx, email, "second-password-123", app.DeviceMeta{}); !errors.Is(err, app.ErrInvalidCredentials) {
@@ -316,10 +332,10 @@ func TestIntegration_PasswordReset(t *testing.T) {
 		t.Errorf("expected ErrTokenNotFound for invalid token, got %v", err)
 	}
 
-	if err := svc.RequestPasswordReset(ctx, email); err != nil {
+	if err := svc.RequestPasswordReset(ctx, "  "+strings.ToUpper(email)+"  "); err != nil {
 		t.Fatalf("RequestPasswordReset: %v", err)
 	}
-	token := mailer.waitForToken(t, email, "Reset")
+	token := mailer.waitForToken(t, signedIn.User.Email, "Reset")
 
 	if err := svc.CompletePasswordReset(ctx, token, "brand-new-password"); err != nil {
 		t.Fatalf("CompletePasswordReset: %v", err)

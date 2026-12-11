@@ -14,7 +14,7 @@ import { memberView, stopMemberPolling } from './member.js';
 import { grownupsView } from './grownups.js';
 import { empty, errorText, loading } from './ui.js';
 import { dropLegacyLooks, resetStore, store } from './store.js';
-import { go, onNavigate, route } from './nav.js';
+import { ROUTES, go, onNavigate, route } from './nav.js';
 import { emailLinkRoute } from './util.js';
 
 dropLegacyLooks();
@@ -70,7 +70,7 @@ async function render() {
   // grown-up, and a reset signs every device out.
   if (name === 'verify') {
     resetStore();
-    if (await verifyLinkView(root, takeLinkToken())) go('#/home');
+    if (await verifyLinkView(root, takeLinkToken())) go(ROUTES.home);
     return;
   }
   if (name === 'reset') {
@@ -84,14 +84,14 @@ async function render() {
     resetStore();
     if (name === 'signin' || name === 'signup') authView(root, name);
     else if (name === 'forgot') forgotView(root);
-    else if (name) go('#/signin');
+    else if (name) go(ROUTES.signin);
     else landingView(root);
     return;
   }
-  if (PUBLIC.has(name)) { go('#/home'); return; }
+  if (PUBLIC.has(name)) { go(ROUTES.home); return; }
 
   if (!session.user.email_verified) {
-    verifyView(root, { onVerified: () => render(), onSignOut: async () => { await signOut(); resetStore(); go('#/'); } });
+    verifyView(root, { onVerified: () => render(), onSignOut: async () => { await signOut(); resetStore(); go(ROUTES.landing); } });
     return;
   }
   if (!store.household) {
@@ -107,10 +107,10 @@ async function render() {
   if (name === 'home') homeView(root);
   else if (name === 'm' && args[0]) await memberView(root, args[0]);
   else if (name === 'grownups') await grownupsView(root, args[0]);
-  else go('#/home');
+  else go(ROUTES.home);
 }
 
 onNavigate(() => { render().catch(console.error); });
 window.addEventListener('hashchange', () => { render().catch(console.error); });
-window.addEventListener('chorus:signed-out', () => { resetStore(); go('#/signin'); });
+window.addEventListener('chorus:signed-out', () => { resetStore(); go(ROUTES.signin); });
 render().catch(console.error);

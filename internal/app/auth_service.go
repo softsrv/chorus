@@ -82,8 +82,10 @@ type AuthService struct {
 	// which emails are registered.
 	dummyHash []byte
 
-	// wg tracks background email goroutines so Shutdown can drain them cleanly.
-	wg sync.WaitGroup
+	// emailMu guards the active send count and the notification for its busy period.
+	emailMu     sync.Mutex
+	activeSends int
+	emailIdle   chan struct{}
 }
 
 // NewAuthService constructs an AuthService with all dependencies injected.
@@ -105,21 +107,46 @@ func NewAuthService(q *db.Queries, pool pgxBeginner, mailer email.Mailer, cfg Au
 	}
 }
 
-// Shutdown blocks until all in-flight background email goroutines have finished.
-// Call this during application shutdown, after the HTTP server has stopped
-// accepting new requests, to avoid cutting off in-progress email deliveries.
-func (s *AuthService) Shutdown() {
-	s.wg.Wait()
+// Shutdown waits for the current busy period of background email work to end,
+// or returns ctx.Err() if the caller stops waiting. It neither cancels sends
+// nor prevents new ones; normally it is called after HTTP shutdown.
+func (s *AuthService) Shutdown(ctx context.Context) error {
+	s.emailMu.Lock()
+	idle := s.emailIdle
+	s.emailMu.Unlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-// goSend runs fn in a tracked background goroutine. The WaitGroup is incremented
-// before launching so that Shutdown() can drain all outstanding sends.
+// goSend counts fn as active before launching it so Shutdown can drain it.
 func (s *AuthService) goSend(fn func()) {
-	s.wg.Add(1)
+	s.emailMu.Lock()
+	if s.activeSends == 0 {
+		s.emailIdle = make(chan struct{})
+	}
+	s.activeSends++
+	s.emailMu.Unlock()
 	go func() {
-		defer s.wg.Done()
+		defer s.finishSend()
 		fn()
 	}()
+}
+
+func (s *AuthService) finishSend() {
+	s.emailMu.Lock()
+	defer s.emailMu.Unlock()
+	s.activeSends--
+	if s.activeSends == 0 {
+		close(s.emailIdle)
+		s.emailIdle = nil
+	}
 }
 
 // Register creates a new user account and sends an email verification link.
@@ -166,8 +193,16 @@ func (s *AuthService) Register(ctx context.Context, rawEmail, password, displayN
 		if isUniqueViolation(err) {
 			subj, html, text := email.AccountExistsEmail(s.cfg.AppName, s.cfg.AppBaseURL+"/forgot-password")
 			s.goSend(func() {
-				if sendErr := s.mailer.Send(normalizedEmail, subj, html, text); sendErr != nil {
-					slog.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "send account exists email", slog.Any("error", sendErr))
+				logCtx := context.WithoutCancel(ctx)
+				lookupCtx, cancel := context.WithTimeout(logCtx, 5*time.Second)
+				defer cancel()
+				existing, lookupErr := s.q.GetUserByEmail(lookupCtx, normalizedEmail)
+				if lookupErr != nil {
+					slog.LogAttrs(logCtx, slog.LevelError, "look up recipient for account exists email", slog.Any("error", lookupErr))
+					return
+				}
+				if sendErr := s.mailer.Send(existing.Email, subj, html, text); sendErr != nil {
+					slog.LogAttrs(logCtx, slog.LevelError, "send account exists email", slog.Any("error", sendErr))
 				}
 			})
 			return nil
@@ -341,7 +376,7 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, rawEmail string)
 	resetURL := fmt.Sprintf("%s/reset-password?token=%s", s.cfg.AppBaseURL, rawToken)
 	subj, html, text := email.PasswordResetEmail(s.cfg.AppName, resetURL)
 	s.goSend(func() {
-		if sendErr := s.mailer.Send(normalizedEmail, subj, html, text); sendErr != nil {
+		if sendErr := s.mailer.Send(user.Email, subj, html, text); sendErr != nil {
 			slog.LogAttrs(context.WithoutCancel(ctx), slog.LevelError, "send reset email", slog.Any("error", sendErr), slog.Any("user_id", user.ID))
 		}
 	})

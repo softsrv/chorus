@@ -1,7 +1,7 @@
 import { ApiError, DEVICE_NAME, api, clearTokens, publicApi, session, setTokens } from './api.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { brand, errorText, toast } from './ui.js';
-import { go } from './nav.js';
+import { ROUTES, go } from './nav.js';
 import { LIMITS } from './contract.gen.js';
 import { textProblem } from './form-limits.js';
 import { goTrim } from './util.js';
@@ -12,15 +12,15 @@ export function landingView(root) {
   const feature = (cls, icon, title, text) => h('div', { class: `card feature ${cls}` }, emoji(icon), h('h3', { text: title }), h('p', { text }));
   mount(root, h('div', { class: 'page' },
     h('header', { class: 'topbar' }, brand(), h('span', { class: 'spacer' }),
-      h('a', { class: 'btn btn-soft btn-small', href: '#/signin', text: 'Sign in' })),
+      h('a', { class: 'btn btn-soft btn-small', href: ROUTES.signin, text: 'Sign in' })),
     h('main', { class: 'stack-l' },
       h('section', { class: 'landing' },
         h('div', { class: 'landing-copy' },
           h('h1', {}, 'Turn chores into ', h('span', { class: 'hl', text: 'quests' }), ' your kids actually want to do.'),
           h('p', { class: 'lede', text: 'QuestParty gives every kid their own colorful page of quests to pick, stars to earn and rewards to save up for, while you keep the grown-up controls.' }),
           h('div', { class: 'cta-row' },
-            h('a', { class: 'btn btn-big btn-coral', href: '#/signup' }, 'Start your family', emoji('🚀')),
-            h('a', { class: 'btn btn-big btn-soft', href: '#/signin', text: 'I have an account' }))),
+            h('a', { class: 'btn btn-big btn-coral', href: ROUTES.signup }, 'Start your family', emoji('🚀')),
+            h('a', { class: 'btn btn-big btn-soft', href: ROUTES.signin, text: 'I have an account' }))),
         h('div', { class: 'hero' }, hero)),
       h('section', { class: 'features', attrs: { 'aria-label': 'What QuestParty does' } },
         feature('f-1', '🗺️', 'Quests, not nagging', 'Kids pick the quests they want to do today and tap “I did it!” when they’re done.'),
@@ -65,7 +65,7 @@ export function authView(root, mode) {
         return;
       }
       setTokens(await publicApi('POST', '/auth/login', { email: val(email).trim(), password: val(password), device_name: DEVICE_NAME }));
-      go('#/home');
+      go(ROUTES.home);
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {
         let shown = false;
@@ -78,8 +78,8 @@ export function authView(root, mode) {
   }
 
   const seg = h('div', { class: 'seg', attrs: { role: 'group', 'aria-label': 'Sign in or create an account' } },
-    h('button', { type: 'button', text: 'Sign in', attrs: { 'aria-pressed': String(!isSignup) }, onclick: () => go('#/signin') }),
-    h('button', { type: 'button', text: 'Create account', attrs: { 'aria-pressed': String(isSignup) }, onclick: () => go('#/signup') }));
+    h('button', { type: 'button', text: 'Sign in', attrs: { 'aria-pressed': String(!isSignup) }, onclick: () => go(ROUTES.signin) }),
+    h('button', { type: 'button', text: 'Create account', attrs: { 'aria-pressed': String(isSignup) }, onclick: () => go(ROUTES.signup) }));
 
   mount(root, h('div', { class: 'page narrow' },
     h('header', { class: 'topbar' }, brand()),
@@ -90,7 +90,7 @@ export function authView(root, mode) {
         h('p', { class: 'sub', text: isSignup ? 'You’ll be the grown-up in charge. Add your kids next.' : 'Sign in to see your family’s quests.' }),
         seg,
         form,
-        !isSignup && h('p', { class: 'auth-foot' }, h('a', { href: '#/forgot', text: 'Forgot your password?' }))))));
+        !isSignup && h('p', { class: 'auth-foot' }, h('a', { href: ROUTES.forgot, text: 'Forgot your password?' }))))));
   (isSignup ? name : email).querySelector('input').focus();
 }
 
@@ -113,7 +113,7 @@ function checkInboxView(root, address) {
         h('div', { class: 'mailbox' }, emoji('📬')),
         h('h1', { text: 'Check your inbox!' }),
         h('p', { class: 'muted' }, 'We sent a link to ', h('strong', { text: address }), '. Tap it to finish setting up, then come back and sign in.'),
-        h('a', { class: 'btn btn-big btn-block btn-grape', href: '#/signin', text: 'Go to sign in' })))));
+        h('a', { class: 'btn btn-big btn-block btn-grape', href: ROUTES.signin, text: 'Go to sign in' })))));
 }
 
 // ── Forgot password ───────────────────────────────────────────────────────
@@ -143,7 +143,7 @@ export function forgotView(root) {
         h('h1', { text: 'Forgot your password?' }),
         h('p', { class: 'sub', text: 'No worries, it happens to everyone.' }),
         form,
-        h('p', { class: 'auth-foot' }, h('a', { href: '#/signin', text: 'Back to sign in' }))))));
+        h('p', { class: 'auth-foot' }, h('a', { href: ROUTES.signin, text: 'Back to sign in' }))))));
   email.querySelector('input').focus();
 }
 
@@ -216,7 +216,7 @@ export function resetView(root, token) {
     }
     clearTokens();
     toast('Password changed! Sign in with your new one. 🔐', 'good');
-    go('#/signin');
+    go(ROUTES.signin);
   }
   mount(root, linkPage('🔑', 'Choose a new password', h('p', { class: 'sub', text: 'Pick something you’ll remember. This signs you out everywhere else.' }), form));
   password.querySelector('input').focus();
@@ -232,8 +232,8 @@ function linkTroubleView(root, kind, err) {
       : 'Reset links work once and expire after a while. Ask for a new one and we’ll email it right over.')
     : errorText(err);
   const action = kind === 'verify'
-    ? h('a', { class: 'btn btn-big btn-block btn-grape', href: '#/signin', text: 'Go to sign in' })
-    : h('a', { class: 'btn btn-big btn-block btn-grape', href: '#/forgot', text: 'Send me a new link' });
+    ? h('a', { class: 'btn btn-big btn-block btn-grape', href: ROUTES.signin, text: 'Go to sign in' })
+    : h('a', { class: 'btn btn-big btn-block btn-grape', href: ROUTES.forgot, text: 'Send me a new link' });
   mount(root, linkPage('🙈', refused ? 'That link didn’t work' : 'We couldn’t check your link', h('p', { class: 'muted center', text: why }), action));
 }
 

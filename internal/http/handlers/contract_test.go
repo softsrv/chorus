@@ -140,7 +140,6 @@ func renderAPIContract(fields []string) ([]byte, error) {
 	}{
 		{"AVATAR_BUDDIES", app.AvatarBuddies},
 		{"AVATAR_COLORS", app.AvatarColors},
-		{"AGE_STAR_CASES", browserAgeStarCases()},
 	} {
 		value, err := json.Marshal(export.value)
 		if err != nil {
@@ -154,24 +153,6 @@ func renderAPIContract(fields []string) ([]byte, error) {
 		return nil, err
 	}
 	return append(module, routes...), nil
-}
-
-type ageStarCase struct {
-	Points  int32 `json:"points"`
-	Percent int32 `json:"percent"`
-	Stars   int64 `json:"stars"`
-}
-
-func browserAgeStarCases() []ageStarCase {
-	var cases []ageStarCase
-	for _, pair := range [][2]int32{
-		{100, 100}, {100, 0}, {0, 220}, {100, 140}, {100, 220},
-		{14, 110}, {15, 110}, {16, 110}, // Below, at, and above a half.
-	} {
-		points, percent := pair[0], pair[1]
-		cases = append(cases, ageStarCase{points, percent, app.ScaleAgePoints(points, percent)})
-	}
-	return cases
 }
 
 func browserFormLimits() map[string]int {
@@ -207,7 +188,7 @@ func browserFormLimits() map[string]int {
 	}
 }
 
-func TestAPIContractAvatarAndStarVerification(t *testing.T) {
+func TestAPIContractAvatarVerification(t *testing.T) {
 	original, err := os.ReadFile(contractModulePath)
 	if err != nil {
 		t.Fatal(err)
@@ -215,12 +196,9 @@ func TestAPIContractAvatarAndStarVerification(t *testing.T) {
 	buddies, colors := slices.Clone(app.AvatarBuddies), slices.Clone(app.AvatarColors)
 	buddies[0], buddies[1] = buddies[1], buddies[0]
 	colors[0], colors[1] = colors[1], colors[0]
-	cases := browserAgeStarCases()
-	cases[0].Stars++
 	for name, changed := range map[string]any{
 		"AVATAR_BUDDIES": buddies,
 		"AVATAR_COLORS":  colors,
-		"AGE_STAR_CASES": cases,
 	} {
 		t.Run(name, func(t *testing.T) {
 			prefix := "export const " + name + " = "
