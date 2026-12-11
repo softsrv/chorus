@@ -134,14 +134,8 @@ func (s *ComboService) Create(ctx context.Context, userID, householdID uuid.UUID
 		return Combo{}, fmt.Errorf("create combo: %w", err)
 	}
 
-	for _, qid := range v.questIDs {
-		if err := qtx.InsertComboQuest(ctx, db.InsertComboQuestParams{
-			HouseholdID: householdID,
-			ComboID:     cid,
-			QuestID:     qid,
-		}); err != nil {
-			return Combo{}, fmt.Errorf("insert combo quest: %w", err)
-		}
+	if err := insertComboQuests(ctx, qtx, householdID, cid, v.questIDs); err != nil {
+		return Combo{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -197,14 +191,8 @@ func (s *ComboService) Update(ctx context.Context, userID, householdID, comboID 
 		return Combo{}, fmt.Errorf("delete combo quests: %w", err)
 	}
 
-	for _, qid := range v.questIDs {
-		if err := qtx.InsertComboQuest(ctx, db.InsertComboQuestParams{
-			HouseholdID: householdID,
-			ComboID:     comboID,
-			QuestID:     qid,
-		}); err != nil {
-			return Combo{}, fmt.Errorf("insert combo quest: %w", err)
-		}
+	if err := insertComboQuests(ctx, qtx, householdID, comboID, v.questIDs); err != nil {
+		return Combo{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -212,6 +200,27 @@ func (s *ComboService) Update(ctx context.Context, userID, householdID, comboID 
 	}
 
 	return Combo{Combo: combo, QuestIDs: v.questIDs}, nil
+}
+
+func insertComboQuests(ctx context.Context, qtx *db.Queries, householdID, comboID uuid.UUID, questIDs []uuid.UUID) error {
+	for _, qid := range questIDs {
+		if err := qtx.InsertComboQuest(ctx, db.InsertComboQuestParams{
+			HouseholdID: householdID,
+			ComboID:     comboID,
+			QuestID:     qid,
+		}); err != nil {
+			return comboQuestInsertError(err)
+		}
+	}
+	return nil
+}
+
+func comboQuestInsertError(err error) error {
+	// A quest may have been deleted since the count validated its ID.
+	if isForeignKeyViolation(err) {
+		return ErrNotFound
+	}
+	return fmt.Errorf("insert combo quest: %w", err)
 }
 
 // Delete removes a combo from the household. Awards already paid are kept: the
