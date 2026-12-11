@@ -78,17 +78,33 @@ export async function api(method, path, body, { headers } = {}) {
   }
 }
 
-export function publicApi(method, path, body) {
-  return request(method, path, body, {});
+export function publicApi(method, path, body, { signal } = {}) {
+  return request(method, path, body, { signal });
 }
 
-async function request(method, path, body, { auth = false, headers: extra = {} }) {
+export async function authConfig() {
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Auth configuration request timed out.'));
+      controller.abort();
+    }, 3000);
+  });
+  try {
+    return await Promise.race([publicApi('GET', '/auth/config', undefined, { signal: controller.signal }), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function request(method, path, body, { auth = false, headers: extra = {}, signal }) {
   const headers = { ...extra, Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (auth && accessToken) headers.Authorization = `Bearer ${accessToken}`;
   let res;
   try {
-    res = await fetch(`/api/v1${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    res = await fetch(`/api/v1${path}`, { method, headers, signal, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
     throw new ApiError(0, { message: "We couldn't reach QuestParty. Check your connection and try again." });
   }

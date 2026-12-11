@@ -13,10 +13,8 @@ var (
 	ErrPasswordTooLong  = errors.New("password is too long")
 )
 
-// maxPasswordBytes is the effective ceiling imposed by bcrypt, which silently
-// truncates any input beyond 72 bytes. We reject longer passwords outright so
-// that the bytes a user types are the bytes that actually protect the account.
-const maxPasswordBytes = 72
+// MaxPasswordBytes is the maximum input bcrypt can use in full.
+const MaxPasswordBytes = 72
 
 // NormalizeEmail lowercases and trims an email address.
 func NormalizeEmail(email string) string {
@@ -31,15 +29,13 @@ func ValidateEmail(email string) error {
 	return nil
 }
 
-// ValidatePassword checks the password meets minimum requirements.
+// ValidatePassword checks the configured minimum and bcrypt maximum in bytes.
 func ValidatePassword(password string, minLength int) error {
 	if len(password) < minLength {
-		return fmt.Errorf("%w: minimum %d characters", ErrPasswordTooShort, minLength)
+		return fmt.Errorf("%w: minimum %d bytes", ErrPasswordTooShort, minLength)
 	}
-	// bcrypt truncates silently at 72 bytes; reject anything longer so the user
-	// isn't lulled into thinking a long passphrase is fully protecting them.
-	if len(password) > maxPasswordBytes {
-		return fmt.Errorf("%w: maximum %d bytes", ErrPasswordTooLong, maxPasswordBytes)
+	if len(password) > MaxPasswordBytes {
+		return fmt.Errorf("%w: maximum %d bytes", ErrPasswordTooLong, MaxPasswordBytes)
 	}
 	// Passphrases are encouraged up to the bcrypt limit.
 	// No complexity requirements — length > complexity for user-chosen passwords.

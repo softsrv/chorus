@@ -159,9 +159,10 @@ func signIDWith(t *testing.T, key *rsa.PrivateKey, claims jwt.MapClaims) string 
 // sign-in; clientIDs are the accepted audiences (web first); calendar wires a
 // Google Calendar service so config reports it on.
 type googleOpts struct {
-	keys      *fakeGoogleKeys
-	clientIDs []string
-	calendar  bool
+	keys              *fakeGoogleKeys
+	clientIDs         []string
+	calendar          bool
+	passwordMinLength int // zero uses the usual test minimum
 }
 
 // newGoogleTestServer is newTestServer with Google sign-in wired to the fake
@@ -180,9 +181,13 @@ func newGoogleTestServer(t *testing.T, opts googleOpts) *testServer {
 
 	q := db.New(pool)
 	mail := &mailbox{text: map[string]string{}}
+	passwordMinLength := opts.passwordMinLength
+	if passwordMinLength == 0 {
+		passwordMinLength = 8
+	}
 	authSvc := app.NewAuthService(q, pool, mail, app.AuthServiceConfig{
 		JWTSecret: secret, AccessExpiry: 15 * time.Minute, RefreshExpiry: 24 * time.Hour,
-		BCryptCost: 4, PasswordMinLen: 8, AppBaseURL: "http://chorus.test", AppName: "QuestParty",
+		BCryptCost: 4, PasswordMinLen: passwordMinLength, AppBaseURL: "http://chorus.test", AppName: "QuestParty",
 	})
 	cleanupAuthEmail(t, authSvc)
 
@@ -730,12 +735,14 @@ func TestGoogle_DisabledAndConfig(t *testing.T) {
 	// other Google endpoint) is rerouted to the fake key server, so a
 	// disabled path that contacted Google moves keys.hits.
 	restoreEgress := routeEgressTo(t, keys.srv.URL)
-	off := newGoogleTestServer(t, googleOpts{})
+	const passwordMinLength = 13
+	off := newGoogleTestServer(t, googleOpts{passwordMinLength: passwordMinLength})
 
 	type authConfig struct {
-		GoogleSignIn   bool   `json:"google_sign_in"`
-		GoogleCalendar bool   `json:"google_calendar"`
-		GoogleClientID string `json:"google_client_id"`
+		GoogleSignIn      bool   `json:"google_sign_in"`
+		GoogleCalendar    bool   `json:"google_calendar"`
+		GoogleClientID    string `json:"google_client_id"`
+		PasswordMinLength int    `json:"password_min_length"`
 	}
 	readConfig := func(s *testServer) (authConfig, string) {
 		status, _, raw := s.get("/api/v1/auth/config")
@@ -749,8 +756,8 @@ func TestGoogle_DisabledAndConfig(t *testing.T) {
 		return c, raw
 	}
 
-	if c, raw := readConfig(off); c != (authConfig{}) {
-		t.Errorf("disabled config = %s, want sign-in and calendar off, no client id", raw)
+	if c, raw := readConfig(off); c != (authConfig{PasswordMinLength: passwordMinLength}) {
+		t.Errorf("disabled config = %s, want sign-in and calendar off, no client id, password minimum %d", raw, passwordMinLength)
 	}
 	var e apiError
 	token := signID(t, idClaims("sub-"+uuid.NewString(), "off-"+uuid.NewString()[:8]+"@example.com"))
@@ -780,13 +787,13 @@ func TestGoogle_DisabledAndConfig(t *testing.T) {
 	keys.hits.Store(0)
 
 	all := []string{webClientID, iosClientID, androidClientID}
-	on := newGoogleTestServer(t, googleOpts{keys: keys, clientIDs: all})
-	if c, raw := readConfig(on); c != (authConfig{GoogleSignIn: true, GoogleClientID: webClientID}) {
+	on := newGoogleTestServer(t, googleOpts{keys: keys, clientIDs: all, passwordMinLength: passwordMinLength})
+	if c, raw := readConfig(on); c != (authConfig{GoogleSignIn: true, GoogleClientID: webClientID, PasswordMinLength: passwordMinLength}) {
 		t.Errorf("enabled config without calendar = %s", raw)
 	}
-	cal := newGoogleTestServer(t, googleOpts{keys: keys, clientIDs: all, calendar: true})
+	cal := newGoogleTestServer(t, googleOpts{keys: keys, clientIDs: all, calendar: true, passwordMinLength: passwordMinLength})
 	c, raw := readConfig(cal)
-	if c != (authConfig{GoogleSignIn: true, GoogleCalendar: true, GoogleClientID: webClientID}) {
+	if c != (authConfig{GoogleSignIn: true, GoogleCalendar: true, GoogleClientID: webClientID, PasswordMinLength: passwordMinLength}) {
 		t.Errorf("enabled config with calendar = %s", raw)
 	}
 	for _, secretish := range []string{fakeSecret, iosClientID, androidClientID} {

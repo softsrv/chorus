@@ -79,6 +79,39 @@ func TestAPI_EndToEnd(t *testing.T) {
 	s.expect(http.StatusOK, "GET", hp+"/quests?limit=100", parent.AccessToken, nil, nil)
 	s.expect(http.StatusUnprocessableEntity, "GET", hp+"/quests?limit=101", parent.AccessToken, nil, nil)
 	s.expect(http.StatusUnprocessableEntity, "GET", hp+"/quests?limit=0", parent.AccessToken, nil, nil)
+
+	// Add 48 more rows without consuming the PIN-gated write budget of the
+	// rest of this end-to-end test. Distinct timestamps pin the final row.
+	for i := range 48 {
+		if _, err := s.pool.Exec(t.Context(), `INSERT INTO household_quests (id, household_id, name, created_at)
+			VALUES ($1, $2, $3, NOW() + $4::integer * INTERVAL '1 second')`,
+			uuid.New(), h.ID, fmt.Sprintf("pagination fixture %d", i), i+1); err != nil {
+			t.Fatalf("seed quest pagination fixture %d: %v", i, err)
+		}
+	}
+	s.expect(http.StatusOK, "GET", hp+"/quests", parent.AccessToken, nil, &page)
+	if len(page.Items) != 50 || page.NextOffset == nil || *page.NextOffset != 50 || page.Items[0]["name"] != "quest 0" {
+		t.Fatalf("default page did not begin at quest 0 with 50 items and next_offset 50: %+v", page)
+	}
+	s.expect(http.StatusOK, "GET", hp+"/quests?offset=50", parent.AccessToken, nil, &page)
+	if len(page.Items) != 1 || page.NextOffset != nil || page.Items[0]["name"] != "pagination fixture 47" {
+		t.Fatalf("last page: %+v, want final quest and no next offset", page)
+	}
+	s.expect(http.StatusOK, "GET", hp+"/quests?offset=2147483547", parent.AccessToken, nil, &page)
+	if page.Items == nil || len(page.Items) != 0 || page.NextOffset != nil {
+		t.Fatalf("maximum offset: %+v, want empty page", page)
+	}
+	for _, query := range []string{"offset=-1", "offset=2147483548", "offset=bad"} {
+		var badPage apiError
+		s.expect(http.StatusUnprocessableEntity, "GET", hp+"/quests?"+query, parent.AccessToken, nil, &badPage)
+		if fields := badPage.Error.Fields; len(fields) != 1 || fields["offset"] == "" {
+			t.Errorf("?%s: fields %v, want only offset", query, fields)
+		}
+	}
+	// Remove the additional fixtures without consuming the write budget.
+	if _, err := s.pool.Exec(t.Context(), `DELETE FROM household_quests WHERE household_id = $1 AND name LIKE 'pagination fixture %'`, h.ID); err != nil {
+		t.Fatalf("remove extra quest pagination fixtures: %v", err)
+	}
 	// Clear them so the CRUD checks below start from an empty list.
 	var cleanup struct {
 		Items []struct {

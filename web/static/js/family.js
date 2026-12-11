@@ -1,7 +1,10 @@
 import { api, ApiError } from './api.js';
 import { state } from './state.js';
 import { action, alertBox, card, el, fmtDay, form, showError, logClientError } from './dom.js';
-import { adminPinLocked, adminRequest, checkPin, clearAdminPin, confirmClick, isAdminPinError, managementUnlocked, pinFailure, pinForm, unlockAdmin } from './household.js';
+import { adminPinLocked, adminRequest, clearAdminPin, confirmClick, isAdminPinError, managementUnlocked, pinFailure, pinForm, unlockAdmin } from './household.js';
+import { MAX_PAGE_SIZE } from './household.js';
+import { PIN_DIGITS } from './household.js';
+import { checkPin } from './household.js';
 import { pointsHistoryTable, rewardHistoryTable } from './quests.js';
 
 // renders numbers the paints of each tab root. Every familyTab call and every
@@ -193,7 +196,7 @@ async function renderFamily(h, $root, run) {
     const [content, rewardContent, scheduleContent, scheduledContent, upcomingContent] = await Promise.all([
       load(() => adminRequest('GET', `/households/${h.id}/family-members/${m.id}/points-history`), 'points history', 'family_points_history', (items) => pointsHistoryTable(items, 'No points history yet.', { adminLabel: '(admin adjustment)' })),
       load(() => adminRequest('GET', `/households/${h.id}/family-members/${m.id}/reward-history`), 'reward history', 'family_reward_history', (items) => rewardHistoryTable(items)),
-      load(() => adminRequest('GET', `/households/${h.id}/quests?limit=100`), 'quests', 'schedule_quest_options', (items) => scheduleQuestForm(m, view, items || [])),
+      load(() => adminRequest('GET', `/households/${h.id}/quests?limit=${MAX_PAGE_SIZE}`), 'quests', 'schedule_quest_options', (items) => scheduleQuestForm(m, view, items || [])),
       load(() => adminRequest('GET', `/households/${h.id}/quest-schedules`), 'scheduled quests', 'scheduled_quests', (items) => scheduledList(m, view, (items || []).filter((s) => s.member_id === m.id))),
       load(() => adminRequest('GET', `/households/${h.id}/family-members/${m.id}/upcoming-quests`), 'upcoming quests', 'family_upcoming_quests', (items) => upcomingList(items || [])),
     ]);
@@ -401,7 +404,7 @@ async function renderFamily(h, $root, run) {
   const addForm = form({
     fields: [
       { name: 'name', label: 'Name', required: true },
-      { name: 'pin', label: 'PIN (optional, 4 digits)', type: 'password', autocomplete: 'off' },
+      { name: 'pin', label: `PIN (optional, ${PIN_DIGITS} digits)`, type: 'password', autocomplete: 'off' },
     ],
     submit: 'Add member', inline: true,
     onSubmit: async (v) => {

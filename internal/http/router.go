@@ -91,7 +91,7 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 		vacationSvc = app.NewVacationService(cfg.Queries, cfg.Pool)
 	}
 	vacationH := handlers.NewVacationHandler(vacationSvc)
-	googleH := handlers.NewGoogleHandler(cfg.GoogleSignIn, cfg.GoogleCalendar != nil, cfg.TrustedProxyCount)
+	googleH := handlers.NewGoogleHandler(cfg.GoogleSignIn, cfg.GoogleCalendar != nil, cfg.TrustedProxyCount, cfg.AuthSvc.PasswordMinLength())
 	calendarH := handlers.NewGoogleCalendarHandler(cfg.GoogleCalendar)
 
 	// ── Rate limiters ─────────────────────────────────────────────────────────

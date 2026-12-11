@@ -402,6 +402,39 @@ func TestIntegration_RewardRedemption(t *testing.T) {
 	})
 }
 
+func TestIntegration_RewardHistoryPaging(t *testing.T) {
+	w := newRedeemWorld(t, "rewardpaging")
+	member := w.member("Hal", 101)
+	reward := w.reward("Game time", 1)
+	var newestFirst [101]uuid.UUID
+	for i := range newestFirst {
+		approved, _, err := w.rewards.Approve(w.ctx, w.admin, w.h.ID, w.request(member, reward).ID, "")
+		if err != nil {
+			t.Fatalf("Approve request %d: %v", i, err)
+		}
+		// Pin distinct approval times so the expected slice is independent of
+		// the clock and of the IDs the service happens to generate.
+		if _, err := w.pool.Exec(w.ctx, `UPDATE reward_redemptions SET decided_at = $1 WHERE household_id = $2 AND id = $3`,
+			time.Date(2026, 11, 18, 10, i, 0, 0, time.UTC), w.h.ID, approved.ID); err != nil {
+			t.Fatalf("pin decided_at: %v", err)
+		}
+		newestFirst[len(newestFirst)-1-i] = approved.ID
+	}
+	for _, tc := range directHistoryPages {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := w.rewards.RewardHistory(w.ctx, w.admin, w.h.ID, member.ID, "1234", "", tc.limit, tc.offset)
+			if err != nil || len(rows) != tc.count {
+				t.Fatalf("RewardHistory: got %d rows, err %v; want %d rows", len(rows), err, tc.count)
+			}
+			for i, row := range rows {
+				if want := newestFirst[tc.start+i]; row.ID != want {
+					t.Fatalf("row %d: ID %v, want %v", i, row.ID, want)
+				}
+			}
+		})
+	}
+}
+
 // TestIntegration_RewardHistory covers RewardHistory at the service against
 // Postgres: requests approved through Approve come back with the snapshotted
 // description and cost and their decided_at, newest approval first (ties by

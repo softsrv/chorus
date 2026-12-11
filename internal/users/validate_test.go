@@ -78,6 +78,10 @@ func TestValidatePassword(t *testing.T) {
 		{"empty", "", 8, true},
 		{"exactly 72 bytes ok", strings.Repeat("a", 72), 8, false},
 		{"73 bytes rejected", strings.Repeat("a", 73), 8, true},
+		{"multibyte below configured minimum", strings.Repeat("é", 6), 13, true},
+		{"multibyte at configured minimum", strings.Repeat("é", 6) + "a", 13, false},
+		{"multibyte at bcrypt maximum", strings.Repeat("é", 36), 13, false},
+		{"multibyte above bcrypt maximum", strings.Repeat("é", 36) + "a", 13, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -140,6 +140,8 @@ func renderAPIContract(fields []string) ([]byte, error) {
 	}{
 		{"AVATAR_BUDDIES", app.AvatarBuddies},
 		{"AVATAR_COLORS", app.AvatarColors},
+		{"AGE_STARS_HINT", app.AgeStarsHint()},
+		{"AGE_COMBO_BONUS_HINT", app.AgeComboBonusHint()},
 	} {
 		value, err := json.Marshal(export.value)
 		if err != nil {
@@ -152,6 +154,9 @@ func renderAPIContract(fields []string) ([]byte, error) {
 
 func browserFormLimits() map[string]int {
 	return map[string]int{
+		"MAX_PAGE_SIZE":                    app.MaxPageSize,
+		"MAX_PASSWORD_BYTES":               app.MaxPasswordBytes,
+		"PIN_DIGITS":                       app.PinDigits,
 		"MIN_MEMBER_NAME_RUNES":            app.MinMemberNameRunes,
 		"MAX_MEMBER_NAME_RUNES":            app.MaxMemberNameRunes,
 		"MIN_DISPLAY_NAME_RUNES":           app.MinDisplayNameRunes,
@@ -221,7 +226,65 @@ func TestAPIContractAvatarVerification(t *testing.T) {
 	}
 }
 
+func TestAPIContractAgeStarsHintVerification(t *testing.T) {
+	original, err := os.ReadFile(contractModulePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(original, []byte("AGE_STAR_CASES")) {
+		t.Fatal("the generated contract must not restore AGE_STAR_CASES")
+	}
+	for name, owner := range map[string]string{
+		"AGE_STARS_HINT":       app.AgeStarsHint(),
+		"AGE_COMBO_BONUS_HINT": app.AgeComboBonusHint(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			export := "export const " + name + " = "
+			before, rest, found := strings.Cut(string(original), export)
+			value, after, terminated := strings.Cut(rest, ";\n")
+			if !found || !terminated {
+				t.Fatalf("checked-in contract has no complete %s export", name)
+			}
+			var hint string
+			if err := json.Unmarshal([]byte(value), &hint); err != nil {
+				t.Fatal(err)
+			}
+			if hint != owner {
+				t.Fatalf("%s = %q, want %q", name, hint, owner)
+			}
+			changed, err := json.Marshal(hint + " Stale.")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for stale, contents := range map[string]string{
+				"changed hint":   before + export + string(changed) + ";\n" + after,
+				"missing export": before + after,
+			} {
+				t.Run(stale, func(t *testing.T) {
+					path := filepath.Join(t.TempDir(), "contract.gen.js")
+					if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := checkAPIContract(os.DirFS("."), path, false); err == nil || !strings.Contains(err.Error(), "is stale") {
+						t.Fatalf("stale %s: got %v, want a stale error", name, err)
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestAPIContractLimitVerification(t *testing.T) {
+	for key, want := range map[string]int{
+		"MAX_MEMBER_NAME_RUNES": app.MaxMemberNameRunes,
+		"MAX_PAGE_SIZE":         app.MaxPageSize,
+	} {
+		t.Run(key, func(t *testing.T) { verifyAPIContractLimit(t, key, want) })
+	}
+}
+
+func verifyAPIContractLimit(t *testing.T, key string, want int) {
+	t.Helper()
 	sources := os.DirFS(".")
 	original, err := os.ReadFile(contractModulePath)
 	if err != nil {
@@ -240,9 +303,8 @@ func TestAPIContractLimitVerification(t *testing.T) {
 	if err := json.Unmarshal([]byte(object), &edited); err != nil {
 		t.Fatal(err)
 	}
-	const key = "MAX_MEMBER_NAME_RUNES"
-	if edited[key] != app.MaxMemberNameRunes {
-		t.Fatalf("LIMITS.%s = %d, want %d", key, edited[key], app.MaxMemberNameRunes)
+	if edited[key] != want {
+		t.Fatalf("LIMITS.%s = %d, want %d", key, edited[key], want)
 	}
 	edited[key]++
 	changed, err := json.MarshalIndent(edited, "", "  ")

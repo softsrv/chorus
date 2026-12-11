@@ -2,6 +2,7 @@ import { api, ApiError } from './api.js';
 import { state } from './state.js';
 import { action, alertBox, card, el, fmtDate, fmtDay, form, showError, logClientError } from './dom.js';
 import { activeMemberAction, adminRequest, confirmClick, isAdminPinError, managementUnlocked, managementVisible, memberActionFailed, pinForm, unlockAdmin } from './household.js';
+import { MAX_PAGE_SIZE } from './household.js';
 
 // Quest list partitions come only from the server's fields: available says the
 // quest is in the pool, claimed_by says who holds it. A marked-done chore has
@@ -71,7 +72,7 @@ export async function questsTab(h, $root, notice = null) {
   const member = state.activeMember; // the view this render is for; a later pick makes it stale
 
   const [page, library, family] = await Promise.all([
-    api('GET', `/households/${h.id}/quests?limit=100`),
+    api('GET', `/households/${h.id}/quests?limit=${MAX_PAGE_SIZE}`),
     api('GET', '/quest-library'),
     api('GET', `/households/${h.id}/family-members`),
   ]);
@@ -103,7 +104,7 @@ async function loadCombosData(h, firstPage) {
     let next = firstPage.next_offset;
     for (let pages = 1; next !== null && next !== undefined; pages += 1) {
       if (pages >= 1000) throw new Error('Too many quest pages.');
-      const more = await api('GET', `/households/${h.id}/quests?limit=100&offset=${next}`);
+      const more = await api('GET', `/households/${h.id}/quests?limit=${MAX_PAGE_SIZE}&offset=${next}`);
       all.push(...(more.items || []));
       next = more.next_offset;
     }
@@ -640,7 +641,7 @@ function manageQuestsCard(h, quests, library, page, rerender) {
     rows.length
       ? el('ul', {}, rows)
       : el('p', { class: 'opacity-70 py-2', text: 'No quests yet. Add one below or browse the library.' }),
-    page.next_offset !== null && page.next_offset !== undefined && el('p', { class: 'text-xs opacity-60', text: 'Showing the first 100.' }),
+    page.next_offset !== null && page.next_offset !== undefined && el('p', { class: 'text-xs opacity-60', text: `Showing the first ${MAX_PAGE_SIZE}.` }),
     addForm && el('div', { class: 'divider my-0' }),
     addForm,
     el('div', { class: 'divider my-0' }),
