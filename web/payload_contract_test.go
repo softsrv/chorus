@@ -102,6 +102,12 @@ func browserPayloadExportObject(src, name string) (map[string]json.RawMessage, e
 	if err != nil {
 		return nil, err
 	}
+	// The generator writes a JS trailing comma after the final export row.
+	// Allow it only at the outer boundary; rows and type objects are JSON.
+	if body, ok := strings.CutSuffix(strings.TrimSpace(value), "}"); ok {
+		body = strings.TrimRight(body, " \t\r\n")
+		value = strings.TrimSuffix(body, ",") + "}"
+	}
 	entries, err := browserPayloadObject(value)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
@@ -298,6 +304,7 @@ func TestBrowserPayloadsRejectBadCatalog(t *testing.T) {
 		{"missing types", "export const API_TYPES = ", "export const RENAMED_TYPES = ", "missing API_TYPES export"},
 		{"malformed routes", "export const API_ROUTES = {", "export const API_ROUTES = [", "API_ROUTES: expected a JSON object"},
 		{"malformed types", "export const API_TYPES = {", "export const API_TYPES = [", "API_TYPES: expected a JSON object"},
+		{"trailing comma inside route row", reward, strings.Replace(reward, "},", ",},", 1), "API_ROUTES: expected a JSON object"},
 		{"missing request descriptor", reward, strings.Replace(reward, `"request":"@rewardRequest",`, "", 1), "missing request descriptor"},
 		{"malformed request descriptor", reward, strings.Replace(reward, `"@rewardRequest"`, `[]`, 1), "invalid request descriptor"},
 		{"dangling request type", reward, strings.Replace(reward, "@rewardRequest", "@unknownRewardRequest", 1), `unknown request type "@unknownRewardRequest"`},
