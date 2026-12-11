@@ -8,144 +8,30 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, loadApp, settle, walk, buttons, click, submit, sectionNode, captureConsoleErrors,
+  loadApp, settle, walk, buttons, click, submit, sectionNode, captureConsoleErrors,
 } from './harness.mjs';
+import { H, HP, err, setupFamily } from './family-test-setup.mjs';
 import * as withHistory from './fixtures/family-member-history.fixture.mjs';
 import * as noHistory from './fixtures/family-member-no-history.fixture.mjs';
 import * as adminAdjustment from './fixtures/family-member-admin-adjustment.fixture.mjs';
 import * as overRemoval from './fixtures/family-member-over-removal.fixture.mjs';
 
-import { LIMITS } from '../static/js/contract.gen.js';
-
-const H = 'h1';
-const HP = `/households/${H}`;
-
 let env;
 let srv;
 let calls;
-
-const err = (status, code, message = code) => [status, { error: { code, message } }];
-
-function routes() {
-  const r = {
-    'POST /auth/refresh': () => [200, {
-      access_token: 'at', refresh_token: 'rt',
-      user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
-    }],
-    'GET /households': () => [200, { items: [{ id: H, name: 'Home', timezone: 'UTC', role: 'admin' }] }],
-    [`GET ${HP}/admin-pin`]: () => [200, { set: srv.adminPinSet }],
-    [`POST ${HP}/admin-pin/verify`]: (q) => (q.body.pin === srv.adminPin ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.')),
-    [`GET ${HP}/quests`]: () => [200, { items: srv.quests, next_offset: null }],
-    [`GET ${HP}/combos`]: () => [200, { items: [] }],
-    'GET /quest-library': () => [200, { items: [] }],
-    [`GET ${HP}/quests/pending`]: () => [200, { items: [] }],
-    [`GET ${HP}/reward-redemptions/pending`]: () => [200, { items: [] }],
-    [`GET ${HP}/family-members`]: () => [200, { items: srv.members }],
-    [`GET ${HP}/family-members/birthdays`]: () => srv.birthdays(),
-    [`GET ${HP}/quest-schedules`]: (q) => srv.listSchedules(q),
-    [`POST ${HP}/quest-schedules`]: (q) => srv.createSchedule(q),
-    [`GET ${HP}/vacations`]: (q) => srv.listVacations(q),
-    [`POST ${HP}/vacations`]: (q) => srv.createVacation(q),
-  };
-  for (const s of srv.schedules) {
-    r[`DELETE ${HP}/quest-schedules/${s.id}`] = (q) => srv.deleteSchedule(q, s);
-  }
-  for (const v of srv.vacations) {
-    r[`DELETE ${HP}/vacations/${v.id}`] = (q) => srv.deleteVacation(q, v);
-  }
-  for (const m of srv.members) {
-    r[`GET ${HP}/family-members/${m.id}/points-history`] = (q) => srv.history(q, m);
-    r[`GET ${HP}/family-members/${m.id}/reward-history`] = (q) => srv.rewardHistory(q, m);
-    r[`GET ${HP}/family-members/${m.id}/upcoming-quests`] = (q) => srv.upcoming(q, m);
-    r[`POST ${HP}/family-members/${m.id}/points-adjustments`] = (q) => srv.adjust(q, m);
-    r[`POST ${HP}/family-members/${m.id}/verify`] = (q) => ((q.body.pin || '') === '' && !m.has_pin ? [204, null] : err(403, 'wrong_pin'));
-  }
-  return r;
-}
+let openFamily;
 
 beforeEach(() => {
-  env = installBrowser();
-  sessionStorage.setItem('chorus.refresh_token', 'rt');
-  srv = {
-    adminPinSet: false,
-    adminPin: '9999',
-    members: withHistory.members,
-    birthdays: () => [200, { items: [] }],
-    history: (_, m) => [200, { items: srv.fixture.pointsHistory[m.id] }],
-    rewardHistory: () => [200, { items: [] }],
-    adjust: () => err(500, 'unexpected', 'no adjust stub'),
-    fixture: withHistory,
-    // Scheduled quests: the household's quests for the Quest select, and the
-    // household's schedules (every member's; the view filters to its member).
-    quests: [],
-    schedules: [],
-    listSchedules: () => [200, { items: srv.schedules }],
-    createSchedule: () => err(500, 'unexpected', 'no schedule stub'),
-    deleteSchedule: (_, s) => { srv.schedules = srv.schedules.filter((x) => x !== s); return [204, null]; },
-    // The viewed member's upcoming scheduled quests (soonest first).
-    upcoming: () => [200, { items: [] }],
-    // The household's vacations (admin-PIN gated), as the API lists them.
-    vacations: [],
-    listVacations: () => [200, { items: srv.vacations }],
-    createVacation: () => err(500, 'unexpected', 'no vacation stub'),
-    deleteVacation: (_, v) => { srv.vacations = srv.vacations.filter((x) => x !== v); return [204, null]; },
-  };
-  calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  ({ env, srv, calls, openFamily } = setupFamily());
 });
 
 const use = (fixture) => { srv.fixture = fixture; srv.members = fixture.members; };
 const text = () => env.$app.textContent;
-const openFamily = async () => {
-  await click(walk(env.$app).find((n) => n.tagName === 'A' && n.textContent === 'Family'));
-  await settle();
-};
 const unlock = async (pin) => {
   const $pin = walk(env.$app).find((n) => n.tagName === 'INPUT' && n.name === 'pin');
   $pin.value = pin;
   await submit($pin.parentNode.parentNode);
 };
-test('dev PIN forms use the generated digit count and keep member creation optional', async () => {
-  const path = `${HP}/family-members/${srv.members[0].id}/pin`;
-  calls = installFetch({
-    ...routes(),
-    [`PUT ${path}`]: () => [204, null],
-    [`POST ${HP}/family-members`]: ({ body }) => [201, { ...body, id: 'm-new', has_pin: false, points: 0 }],
-  });
-  await loadApp();
-  await openFamily();
-  const digits = LIMITS.PIN_DIGITS;
-  const exact = '7'.repeat(digits);
-  const setter = buttons(env.$app, 'Change PIN')[0];
-  assert.ok(setter);
-  await click(setter);
-  const pinFields = () => walk(env.$app).filter((n) => n.tagName === 'INPUT' && n.name === 'pin');
-  const required = pinFields().find((n) => n.getAttribute('placeholder') === `${digits} digits`);
-  assert.ok(required?.required);
-  const optional = pinFields().find((n) => n.parentNode.textContent.includes(`PIN (optional, ${digits} digits)`));
-  assert.ok(optional && !optional.required);
-  const memberWrites = () => calls.filter((c) => c.method === 'PUT' && c.path.endsWith('/pin'));
-  for (const invalid of [exact.slice(1), `${exact}7`, '７'.repeat(digits)]) {
-    required.value = invalid;
-    await submit(required.parentNode.parentNode);
-    assert.ok(required.parentNode.textContent.includes(`must be exactly ${digits} digits`));
-    assert.deepEqual(memberWrites(), []);
-  }
-  required.value = exact;
-  await submit(required.parentNode.parentNode);
-  await settle();
-  assert.deepEqual(memberWrites().map((c) => c.body), [{ pin: exact }]);
-  const blank = pinFields().find((n) => n.parentNode.textContent.includes(`PIN (optional, ${digits} digits)`));
-  const addForm = blank.parentNode.parentNode;
-  walk(addForm).find((n) => n.name === 'name').value = 'New kid';
-  const adds = () => calls.filter((c) => c.method === 'POST' && c.path === `${HP}/family-members`).map((c) => c.body);
-  blank.value = '７'.repeat(digits);
-  await submit(addForm);
-  assert.ok(blank.parentNode.textContent.includes(`must be exactly ${digits} digits`));
-  assert.deepEqual(adds(), []);
-  blank.value = '';
-  await submit(addForm);
-  assert.deepEqual(adds(), [{ name: 'New kid' }]);
-});
 
 const historyCalls = (id) => calls.filter((c) => c.method === 'GET' && c.path === `${HP}/family-members/${id}/points-history`);
 const h3s = () => walk(env.$app).filter((n) => n.tagName === 'H3' && !['New household', 'Admin PIN', 'Vacations'].includes(n.textContent)).map((n) => n.textContent);
