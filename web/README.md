@@ -41,7 +41,9 @@ field. The default Go test suite runs this check in CI for both clients.
 The guard checks lowercase snake_case dotted and optional selectors and
 explicit `key:` or `'key':` spellings. In both `api.js` files it also checks
 selectors on the `t`, `body` and `data` receivers for token and error fields.
-This is a spelling inventory, not an endpoint schema: it does not check
+This is a spelling inventory; the per-route request and response types are
+in `API_ROUTES` and `API_TYPES` (see "API route table"), which this guard does
+not read. It does not check
 computed keys, shorthand properties, escaped spellings, other single-word
 names or test fixtures. Open validation map lookups are not wire declarations;
 any exception for an explicit access or client-only key is tied to its file
@@ -74,6 +76,23 @@ member chains (optionally URL encoded) as ID segments.
 Literal segments must match literal Go segments: catch-alls, redirects and ID
 wildcards cannot stand in for an endpoint. This is a source check of named
 calls, not general JavaScript data-flow analysis or a test of authentication.
+
+## API route table
+
+`contract.gen.js` also exports `API_ROUTES` and `API_TYPES`, generated last
+(after `API_FIELDS`, `LIMITS` and the avatar lists) from the Go route table
+`handlers.APIRoutes` (`internal/http/handlers/route_table.go`), the one owner
+of each route's request and response wire types. `API_ROUTES` maps each
+`"METHOD /api/v1/..."` pattern, with the router's wildcard names, to the
+request and response types of that route (`null` for no body); `API_TYPES`
+spells each named type's fields. A field key ends in `?` when it is tagged
+omitempty or omitzero. A `json.RawMessage` field takes its type from the
+declared table `rawFieldTypes`
+(`internal/http/handlers/contract_raw_test.go`), and an undeclared raw field
+fails generation. Regenerate with the command under "API field spellings".
+`go test ./web -run '^TestBrowserContractExportOrder|^TestBrowserAPITypeKeys'`
+pins the export order and that every `API_TYPES` key is an `API_FIELDS`
+spelling.
 
 ## Form limits
 
