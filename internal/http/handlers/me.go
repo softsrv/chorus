@@ -41,7 +41,7 @@ func (h *MeHandler) Get(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(r.Context(), w, http.StatusOK, toUser(user))
 }
 
-// updateProfileRequest is the PATCH /me body.
+// updateProfileRequest is the PUT /me body.
 type updateProfileRequest struct {
 	DisplayName string `json:"display_name"`
 }

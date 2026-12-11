@@ -236,17 +236,53 @@ type wireWalk struct {
 	src       *handlerSources
 	decoded   map[string]bool
 	responded map[string]bool
+	noContent bool // a respond.NoContent call was seen: an observed 204
 	problems  []string
 	visited   map[*ast.FuncDecl]bool
 }
 
-// visit reads fn's calls. Decodes are followed through package-level helpers
-// (decodeQuestAction, decodeEmptyBody) and the receiver's own methods
-// (memberAction). Responses are read only in the handler and its receiver's
-// methods: a package-level helper such as writeError answers with the error
-// envelope, which no route declares. A call through a field (h.svc.List) is
-// never a call on the receiver, even when a method has the same name.
-func (w *wireWalk) visit(fn *ast.FuncDecl, collect bool) {
+// errorStatuses are the net/http status names of 4xx and 5xx answers: the
+// only statuses an error envelope may be written with and still be left out
+// of the route table.
+var errorStatuses = map[string]bool{
+	"StatusBadRequest": true, "StatusUnauthorized": true, "StatusPaymentRequired": true, "StatusForbidden": true,
+	"StatusNotFound": true, "StatusMethodNotAllowed": true, "StatusNotAcceptable": true, "StatusProxyAuthRequired": true,
+	"StatusRequestTimeout": true, "StatusConflict": true, "StatusGone": true, "StatusLengthRequired": true,
+	"StatusPreconditionFailed": true, "StatusRequestEntityTooLarge": true, "StatusRequestURITooLong": true,
+	"StatusUnsupportedMediaType": true, "StatusRequestedRangeNotSatisfiable": true, "StatusExpectationFailed": true,
+	"StatusTeapot": true, "StatusMisdirectedRequest": true, "StatusUnprocessableEntity": true, "StatusLocked": true,
+	"StatusFailedDependency": true, "StatusTooEarly": true, "StatusUpgradeRequired": true, "StatusPreconditionRequired": true,
+	"StatusTooManyRequests": true, "StatusRequestHeaderFieldsTooLarge": true, "StatusUnavailableForLegalReasons": true,
+	"StatusInternalServerError": true, "StatusNotImplemented": true, "StatusBadGateway": true, "StatusServiceUnavailable": true,
+	"StatusGatewayTimeout": true, "StatusHTTPVersionNotSupported": true, "StatusVariantAlsoNegotiates": true,
+	"StatusInsufficientStorage": true, "StatusLoopDetected": true, "StatusNotExtended": true, "StatusNetworkAuthenticationRequired": true,
+}
+
+// isErrorStatus is true only for a status written as http.StatusX of a 4xx
+// or 5xx, or as an integer literal of 400 or more; anything else (a variable,
+// a computed value, a success) is not provably an error.
+func isErrorStatus(expr ast.Expr) bool {
+	switch status := expr.(type) {
+	case *ast.SelectorExpr:
+		pkg, ok := status.X.(*ast.Ident)
+		return ok && pkg.Name == "http" && errorStatuses[status.Sel.Name]
+	case *ast.BasicLit:
+		code, err := strconv.Atoi(status.Value)
+		return status.Kind == token.INT && err == nil && code >= 400 && code <= 599
+	}
+	return false
+}
+
+// visit reads fn's calls, and those of every function it reaches: the
+// package-level helpers it calls (decodeQuestAction, writeError, notFound),
+// the decoders' own bodies, and the receiver's own methods (memberAction).
+// Every respond.JSON body reached is a response the route declares, except
+// an error envelope written with an error status; respond.Error and
+// respond.ValidationError write that envelope. A call through a field
+// (h.svc.List) is never a call on the receiver, even when a method has the
+// same name. decodes is false inside a decoder's own body, whose dst is the
+// caller's target, already read at the call.
+func (w *wireWalk) visit(fn *ast.FuncDecl, decodes bool) {
 	if fn == nil || fn.Body == nil || w.visited[fn] {
 		return
 	}
@@ -265,32 +301,64 @@ func (w *wireWalk) visit(fn *ast.FuncDecl, collect bool) {
 		}
 		switch fun := call.Fun.(type) {
 		case *ast.Ident:
+			if bound[fun.Name] {
+				return true // a local closure is read in place, never the package func
+			}
 			if index, isDecoder := decoderNames[fun.Name]; isDecoder {
-				typ, problem := decodeTarget(fn, call, index, false)
-				if problem != "" {
-					w.problems = append(w.problems, problem)
-				} else if typ != "" {
-					w.decoded[typ] = true
+				if decodes {
+					typ, problem := decodeTarget(fn, call, index, false)
+					if problem != "" {
+						w.problems = append(w.problems, problem)
+					} else if typ != "" {
+						w.decoded[typ] = true
+					}
 				}
+				w.visit(w.src.funcs[fun.Name], false)
 				return true
 			}
-			if !bound[fun.Name] { // a local closure is read in place, never the package func
-				w.visit(w.src.funcs[fun.Name], false)
-			}
+			w.visit(w.src.funcs[fun.Name], decodes)
 		case *ast.SelectorExpr:
 			x, ok := fun.X.(*ast.Ident)
 			switch {
 			case !ok:
-			case x.Name == "respond" && fun.Sel.Name == "JSON":
-				if collect {
-					w.response(fn, call)
-				}
+			case x.Name == "respond":
+				w.respondCall(fn, fun.Sel.Name, call)
 			case recv != "" && x.Name == recv:
-				w.visit(w.src.methods[recvType+"."+fun.Sel.Name], collect)
+				w.visit(w.src.methods[recvType+"."+fun.Sel.Name], decodes)
+			}
+			if fun.Sel.Name == "Write" || fun.Sel.Name == "WriteHeader" || fun.Sel.Name == "NewEncoder" {
+				w.problems = append(w.problems, fmt.Sprintf("%s writes the response with %s; answer through respond so the check can read it", fn.Name.Name, types.ExprString(fun)))
 			}
 		}
 		return true
 	})
+}
+
+// respondCall classifies one call into the respond package.
+func (w *wireWalk) respondCall(fn *ast.FuncDecl, name string, call *ast.CallExpr) {
+	envelope := func(status ast.Expr) {
+		if !isErrorStatus(status) {
+			w.problems = append(w.problems, fmt.Sprintf("%s: an error envelope written with status %s, which is not provably 4xx or 5xx", fn.Name.Name, types.ExprString(status)))
+		}
+	}
+	switch {
+	case name == "NoContent":
+		w.noContent = true
+	case name == "ValidationError":
+	case name == "Error" && len(call.Args) == 5:
+		envelope(call.Args[2])
+	case name == "JSON" && len(call.Args) == 4 && isErrorBody(call.Args[3]):
+		envelope(call.Args[2])
+	case name == "JSON":
+		w.response(fn, call)
+	default:
+		w.problems = append(w.problems, fmt.Sprintf("%s: respond.%s is not a writer the check knows", fn.Name.Name, name))
+	}
+}
+
+func isErrorBody(expr ast.Expr) bool {
+	lit, ok := expr.(*ast.CompositeLit)
+	return ok && types.ExprString(lit.Type) == "respond.ErrorBody"
 }
 
 // response reads the type a respond.JSON call writes: a composite literal, a
@@ -426,6 +494,12 @@ func routeHandlerProblems(routerSrc []byte, sources fs.FS, table []routeTypes) (
 			fail("%s.%s: %s", handlerType, call.method, problem)
 		}
 		resolved = append(resolved, reg.pattern)
+		if len(walk.responded) == 0 && !walk.noContent && len(walk.problems) == 0 {
+			fail("%s.%s: no success writer seen (no respond.JSON body and no respond.NoContent); the check cannot tell what it answers", handlerType, call.method)
+		}
+		if len(walk.responded) != 0 && walk.noContent {
+			fail("%s.%s answers with both %v and no content; the route table declares one response", handlerType, call.method, slices.Sorted(maps.Keys(walk.responded)))
+		}
 		for _, side := range []struct {
 			label string
 			got   map[string]bool
@@ -597,15 +671,15 @@ func (h *XHandler) run(w, r) { decodeProbe(w, r); respond.JSON(r.Context(), w, 2
 			table(nil, ty[probeOther]()), "answers with probeResponse but the route table declares probeOther"},
 		{"response of a receiver method", getA, `func (h *XHandler) A(w, r) { h.answer(w, r) }`,
 			table(nil, ty[probeOther]()), "answers with probeResponse"},
-		{"wrong request", post("A"), `func (h *XHandler) A(w, r) { decodeProbe(w, r) }`,
+		{"wrong request", post("A"), `func (h *XHandler) A(w, r) { decodeProbe(w, r); respond.NoContent(w) }`,
 			postTable(ty[probeOther](), nil), "decodes probeRequest but the route table declares probeOther"},
-		{"handler decodes, table has none", post("A"), `func (h *XHandler) A(w, r) { decodeProbe(w, r) }`,
+		{"handler decodes, table has none", post("A"), `func (h *XHandler) A(w, r) { decodeProbe(w, r); respond.NoContent(w) }`,
 			postTable(nil, nil), "decodes probeRequest but the route table declares no body"},
 		{"table has a request, handler none", post("A"), `func (h *XHandler) A(w, r) { respond.NoContent(w) }`,
 			postTable(ty[probeRequest](), nil), "decodes no body but the route table declares probeRequest"},
 		{"two response types", getA, `func (h *XHandler) A(w, r) { if x { respond.JSON(r.Context(), w, 200, probeOther{}); return }; respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
 			table(nil, ty[probeResponse]()), "more than one type"},
-		{"two request types", post("A"), `func (h *XHandler) A(w, r) { decodeProbe(w, r); var req probeOther; decodeJSON(w, r, &req) }`,
+		{"two request types", post("A"), `func (h *XHandler) A(w, r) { decodeProbe(w, r); var req probeOther; decodeJSON(w, r, &req); respond.NoContent(w) }`,
 			postTable(ty[probeRequest](), nil), "more than one type"},
 		{"unresolvable response", getA, `func (h *XHandler) A(w, r) { respond.JSON(r.Context(), w, 200, build()) }`,
 			table(nil, ty[probeResponse]()), "cannot resolve the type respond.JSON writes"},
@@ -619,9 +693,9 @@ func (h *XHandler) run(w, r) { decodeProbe(w, r); respond.JSON(r.Context(), w, 2
 			table(nil, nil), "found 2"},
 		{"handler variable without a constructor", `api.Handle("GET /api/v1/a", limit(rl, zH.A))`, ``,
 			table(nil, nil), "found 0"},
-		{"registered but not declared", getA + "\n" + `api.Handle("GET /api/v1/b", xH.A)`, `func (h *XHandler) A(w, r) {}`,
+		{"registered but not declared", getA + "\n" + `api.Handle("GET /api/v1/b", xH.A)`, `func (h *XHandler) A(w, r) { respond.NoContent(w) }`,
 			table(nil, nil), "GET /b: router.go registers it"},
-		{"declared but not registered", getA, `func (h *XHandler) A(w, r) {}`,
+		{"declared but not registered", getA, `func (h *XHandler) A(w, r) { respond.NoContent(w) }`,
 			append(table(nil, nil), routeTypes{"GET /gone", nil, nil}), "GET /gone: the route table declares it"},
 		// The finding's case: a handler-local type spelled like the
 		// package-level one the table names is a different type.
@@ -639,7 +713,37 @@ func (h *XHandler) run(w, r) { decodeProbe(w, r); respond.JSON(r.Context(), w, 2
 			table(nil, ty[probeResponse]()), "binds the name respond itself"},
 		{"table type from another package", getA, `func (h *XHandler) A(w, r) { respond.JSON(r.Context(), w, 200, MapFile{}) }`,
 			table(nil, ty[fstest.MapFile]()), "not a named type declared in package handlers"},
-		{"the catch-all is not an api route", getA + "\n" + `api.HandleFunc("/api/", func(w, r) {})`, `func (h *XHandler) A(w, r) {}`,
+		// The finding's case: logout adopts a shared package helper that
+		// answers with a JSON confirmation; the table still says no content.
+		{"package helper writes a body on a no-content route", post("A"), `func (h *XHandler) A(w, r) { confirm(w, r) }
+func confirm(w, r) { respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			postTable(nil, nil), "answers with probeResponse but the route table declares no body"},
+		{"package helper's body through a second helper", getA, `func (h *XHandler) A(w, r) { outer(w, r) }
+func outer(w, r) { inner(w, r) }
+func inner(w, r) { respond.JSON(r.Context(), w, 200, toProbe(v)) }`,
+			table(nil, ty[probeOther]()), "answers with probeResponse but the route table declares probeOther"},
+		{"package helper's body matches the table", getA, `func (h *XHandler) A(w, r) { confirm(w, r) }
+func confirm(w, r) { respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), ""},
+		{"package helper's NoContent is an observed 204", post("A"), `func (h *XHandler) A(w, r) { done(w) }
+func done(w) { respond.NoContent(w) }`,
+			postTable(nil, nil), ""},
+		{"no writer seen is not a 204", post("A"), `func (h *XHandler) A(w, r) { writeError(w, r, err) }`,
+			postTable(nil, nil), "no success writer seen"},
+		{"body and no content both", getA, `func (h *XHandler) A(w, r) { if x { respond.NoContent(w); return }; respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), "both [probeResponse] and no content"},
+		{"error envelope with a success status", getA, `func (h *XHandler) A(w, r) { respond.JSON(r.Context(), w, 200, respond.ErrorBody{}); respond.NoContent(w) }`,
+			table(nil, nil), "not provably 4xx or 5xx"},
+		{"respond.Error with a computed status", getA, `func (h *XHandler) A(w, r) { respond.Error(r.Context(), w, status, "c", "m"); respond.NoContent(w) }`,
+			table(nil, nil), "not provably 4xx or 5xx"},
+		{"respond.Error with an error status is excluded", getA, `func (h *XHandler) A(w, r) { respond.Error(r.Context(), w, http.StatusNotFound, "c", "m"); respond.ValidationError(r.Context(), w, f); respond.NoContent(w) }`,
+			table(nil, nil), ""},
+		{"unknown respond writer", getA, `func (h *XHandler) A(w, r) { respond.Stream(w, x); respond.NoContent(w) }`,
+			table(nil, nil), "respond.Stream is not a writer the check knows"},
+		{"raw write in a helper", getA, `func (h *XHandler) A(w, r) { raw(w); respond.NoContent(w) }
+func raw(w) { w.Write(b) }`,
+			table(nil, nil), "writes the response with w.Write"},
+		{"the catch-all is not an api route", getA + "\n" + `api.HandleFunc("/api/", func(w, r) {})`, `func (h *XHandler) A(w, r) { respond.NoContent(w) }`,
 			table(nil, nil), ""},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
