@@ -142,10 +142,10 @@ test('vacations 2.4: a refusal for a PIN already replaced by a re-unlock leaves 
   // the tab locks.
   srv.adminPin = '1234';
   const oldRemove = buttons(rows()[0], 'Remove')[0];
-  const real = globalThis.fetch;
-  globalThis.fetch = async (url, init) => (init.method === 'DELETE' ? { ok: false, status: 403, json: async () => err(403, 'wrong_pin', 'Wrong PIN.')[1] } : real(url, init));
+  const remove = routes[`DELETE ${HP}/vacations/v1`];
+  routes[`DELETE ${HP}/vacations/v1`] = () => err(403, 'wrong_pin', 'Wrong PIN.');
   await removeV1(oldRemove);
-  globalThis.fetch = real;
+  routes[`DELETE ${HP}/vacations/v1`] = remove;
   locked();
   await unlock('1234'); // the admin unlocks with the new PIN
   assert.equal(hasVacationsCard(), true);
@@ -162,9 +162,9 @@ test('vacations 2.4: a refusal for a PIN already replaced by a re-unlock leaves 
 
 // holdRequest stalls the next request of method and path until release(reply):
 // it then answers with reply (a refusal), or as the server would when reply is
-// omitted. start() runs a UI action without waiting for it, as it hangs on the
-// held request until released.
-const refusal = (code) => ({ ok: false, status: 403, json: async () => err(403, code, 'Refused.')[1] });
+// omitted. A refusal is answered by the typed stub too (its route's handler is
+// swapped for the one dispatch), so its request body is still checked.
+const refusal = (code) => err(403, code, 'Refused.');
 const holdRequest = (method, path) => {
   const real = globalThis.fetch;
   let release;
@@ -175,7 +175,16 @@ const holdRequest = (method, path) => {
     if (!held && init.method === method && url.replace(/^\/api\/v1/, '').split('?')[0] === path) {
       held = true;
       await gate;
-      if (reply) return reply;
+      if (reply) {
+        // The stub calls the handler synchronously, so the swap covers this
+        // one dispatch only.
+        const key = `${method} ${path}`;
+        const handler = routes[key];
+        routes[key] = () => reply;
+        const answer = real(url, init);
+        routes[key] = handler;
+        return answer;
+      }
     }
     return real(url, init);
   };

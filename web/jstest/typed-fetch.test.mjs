@@ -72,11 +72,26 @@ test('204 null passes on a route with a response type; a 200 null there and a bo
   ]);
 });
 
-test('a handler for a route missing from API_ROUTES is recorded when a request reaches it', async () => {
-  installTypedFetch({ [`GET ${HP}/no-such-route`]: () => [200, {}], [`GET ${HP}/unused`]: () => [200, {}] });
+test('a handler for a route missing from API_ROUTES is recorded at install, whether or not a request reaches it', async () => {
+  const routes = { [`GET ${HP}/no-such-route`]: () => [200, {}], [`GET ${HP}/unused`]: () => [200, {}], [`GET ${HP}/rewards`]: () => [200, { items: [] }] };
+  installTypedFetch(routes);
+  assert.deepEqual(takeViolations(), [
+    `GET ${HP}/no-such-route: handler registered for a route missing from API_ROUTES`,
+    `GET ${HP}/unused: handler registered for a route missing from API_ROUTES`,
+  ]);
   const r = await send('GET', `${HP}/no-such-route`);
   assert.equal(r.status, 200, 'the stub still answers');
-  assert.deepEqual(takeViolations(), [`GET ${HP}/no-such-route: handler registered for a route missing from API_ROUTES`]);
+  assert.deepEqual(takeViolations(), [], 'reported once, not again per request');
+  routes[`GET ${HP}/added-later`] = () => [200, {}];
+  await send('GET', `${HP}/added-later`);
+  await send('GET', `${HP}/added-later`);
+  assert.deepEqual(takeViolations(), [`GET ${HP}/added-later: handler registered for a route missing from API_ROUTES`]);
+});
+
+test('a request violation is recorded before the handler runs, so a throwing stub cannot hide it', async () => {
+  installTypedFetch({ [`POST ${HP}/rewards`]: () => { throw new Error('network down'); } });
+  await assert.rejects(send('POST', `${HP}/rewards`, { description: 7 }), /network down/);
+  assert.deepEqual(takeViolations(), [`POST ${HP}/rewards request body.description: expected string, got integer`]);
 });
 
 test('a request with no stub handler gets a 404 and its body is not checked', async () => {
