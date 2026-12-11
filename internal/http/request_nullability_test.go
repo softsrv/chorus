@@ -47,21 +47,30 @@ func publishedRawFields(src string) (map[string]string, error) {
 // nullabilityProblem judges the server's answer to a body whose field key,
 // published as published, was sent as JSON null: status is the response
 // status and fields the validation error's field map. A type ending in |null
-// must not be refused on field; any other must be. An answer that is neither
-// a success nor a field error proves nothing and is a problem. "" is none.
+// must be accepted: the route answers a success. Any other must be refused
+// with a 422 that names field. A 422 is never acceptance: an answer refusing
+// some other field proves nothing about this one. "" is none.
 func nullabilityProblem(key, published, field string, status int, fields map[string]string) string {
-	acceptsNull := strings.HasSuffix(published, "|null")
-	if (status < 200 || status > 299) && status != 422 {
-		return fmt.Sprintf("%s: null answered status %d, neither a success nor a field error, so its nullability is unproven", key, status)
-	}
+	success := status >= 200 && status <= 299
 	msg, refused := fields[field]
-	switch {
-	case acceptsNull && refused:
-		return fmt.Sprintf("%s is published %q but the server refuses null on %s: %q", key, published, field, msg)
-	case !acceptsNull && !refused:
-		return fmt.Sprintf("%s is published %q but the server accepts null on %s (status %d)", key, published, field, status)
+	if strings.HasSuffix(published, "|null") {
+		switch {
+		case success:
+			return ""
+		case status == 422 && refused:
+			return fmt.Sprintf("%s is published %q but the server refuses null on %s: %q", key, published, field, msg)
+		default:
+			return fmt.Sprintf("%s is published %q but null answered status %d (fields %v), not a success, so its nullability is unproven", key, published, status, fields)
+		}
 	}
-	return ""
+	switch {
+	case status == 422 && refused:
+		return ""
+	case success:
+		return fmt.Sprintf("%s is published %q but the server accepts null on %s (status %d)", key, published, field, status)
+	default:
+		return fmt.Sprintf("%s is published %q but null answered status %d (fields %v), not a 422 naming %s", key, published, status, fields, field)
+	}
 }
 
 func TestPublishedRawFields(t *testing.T) {
@@ -117,9 +126,10 @@ func TestNullabilityProblem(t *testing.T) {
 		// refuses the unset value null decodes to.
 		{"nullable integer refused", "integer|null", 422, map[string]string{"points": "is required"}, `published "integer|null" but the server refuses null`},
 		{"nullable integer accepted", "integer|null", 201, nil, ""},
-		{"nullable accepted while another field fails", "integer|null", 422, map[string]string{"member_ids": "Pick at least one kid."}, ""},
+		// A 422 on another field is never acceptance.
+		{"nullable, only another field fails", "integer|null", 422, map[string]string{"member_ids": "Pick at least one kid."}, "not a success"},
 		{"required accepted", "integer", 201, nil, `published "integer" but the server accepts null`},
-		{"required, only another field fails", "integer", 422, map[string]string{"name": "is required"}, `published "integer" but the server accepts null`},
+		{"required, only another field fails", "integer", 422, map[string]string{"name": "is required"}, "not a 422 naming points"},
 		{"nullable date refused", "date|null", 422, map[string]string{"points": "must be a valid date (YYYY-MM-DD)"}, "refuses null"},
 		{"nullable uuid accepted", "uuid|null", 200, nil, ""},
 		{"forbidden proves nothing", "integer", 403, nil, "status 403"},

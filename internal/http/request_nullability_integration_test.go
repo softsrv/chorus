@@ -41,6 +41,16 @@ func TestRequestNullability(t *testing.T) {
 		ID uuid.UUID `json:"id"`
 	}
 	s.expect(http.StatusCreated, "POST", hp+"/family-members", parent.AccessToken, map[string]string{"name": "Kid"}, &kid)
+	// Word of the Day needs a picked kid with a birthday; a combo needs two
+	// real quests of the household. With these, only the probed field can
+	// stand between the request and a success.
+	s.expect(http.StatusOK, "PUT", hp+"/family-members/"+kid.ID.String()+"/birthday", parent.AccessToken, map[string]any{"birthday": "2016-05-01"}, nil)
+	var q1, q2 struct {
+		ID uuid.UUID `json:"id"`
+	}
+	s.expect(http.StatusCreated, "POST", hp+"/quests", parent.AccessToken, map[string]any{"name": "Combo one", "points": 1}, &q1)
+	s.expect(http.StatusCreated, "POST", hp+"/quests", parent.AccessToken, map[string]any{"name": "Combo two", "points": 1}, &q2)
+	kids := []uuid.UUID{kid.ID}
 
 	// Each case is a body valid but for the field under test, sent null.
 	type request struct {
@@ -53,9 +63,9 @@ func TestRequestNullability(t *testing.T) {
 	cases := map[string]request{
 		"pointsAdjustmentRequest.points":   {"POST", hp + "/family-members/" + kid.ID.String() + "/points-adjustments", map[string]any{"points": nil, "reason": "x"}},
 		"rewardRequest.cost":               {"POST", hp + "/rewards", map[string]any{"description": "Null cost", "cost": nil}},
-		"comboRequest.bonus_points":        {"POST", hp + "/combos", map[string]any{"name": "Null bonus", "bonus_points": nil, "quest_ids": []uuid.UUID{uuid.New(), uuid.New()}}},
-		"wordOfTheDayRequest.points":       {"PUT", hp + "/word-of-the-day", map[string]any{"enabled": true, "member_ids": []uuid.UUID{}, "points": nil, "streak_bonus": 0}},
-		"wordOfTheDayRequest.streak_bonus": {"PUT", hp + "/word-of-the-day", map[string]any{"enabled": true, "member_ids": []uuid.UUID{}, "points": 0, "streak_bonus": nil}},
+		"comboRequest.bonus_points":        {"POST", hp + "/combos", map[string]any{"name": "Null bonus", "bonus_points": nil, "quest_ids": []uuid.UUID{q1.ID, q2.ID}}},
+		"wordOfTheDayRequest.points":       {"PUT", hp + "/word-of-the-day", map[string]any{"enabled": true, "member_ids": kids, "points": nil, "streak_bonus": 0}},
+		"wordOfTheDayRequest.streak_bonus": {"PUT", hp + "/word-of-the-day", map[string]any{"enabled": true, "member_ids": kids, "points": 0, "streak_bonus": nil}},
 		"questRequest.points":              quest("points"),
 		"questRequest.repeat_days":         quest("repeat_days"),
 		"questRequest.teamwork_bonus":      quest("teamwork_bonus"),
