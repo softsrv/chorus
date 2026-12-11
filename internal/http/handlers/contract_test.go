@@ -153,6 +153,7 @@ func renderAPIContract(fields []string) ([]byte, error) {
 
 func browserFormLimits() map[string]int {
 	return map[string]int{
+		"MAX_PAGE_SIZE":                    app.MaxPageSize,
 		"MAX_PASSWORD_BYTES":               app.MaxPasswordBytes,
 		"PIN_DIGITS":                       app.PinDigits,
 		"MIN_MEMBER_NAME_RUNES":            app.MinMemberNameRunes,
@@ -266,6 +267,16 @@ func TestAPIContractAgeStarsHintVerification(t *testing.T) {
 }
 
 func TestAPIContractLimitVerification(t *testing.T) {
+	for key, want := range map[string]int{
+		"MAX_MEMBER_NAME_RUNES": app.MaxMemberNameRunes,
+		"MAX_PAGE_SIZE":         app.MaxPageSize,
+	} {
+		t.Run(key, func(t *testing.T) { verifyAPIContractLimit(t, key, want) })
+	}
+}
+
+func verifyAPIContractLimit(t *testing.T, key string, want int) {
+	t.Helper()
 	sources := os.DirFS(".")
 	original, err := os.ReadFile(contractModulePath)
 	if err != nil {
@@ -284,9 +295,8 @@ func TestAPIContractLimitVerification(t *testing.T) {
 	if err := json.Unmarshal([]byte(object), &edited); err != nil {
 		t.Fatal(err)
 	}
-	const key = "MAX_MEMBER_NAME_RUNES"
-	if edited[key] != app.MaxMemberNameRunes {
-		t.Fatalf("LIMITS.%s = %d, want %d", key, edited[key], app.MaxMemberNameRunes)
+	if edited[key] != want {
+		t.Fatalf("LIMITS.%s = %d, want %d", key, edited[key], want)
 	}
 	edited[key]++
 	changed, err := json.MarshalIndent(edited, "", "  ")
