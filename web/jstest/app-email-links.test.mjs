@@ -4,6 +4,7 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { installFetch, submit, walk } from './harness.mjs';
+import { LIMITS } from '../app/js/contract.gen.js';
 import { bootFamilyApp, installFamilyBrowser } from './family-app-boot.mjs';
 
 const REFRESH_KEY = 'chorus.app.refresh_token';
@@ -73,6 +74,26 @@ test('a reset with a too-short password shows the field error and keeps the form
 
   assert.match(text(), /Must be at least 8 characters\./);
   assert.ok(form(), 'the form stays up');
+});
+
+test('reset applies configured byte bounds without altering the submitted password', async () => {
+  const calls = installFetch({
+    'GET /auth/config': () => [200, { password_min_length: 13 }],
+    'POST /auth/reset-password': () => [204, null],
+  });
+  await openLink('/reset-password?token=tok-r');
+  assert.match(text(), /At least 13 bytes/);
+  const max = LIMITS.MAX_PASSWORD_BYTES;
+  for (const [value, error] of [['é'.repeat(6), /Use at least 13 bytes/], [`é${'a'.repeat(max - 1)}`, /Use at most \d+ bytes/]]) {
+    passwordInput().value = value;
+    await submit(form());
+    assert.match(text(), error);
+    assert.equal(calls.some(({ method }) => method === 'POST'), false);
+  }
+  const exact = ` ${'é'.repeat(5)}a `;
+  passwordInput().value = exact;
+  await submit(form());
+  assert.deepEqual(calls.filter(({ method }) => method === 'POST').map(({ body }) => body), [{ token: 'tok-r', password: exact }]);
 });
 
 test('a refused reset token offers a new link', async () => {

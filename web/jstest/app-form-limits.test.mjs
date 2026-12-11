@@ -7,6 +7,32 @@ import { addDays } from '../app/js/util.js';
 import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_MEMBER, familyRoutes, field, installFamilyBrowser } from './family-app-boot.mjs';
 
 const hp = '/households/h-1';
+
+test('signup uses the served minimum and Go ceiling in UTF-8 bytes', async () => {
+  const { $app } = installFamilyBrowser();
+  const calls = installFetch({
+    'GET /auth/config': () => [200, { password_min_length: 13 }],
+    'POST /auth/register': () => [202, {}],
+  });
+  await bootFamilyApp('#/signup', { signedIn: false });
+  field($app, 'Your name').querySelector('input').value = 'Pat';
+  field($app, 'Email').querySelector('input').value = 'pat@example.test';
+  const password = field($app, 'Password');
+  const input = password.querySelector('input');
+  const posts = () => calls.filter(({ method }) => method === 'POST');
+  assert.match(password.textContent, /At least 13 bytes/);
+  const max = LIMITS.MAX_PASSWORD_BYTES;
+  for (const [value, error] of [['é'.repeat(6), 'Use at least 13 bytes.'], [`é${'a'.repeat(max - 1)}`, `Use at most ${max} bytes.`]]) {
+    input.value = value;
+    await submit(password.parentNode);
+    assert.equal(password.querySelector('.field-error').textContent, error);
+    assert.deepEqual(posts(), []);
+  }
+  const exact = ` é${'a'.repeat(max - 4)} `;
+  input.value = exact;
+  await submit(password.parentNode);
+  assert.deepEqual(posts().map(({ path, body }) => [path, body.password]), [['/auth/register', exact]]);
+});
 const cases = [
   { title: 'member add', hash: '#/grownups/family', label: 'Name', max: 50, method: 'POST', path: `${hp}/family-members`, key: 'name', missing: 'Please add a name.', open: (app) => click([...app.querySelectorAll('button')].find((b) => b.textContent.endsWith('Add a kid'))) },
   { title: 'member rename', hash: '#/grownups/family', label: 'Name', max: 50, method: 'PUT', path: `${hp}/family-members/m-1`, key: 'name', missing: 'Please add a name.', open: (app) => click(buttons(app, 'Edit')[0]) },

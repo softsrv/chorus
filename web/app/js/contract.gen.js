@@ -7,6 +7,7 @@ export const LIMITS = {
   "MAX_DISPLAY_NAME_RUNES": 50,
   "MAX_HOUSEHOLD_NAME_RUNES": 100,
   "MAX_MEMBER_NAME_RUNES": 50,
+  "MAX_PASSWORD_BYTES": 72,
   "MAX_QUEST_NAME_RUNES": 200,
   "MAX_QUEST_NOTES_RUNES": 2000,
   "MAX_REWARD_DESCRIPTION_RUNES": 200,
@@ -28,7 +29,8 @@ export const LIMITS = {
   "MIN_REWARD_DESCRIPTION_RUNES": 1,
   "MIN_TEAMWORK_BONUS": 0,
   "MIN_WORD_OF_THE_DAY_POINTS": 0,
-  "MIN_WORD_OF_THE_DAY_STREAK_BONUS": 0
+  "MIN_WORD_OF_THE_DAY_STREAK_BONUS": 0,
+  "PIN_DIGITS": 4
 };
 export const AVATAR_BUDDIES = ["🦊","🐼","🐸","🦄","🐯","🐨","🐙","🦁","🐰","🐻","🐧","🦖","🐳","🦉","🐝","🐢","🦋","🐶","🐱","🐲"];
 export const AVATAR_COLORS = ["grape","coral","sky","mint","sun","bubble","tangerine","teal"];

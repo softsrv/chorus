@@ -153,6 +153,8 @@ func renderAPIContract(fields []string) ([]byte, error) {
 
 func browserFormLimits() map[string]int {
 	return map[string]int{
+		"MAX_PASSWORD_BYTES":               app.MaxPasswordBytes,
+		"PIN_DIGITS":                       app.PinDigits,
 		"MIN_MEMBER_NAME_RUNES":            app.MinMemberNameRunes,
 		"MAX_MEMBER_NAME_RUNES":            app.MaxMemberNameRunes,
 		"MIN_DISPLAY_NAME_RUNES":           app.MinDisplayNameRunes,
