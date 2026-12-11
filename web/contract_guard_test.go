@@ -178,6 +178,9 @@ func guardedBrowserAPIField(file, name string, tokens []catchToken, i int) bool 
 
 func TestBrowserAPIFields(t *testing.T) {
 	fields := readBrowserAPIFields(t)
+	if !fields["password_min_bytes"] {
+		t.Error("API_FIELDS is missing the public auth config's password_min_bytes field")
+	}
 	for _, client := range []struct {
 		name string
 		root fs.FS

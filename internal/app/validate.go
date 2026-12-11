@@ -134,15 +134,19 @@ func (v *validator) birthday(s string, today time.Time) time.Time {
 	return d
 }
 
-// pin validates that s is exactly 4 ASCII digits.
+// PINDigits is the number of ASCII digits required for a family PIN.
+const PINDigits = 4
+
+// pin validates that s is exactly PINDigits ASCII digits.
 func (v *validator) pin(s string) string {
-	if len(s) != 4 {
-		v.fail("pin", "must be exactly 4 digits")
+	fail := func() { v.fail("pin", fmt.Sprintf("must be exactly %d digits", PINDigits)) }
+	if len(s) != PINDigits {
+		fail()
 		return s
 	}
-	for i := 0; i < 4; i++ {
+	for i := range len(s) {
 		if s[i] < '0' || s[i] > '9' {
-			v.fail("pin", "must be exactly 4 digits")
+			fail()
 			return s
 		}
 	}

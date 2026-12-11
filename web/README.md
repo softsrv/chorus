@@ -81,8 +81,11 @@ The handler-side freshness test also checks `LIMITS`; use the same regeneration
 command after changing a Go validation bound. `go test ./web -run
 '^TestBrowserFormLimit'` checks the mapped app input and submit expressions for
 exact references to the imported keys. An equal-valued literal or a different
-key does not count. The `/dev/` client does not import app assets: its adjustment
-amount minimum and reason length are checked against the generated values.
+key does not count. The `/dev/` client does not import app assets: its own
+`static/js/contract.gen.js` exports the password floor, password byte ceiling,
+and PIN digit count. The same freshness test and regeneration command cover
+both modules. The dev adjustment amount minimum and reason length are still
+checked as mirrors of the app module's generated values.
 
 Both clients are scanned for direct numeric `minLength`/`maxLength` values
 (including quoted attributes). The unchanged PIN and password attributes, the

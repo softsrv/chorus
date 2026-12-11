@@ -28,7 +28,10 @@ export const LIMITS = {
   "MIN_REWARD_DESCRIPTION_RUNES": 1,
   "MIN_TEAMWORK_BONUS": 0,
   "MIN_WORD_OF_THE_DAY_POINTS": 0,
-  "MIN_WORD_OF_THE_DAY_STREAK_BONUS": 0
+  "MIN_WORD_OF_THE_DAY_STREAK_BONUS": 0,
+  "PASSWORD_MAX_BYTES": 72,
+  "PASSWORD_MIN_BYTES_FLOOR": 8,
+  "PIN_DIGITS": 4
 };
 export const AVATAR_BUDDIES = ["🦊","🐼","🐸","🦄","🐯","🐨","🐙","🦁","🐰","🐻","🐧","🦖","🐳","🦉","🐝","🐢","🦋","🐶","🐱","🐲"];
 export const AVATAR_COLORS = ["grape","coral","sky","mint","sun","bubble","tangerine","teal"];
