@@ -4,9 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
-
-	"github.com/google/uuid"
 
 	"github.com/softsrv/chorus/internal/app"
 )
@@ -21,10 +20,9 @@ func TestNewGoogleCalendarHandler_NilServiceIsUnconfigured(t *testing.T) {
 	if h.Enabled() {
 		t.Fatal("Enabled() = true for a nil service")
 	}
-	uid := uuid.New()
 
 	rec := httptest.NewRecorder()
-	h.Status(rec, authedRequest(t, "GET", "/api/v1/me/google-calendar", nil, uid))
+	h.Status(rec, httptest.NewRequest(http.MethodGet, "/api/v1/me/google-calendar", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status: %d, want 200", rec.Code)
 	}
@@ -37,13 +35,15 @@ func TestNewGoogleCalendarHandler_NilServiceIsUnconfigured(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	h.Connect(rec, authedRequest(t, "POST", "/api/v1/me/google-calendar/connect", map[string]string{"code": "fake-code"}, uid))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/me/google-calendar/connect", strings.NewReader(`{"code":"fake-code"}`))
+	req.Header.Set("Content-Type", "application/json")
+	h.Connect(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("connect: %d, want 404", rec.Code)
 	}
 
 	rec = httptest.NewRecorder()
-	h.Disconnect(rec, authedRequest(t, "DELETE", "/api/v1/me/google-calendar", nil, uid))
+	h.Disconnect(rec, httptest.NewRequest(http.MethodDelete, "/api/v1/me/google-calendar", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("disconnect: %d, want 404", rec.Code)
 	}
