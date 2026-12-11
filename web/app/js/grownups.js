@@ -7,6 +7,7 @@ import { signOut } from './auth.js';
 import { ROUTES, go, grownupsRoute } from './nav.js';
 import { toolsTab } from './tools.js';
 import { LIMITS } from './contract.gen.js';
+import { AGE_STARS_HINT } from './contract.gen.js';
 import { textProblem } from './form-limits.js';
 
 const TABS = [
@@ -666,10 +667,6 @@ function questStatus(q, holder) {
   if (q.available) return 'Ready to pick';
   return holder ? `${holder.name} is on it` : 'Resting';
 }
-
-// AGE_STARS_HINT explains to grown-ups how every star value they set is
-// paid. Kids only ever see their own scaled values.
-const AGE_STARS_HINT = 'What a 5-year-old earns. Each year older earns 10% more, up to 2.2× at 17. Grown-ups (18 and up) earn none.';
 
 const REPEATS = [[1, 'Every day'], [2, 'Every 2 days'], [3, 'Every 3 days'], [7, 'Every week'], [14, 'Every 2 weeks'], [30, 'Every month']];
 

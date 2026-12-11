@@ -30,6 +30,7 @@ var formLimitSites = map[string][]formLimitSite{
 		{"function questSheet/function send", "plain notes submit", "const notesProblem = !isEv && textProblem(plainNotes, @LIMITS.MIN_QUEST_NOTES_RUNES, LIMITS.MAX_QUEST_NOTES_RUNES@,"},
 		{"function questSheet/function send", "event notes submit", "if (isEv && questNotesLength(notesArea.value, rewardValues()) > @LIMITS.MAX_QUEST_NOTES_RUNES@) { notes.setError("},
 		{"function questSheet", "points min", "const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_QUEST_POINTS@,"},
+		{"function questSheet", "Stars help", "const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_POINTS, value: String(q?.points ?? 5) }), @AGE_STARS_HINT@);"},
 		{"function questSheet", "streak min", "const streak = field('Streak bonus (optional)', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_QUEST_STREAK_BONUS@,"},
 		{"function questSheet", "teamwork min", "const teamwork = field('Teamwork bonus', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_TEAMWORK_BONUS@,"},
 		{"function questSheet", "both ages min", "const ageIn = (v) => input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_QUEST_AGE@,"},
@@ -156,6 +157,7 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 		problems = append(problems, fmt.Sprintf("%s:%d:%d: %s", file, line, col, message))
 	}
 	allowed := make(map[int]bool)
+	starsHintAt := -1
 	check := func(site formLimitSite, mirror, exception bool) {
 		before, bound, _ := strings.Cut(site.expression, "@")
 		bound, after, _ := strings.Cut(bound, "@")
@@ -182,6 +184,9 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 				problem(at, fmt.Sprintf("%s %s: expected %s%s", site.form, site.field, bound, source))
 			}
 			return
+		}
+		if bound == "AGE_STARS_HINT" {
+			starsHintAt = at
 		}
 		if mirror || exception {
 			for i := lo + start; i < at+len(expected); i++ {
@@ -217,6 +222,11 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 			}, problem)
 		}
 	}
+	if file == "app/js/grownups.js" {
+		checkFormLimitImport(text, "AGE_STARS_HINT", "./contract.gen.js", func(i int) bool {
+			return i == starsHintAt
+		}, problem)
+	}
 	for i := range text {
 		if !allowed[i] && directFormLengthLiteral(text, i) {
 			problem(i, "unclassified form-length literal for "+text[i])
@@ -225,7 +235,7 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 	return problems
 }
 
-// Reserve the two imported names in the guarded modules. A bare occurrence
+// Reserve imported names in the guarded modules. A bare occurrence
 // other than the exact named import or covered read/call would allow a local
 // declaration, parameter, destructuring alias, or reassignment to mask it.
 func checkFormLimitImport(text []string, name, module string, use func(int) bool, problem func(int, string)) {
@@ -290,6 +300,11 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 	grownups := readApp(t, "js/grownups.js")
 	tools := readApp(t, "js/tools.js")
 	dev := readStatic(t, "js/family.js")
+	_, hintExport, found := strings.Cut(readApp(t, apiFieldModule), "\nexport const AGE_STARS_HINT = ")
+	hintLiteral, _, terminated := strings.Cut(hintExport, ";\n")
+	if !found || !terminated || !json.Valid([]byte(hintLiteral)) {
+		t.Fatal("expected a generated AGE_STARS_HINT literal for the drift fixtures")
+	}
 	// Change the active site in the shipped source, retaining any other
 	// uses of the same key (for example in vacation controls and error copy).
 	for _, tc := range []struct {
@@ -299,6 +314,9 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 		{"plain notes literal", "app/js/grownups.js", grownups, "LIMITS.MIN_QUEST_NOTES_RUNES, LIMITS.MAX_QUEST_NOTES_RUNES", "LIMITS.MIN_QUEST_NOTES_RUNES, " + strconv.Itoa(limits["MAX_QUEST_NOTES_RUNES"]), "plain notes submit:"},
 		{"numeric minimum literal", "app/js/grownups.js", grownups, "min: LIMITS.MIN_QUEST_POINTS", "min: " + strconv.Itoa(limits["MIN_QUEST_POINTS"]), "points min: expected LIMITS.MIN_QUEST_POINTS"},
 		{"numeric expression", "app/js/grownups.js", grownups, "min: LIMITS.MIN_QUEST_POINTS", "min: LIMITS.MIN_QUEST_POINTS + 1", "points min:"},
+		{"inline Stars help", "app/js/grownups.js", grownups, "}), AGE_STARS_HINT);", "}), " + hintLiteral + ");", "Stars help: expected AGE_STARS_HINT"},
+		{"local Stars help shadows import", "app/js/grownups.js", grownups, "function questSheet(q, ctx) {", "function questSheet(q, ctx) {\n  const AGE_STARS_HINT = " + hintLiteral + ";", "unexpected AGE_STARS_HINT binding"},
+		{"local Stars help replaces import", "app/js/grownups.js", grownups, "import { AGE_STARS_HINT } from './contract.gen.js';", "const AGE_STARS_HINT = " + hintLiteral + ";", "expected named import of AGE_STARS_HINT"},
 		{"wrong equal-valued key", "app/js/tools.js", tools, "min: LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS", "min: LIMITS.MIN_WORD_OF_THE_DAY_POINTS", "streak min: expected LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS"},
 		{"vacation lead render literal", "app/js/grownups.js", grownups, "max: addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)", "max: addDays(today, " + strconv.Itoa(limits["MAX_VACATION_LEAD_DAYS"]) + ")", "start max:"},
 		{"vacation lead submit literal", "app/js/grownups.js", grownups, "startIn.value > addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)", "startIn.value > addDays(today, " + strconv.Itoa(limits["MAX_VACATION_LEAD_DAYS"]) + ")", "start max submit:"},
