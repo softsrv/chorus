@@ -93,7 +93,7 @@ export function authView(root, mode) {
         checkInboxView(root, val(email).trim());
         return;
       }
-      setTokens(await publicApi('POST', '/auth/login', { email: val(email).trim(), password: val(password), device_name: DEVICE_NAME }));
+      setTokens(await publicApi('POST', '/auth/login', { email: val(email).trim(), password: secret, device_name: DEVICE_NAME }));
       go(ROUTES.home);
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {

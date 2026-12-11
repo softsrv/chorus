@@ -33,6 +33,24 @@ test('signup uses the served minimum and Go ceiling in UTF-8 bytes', async () =>
   await submit(password.parentNode);
   assert.deepEqual(posts().map(({ path, body }) => [path, body.password]), [['/auth/register', exact]]);
 });
+
+test('sign-in accepts a short nonempty password but not one byte over the ceiling', async () => {
+  const { $app } = installFamilyBrowser();
+  const calls = installFetch({ 'POST /auth/login': () => [401, { error: { code: 'invalid_credentials' } }] });
+  await bootFamilyApp('#/signin', { signedIn: false });
+  field($app, 'Email').querySelector('input').value = 'pat@example.test';
+  const password = field($app, 'Password');
+  const input = password.querySelector('input');
+  const max = LIMITS.MAX_PASSWORD_BYTES;
+  input.value = `é${'a'.repeat(max - 1)}`;
+  await submit(password.parentNode);
+  assert.equal(password.querySelector('.field-error').textContent, `Use at most ${max} bytes.`);
+  assert.deepEqual(calls, []);
+  input.value = 'a';
+  await submit(password.parentNode);
+  assert.deepEqual(calls.map(({ path, body }) => [path, body.password]), [['/auth/login', 'a']]);
+});
+
 const cases = [
   { title: 'member add', hash: '#/grownups/family', label: 'Name', max: 50, method: 'POST', path: `${hp}/family-members`, key: 'name', missing: 'Please add a name.', open: (app) => click([...app.querySelectorAll('button')].find((b) => b.textContent.endsWith('Add a kid'))) },
   { title: 'member rename', hash: '#/grownups/family', label: 'Name', max: 50, method: 'PUT', path: `${hp}/family-members/m-1`, key: 'name', missing: 'Please add a name.', open: (app) => click(buttons(app, 'Edit')[0]) },
