@@ -14,7 +14,7 @@ cp .env.example .env
 make dev
 ```
 
-The app reads `.env` itself (or the file named by `ENV_FILE`); real environment variables override it. The Makefile and docker compose don't load it: `make migrate-*` and the test targets default to the local compose databases, and take `DATABASE_URL`/`TEST_DATABASE_URL` from the environment to target anything else.
+The app reads `.env` itself (or the file named by `ENV_FILE`); real environment variables override it. The Makefile and docker compose don't load it: `make migrate-*` and the test targets default to the local compose databases, and take `DATABASE_URL`/`TEST_DATABASE_URL` from the environment to target anything else. The Go integration tests' database pools accept only a loopback TCP host in `TEST_DATABASE_URL` (`localhost`, `127.0.0.1`, `::1`) or a local Unix-socket directory (allowed by design: a socket never leaves the machine); any other host is refused with an external-dial error and there is no opt-out. That refusal lives in the Go test process only: `make test-integration`, `make test-system` and `make test-system-image` first run `migrate-test` (and `test-integration` also `migrate-roundtrip-test`, which may reset the schema with `psql`), and those use `TEST_DATABASE_URL` as given, so a remote URL there is contacted before any Go test runs. Keep it local.
 
 Then open http://localhost:8080 for the family app. Register, then open the verification email in smtp4dev at http://localhost:5080; its link opens the family app, which verifies the email and signs you in. The web test client is at http://localhost:8080/dev/ (development only; production does not serve it); its right-hand panel logs every API request and response.
 

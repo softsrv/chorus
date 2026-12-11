@@ -16,6 +16,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/softsrv/chorus/internal/testnet"
 )
 
 // scratchSchemaPrefix names every schema this test creates. Leftovers from an
@@ -142,7 +144,7 @@ func scratchSchema(t *testing.T, admin *pgxpool.Pool, name string) *pgxpool.Pool
 	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+quoted); err != nil {
 		t.Fatalf("create schema %s: %v", name, err)
 	}
-	cfg, err := pgxpool.ParseConfig(os.Getenv("TEST_DATABASE_URL"))
+	cfg, err := testnet.PoolConfig(os.Getenv("TEST_DATABASE_URL"))
 	if err != nil {
 		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
 	}

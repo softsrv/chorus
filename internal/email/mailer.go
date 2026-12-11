@@ -1,6 +1,7 @@
 package email
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -13,7 +14,11 @@ import (
 	"time"
 )
 
+// smtpSendTimeout bounds the dial and the whole SMTP exchange of one Send.
 const smtpSendTimeout = 30 * time.Second
+
+// DialFunc opens the connection an SMTPMailer sends over.
+type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // Mailer is the interface for sending emails.
 type Mailer interface {
@@ -28,7 +33,10 @@ type SMTPMailer struct {
 	password  string
 	fromEmail string
 	fromName  string
+
+	dial      DialFunc
 	timeout   time.Duration
+	tlsConfig *tls.Config // nil: verify the server against its host name
 }
 
 // NewSMTPMailer creates a new SMTP-backed mailer.
@@ -40,13 +48,23 @@ func NewSMTPMailer(host, port, username, password, fromEmail, fromName string) *
 		password:  password,
 		fromEmail: fromEmail,
 		fromName:  fromName,
+		dial:      (&net.Dialer{Timeout: smtpSendTimeout}).DialContext,
 		timeout:   smtpSendTimeout,
 	}
+}
+
+// WithDial replaces the function the mailer dials with and returns the mailer.
+// Tests pass a refusing or loopback-only dial; production keeps the plain net.Dialer.
+func (m *SMTPMailer) WithDial(dial DialFunc) *SMTPMailer {
+	m.dial = dial
+	return m
 }
 
 // Send transmits an email via SMTP with both HTML and plain-text parts.
 // When SMTP_USERNAME is empty (e.g. smtp4dev in local dev), auth is skipped so
 // that net/smtp doesn't reject the unauthenticated plaintext connection.
+// The dial and the whole exchange are bounded by the mailer's timeout, and the
+// connection is closed on every path.
 func (m *SMTPMailer) Send(to, subject, htmlBody, textBody string) error {
 	// Preserve SendMail's envelope validation before opening a connection.
 	if strings.ContainsAny(m.fromEmail, "\r\n") || strings.ContainsAny(to, "\r\n") {
@@ -86,8 +104,11 @@ func (m *SMTPMailer) Send(to, subject, htmlBody, textBody string) error {
 
 func (m *SMTPMailer) sendSMTP(to, message string) (err error) {
 	expiry := time.Now().Add(m.timeout)
-	dialer := net.Dialer{Timeout: m.timeout, Deadline: expiry}
-	conn, err := dialer.Dial("tcp", net.JoinHostPort(m.host, m.port))
+	// One deadline, fixed before the dial, bounds the dial and every later
+	// phase: a slow dial leaves the exchange only what remains of it.
+	ctx, cancel := context.WithDeadline(context.Background(), expiry)
+	defer cancel()
+	conn, err := m.dial(ctx, "tcp", net.JoinHostPort(m.host, m.port))
 	if err != nil {
 		return err
 	}
@@ -111,7 +132,11 @@ func (m *SMTPMailer) sendSMTP(to, message string) (err error) {
 	}
 	transport.watchingHello = false
 	if ok, _ := client.Extension("STARTTLS"); ok {
-		if err := client.StartTLS(&tls.Config{ServerName: m.host}); err != nil {
+		cfg := m.tlsConfig
+		if cfg == nil {
+			cfg = &tls.Config{ServerName: m.host, MinVersion: tls.VersionTLS12}
+		}
+		if err := client.StartTLS(cfg); err != nil {
 			return err
 		}
 	}

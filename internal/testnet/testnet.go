@@ -10,7 +10,9 @@ import (
 	"time"
 )
 
-// ErrExternalDial is returned when a dial to a non-loopback host is attempted while RefuseExternal is active.
+// ErrExternalDial is returned by every testnet seam (CheckLoopback, DialContext,
+// the RefuseExternal transport and the PoolConfig/ConfigurePgx dial and lookup)
+// when it is asked to reach a non-loopback host; it does not depend on RefuseExternal being active.
 var ErrExternalDial = errors.New("testnet: external network dial refused")
 
 // RefuseExternal replaces http.DefaultTransport with a clone whose DialContext returns
@@ -36,40 +38,17 @@ func RefuseExternal() func() {
 
 	origDialContext := clone.DialContext
 	if origDialContext == nil {
-		origDialContext = (&net.Dialer{
-			Timeout:   30 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext
+		origDialContext = plainDialer().DialContext
 	}
 
 	clone.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		host, _, err := net.SplitHostPort(addr)
-		if err != nil {
-			host = addr
-		}
-		host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
-
-		if !isLoopback(host) {
-			return nil, fmt.Errorf("%w to %s (only loopback dials permitted)", ErrExternalDial, host)
-		}
-
-		return origDialContext(ctx, network, addr)
+		return dialLoopback(ctx, network, addr, origDialContext)
 	}
 
 	if clone.DialTLSContext != nil {
 		origDialTLSContext := clone.DialTLSContext
 		clone.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, err := net.SplitHostPort(addr)
-			if err != nil {
-				host = addr
-			}
-			host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
-
-			if !isLoopback(host) {
-				return nil, fmt.Errorf("%w to %s (only loopback dials permitted)", ErrExternalDial, host)
-			}
-
-			return origDialTLSContext(ctx, network, addr)
+			return dialLoopback(ctx, network, addr, origDialTLSContext)
 		}
 	}
 
@@ -78,6 +57,40 @@ func RefuseExternal() func() {
 	return func() {
 		http.DefaultTransport = orig
 	}
+}
+
+// CheckLoopback returns an error wrapping ErrExternalDial and naming the host when addr
+// (a bare host or host:port, IPv4, IPv6 or DNS name) is not loopback. It never resolves
+// names: the decision is made on the host string alone, before any network traffic.
+func CheckLoopback(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		host = addr
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+
+	if !isLoopback(host) {
+		return fmt.Errorf("%w to %s (only loopback dials permitted)", ErrExternalDial, host)
+	}
+	return nil
+}
+
+// DialContext is the shared refusing dial: it dials addr with a plain net.Dialer only
+// when CheckLoopback allows it, and otherwise returns the ErrExternalDial error. Its
+// signature fits smtp mailers and any other dial seam.
+func DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	return dialLoopback(ctx, network, addr, plainDialer().DialContext)
+}
+
+func dialLoopback(ctx context.Context, network, addr string, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	if err := CheckLoopback(addr); err != nil {
+		return nil, err
+	}
+	return dial(ctx, network, addr)
+}
+
+func plainDialer() *net.Dialer {
+	return &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
 }
 
 // isLoopback reports whether host is a loopback IP or loopback hostname.
