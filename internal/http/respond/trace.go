@@ -29,30 +29,39 @@ func traceFrom(ctx context.Context) *Trace {
 	return nil
 }
 
-// TraceDecoded records the type a request body is decoded into (dst's
-// pointee). Without a Trace in ctx it does nothing.
+// TraceDecoded records the type a request body is decoded into: dst is the
+// decode destination &x, so x's type is recorded. Without a Trace in ctx it
+// does nothing.
 func TraceDecoded(ctx context.Context, dst any) {
 	if t := traceFrom(ctx); t != nil {
-		t.add(&t.decoded, dst)
+		t.add(&t.decoded, decodeTarget(dst))
 	}
 }
 
-// wrote records the type of a success body JSON writes. Error statuses
-// (400 and above) carry the common envelope and are not recorded.
+// decodeTarget is the type a decode destination fills: the pointee of a
+// pointer (json.Decode needs &x), the type itself otherwise.
+func decodeTarget(dst any) reflect.Type {
+	typ := reflect.TypeOf(dst)
+	if typ != nil && typ.Kind() == reflect.Pointer {
+		return typ.Elem()
+	}
+	return typ
+}
+
+// wrote records the exact dynamic type of a success body JSON writes: a *T
+// is recorded as *T, not T, since it encodes differently (a nil *T is JSON
+// null). Error statuses (400 and above) carry the common envelope and are
+// not recorded.
 func wrote(ctx context.Context, status int, v any) {
 	if status >= 400 {
 		return
 	}
 	if t := traceFrom(ctx); t != nil {
-		t.add(&t.wrote, v)
+		t.add(&t.wrote, reflect.TypeOf(v))
 	}
 }
 
-func (t *Trace) add(list *[]reflect.Type, v any) {
-	typ := reflect.TypeOf(v)
-	if typ != nil && typ.Kind() == reflect.Pointer {
-		typ = typ.Elem() // a decode target is &x; record x's type
-	}
+func (t *Trace) add(list *[]reflect.Type, typ reflect.Type) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	*list = append(*list, typ)

@@ -12,8 +12,8 @@ type writtenBody struct {
 	OK bool `json:"ok"`
 }
 
-// JSON records the type of each success body it writes into the request's
-// Trace; an error status (400 and above) records nothing, and without a
+// JSON records the exact dynamic type of each success body it writes into
+// the request's Trace (a *T stays *T, even a nil one); an error status (400 and above) records nothing, and without a
 // Trace nothing is recorded and the body is still written.
 func TestJSONRecordsWrittenType(t *testing.T) {
 	t.Parallel()
@@ -24,7 +24,9 @@ func TestJSONRecordsWrittenType(t *testing.T) {
 		want   []reflect.Type
 	}{
 		{"200 body", http.StatusOK, writtenBody{OK: true}, []reflect.Type{reflect.TypeFor[writtenBody]()}},
-		{"201 pointer body", http.StatusCreated, &writtenBody{}, []reflect.Type{reflect.TypeFor[writtenBody]()}},
+		{"201 pointer body keeps the pointer", http.StatusCreated, &writtenBody{}, []reflect.Type{reflect.TypeFor[*writtenBody]()}},
+		{"typed nil pointer keeps the pointer", http.StatusOK, (*writtenBody)(nil), []reflect.Type{reflect.TypeFor[*writtenBody]()}},
+		{"untyped nil", http.StatusOK, nil, []reflect.Type{nil}},
 		{"399 is still success", 399, writtenBody{}, []reflect.Type{reflect.TypeFor[writtenBody]()}},
 		{"400 error envelope", http.StatusBadRequest, ErrorBody{}, nil},
 		{"500 error envelope", http.StatusInternalServerError, ErrorBody{}, nil},

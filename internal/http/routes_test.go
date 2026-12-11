@@ -152,6 +152,12 @@ func TestRouteSetRefusals(t *testing.T) {
 		{"top first-segment wildcard", "first-segment wildcard", func() { newTopRoutes().HandleFunc("/{x}/y", noop) }},
 		{"top first-segment rest wildcard", "first-segment wildcard", func() { newTopRoutes().HandleFunc("GET /{x...}", noop) }},
 		{"top host", "is not \"[METHOD ]/path\"", func() { newTopRoutes().HandleFunc("GET example.com/x", noop) }},
+		// ServeMux unescapes literal segments, so these all serve /api paths.
+		{"top escaped api", "at or under /api", func() { newTopRoutes().HandleFunc("/%61pi/v1/x", noop) }},
+		{"top escaped api with method", "at or under /api", func() { newTopRoutes().HandleFunc("GET /a%70i/v1/x", noop) }},
+		{"top fully escaped api", "at or under /api", func() { newTopRoutes().HandleFunc("GET /%61%70%69", noop) }},
+		{"top escaped api mount", "at or under /api", func() { newTopRoutes().HandleFunc("/%61pi/", noop) }},
+		{"top bad escape", "cannot unescape", func() { newTopRoutes().HandleFunc("GET /%zz/x", noop) }},
 		{"Handler without the mount", "never mounted", func() {
 			s := newTopRoutes()
 			s.HandleFunc("GET /health", noop)
@@ -189,6 +195,7 @@ func TestRouteSetRefusals(t *testing.T) {
 	top.HandleFunc("GET /health", noop)
 	top.Handle("GET /dev/", http.HandlerFunc(noop))
 	top.HandleFunc("GET /app/{$}", noop)
+	top.HandleFunc("GET /%61pp-x", noop) // escaped, but not api
 	top.Handle("/api/", http.HandlerFunc(noop))
 	if top.Handler() == nil {
 		t.Error("Handler() of a mounted top set is nil")
@@ -278,4 +285,67 @@ func TestRouteSetHook(t *testing.T) {
 			t.Error("a nil hook still wrapped the handler")
 		}
 	})
+}
+
+// The refused escaped spellings are not hypothetical: a plain ServeMux
+// serves an /api request with each of them.
+func TestEscapedAPIPatternsMatchAPIPaths(t *testing.T) {
+	for _, pattern := range []string{"/%61pi/v1/x", "GET /a%70i/v1/x"} {
+		mux := http.NewServeMux()
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/x", nil))
+		if rec.Code != http.StatusTeapot {
+			t.Errorf("%q did not serve GET /api/v1/x (status %d); the refusal row tests nothing", pattern, rec.Code)
+		}
+	}
+}
+
+// No code outside the registry can reach a set's ServeMux: the set holds
+// no ServeMux in any field, Handler returns a wrapper rather than the mux,
+// and a registration after the set is checked (mustMatch, Handler) panics,
+// so the live router can gain no route the table check did not see.
+func TestRouteSetMuxUnreachable(t *testing.T) {
+	muxType := reflect.TypeFor[*http.ServeMux]()
+	setType := reflect.TypeFor[routeSet]()
+	for i := range setType.NumField() {
+		if f := setType.Field(i); f.Type == muxType || f.Type == muxType.Elem() {
+			t.Errorf("routeSet.%s is a %v: the mux would be reachable from the package", f.Name, f.Type)
+		}
+	}
+	for i := range reflect.TypeFor[*routeSet]().NumMethod() {
+		m := reflect.TypeFor[*routeSet]().Method(i)
+		for o := range m.Type.NumOut() {
+			if m.Type.Out(o) == muxType {
+				t.Errorf("routeSet.%s returns the mux", m.Name)
+			}
+		}
+	}
+
+	top := newTopRoutes()
+	top.Handle("/api/", http.HandlerFunc(noop))
+	h := top.Handler()
+	if _, isMux := h.(*http.ServeMux); isMux {
+		t.Error("Handler() returned the raw ServeMux")
+	}
+	mustPanic(t, "top route after Handler", "after the set was checked", func() { top.HandleFunc("GET /late", noop) })
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/late", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("GET /late after the refused registration: status %d, want 404", rec.Code)
+	}
+
+	api := newAPIRoutes(nil)
+	api.HandleFunc("GET /api/v1/x", noop)
+	api.mustMatch([]handlers.RouteTypes{{Pattern: "GET /x"}})
+	mustPanic(t, "API route after mustMatch", "after the set was checked", func() { api.HandleFunc("GET /api/v1/late", noop) })
+	mustPanic(t, "API fallback after mustMatch", "after the set was checked", func() { api.HandleFunc("/api/", noop) })
+	rec = httptest.NewRecorder()
+	api.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/late", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("GET /api/v1/late after the refused registration: status %d, want 404", rec.Code)
+	}
+	if want := []string{"GET /api/v1/x"}; !slices.Equal(api.Keys(), want) {
+		t.Errorf("Keys() = %v, want %v", api.Keys(), want)
+	}
 }

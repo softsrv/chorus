@@ -94,7 +94,11 @@ declared): a route added to or removed from `router.go` without the table, or
 the reverse, fails the default Go tests. Every API pattern must be
 `"METHOD /api/v1/..."` of literal or `{name}` segments; the one methodless
 pattern is the `/api/` fallback that answers unknown API paths with a JSON
-404, and no other mux may register anything at or under `/api`. The handlers
+404, and no other mux may register anything at or under `/api` (a top-level
+pattern's first segment is compared after the percent-unescaping ServeMux
+applies, so `/%61pi/...` is refused too). The registry keeps its ServeMux
+where no other code can name it and refuses a registration once the table
+check has run. The handlers
 package tests require every request body to be decoded into a named type the
 table lists. The intended integration check compares each route's observed
 request and response types with the table.

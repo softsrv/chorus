@@ -3,6 +3,7 @@ package http
 import (
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"regexp"
 	"slices"
@@ -35,27 +36,79 @@ type RouteObservation struct {
 // registers every route through one, so the set it serves is enumerated as
 // it is built and each pattern is checked before the mux sees it.
 //
+// The mux is a local of newRouteSet, captured only by the closures below:
+// no field, method result or other file of the package can name it, so the
+// one way to register on it is Handle, which checks the pattern first. The
+// top set's Handler and the API set's ServeHTTP serve it without exposing it.
+// A set is sealed once checked (mustMatch for the API set, Handler for the
+// top set): a registration after that panics, so no route is added after the
+// table check.
+//
 // An API set (newAPIRoutes) accepts only "METHOD /api/v1/<segments>" routes,
 // each segment a literal or a {name} wildcard, plus the methodless /api/
 // fallback once. A top set (newTopRoutes) refuses anything at or under /api
-// except the one /api/ mount, and anything under a first-segment wildcard
-// except the site root /{$}. Every refusal panics at startup, as ServeMux
-// itself does on a conflicting pattern.
+// (literal segments compared after the unescaping ServeMux applies) except
+// the one /api/ mount, and anything under a first-segment wildcard except the
+// site root /{$}. Every refusal panics at startup, as ServeMux itself does on
+// a conflicting pattern.
 type routeSet struct {
-	mux      *http.ServeMux
-	api      bool
-	hook     func(RouteObservation)
-	keys     map[string]string // normalised key -> registered pattern
-	fallback bool              // API set: /api/ registered
-	mounted  bool              // top set: /api/ registered
+	register func(pattern string, h http.Handler)
+	serve    func(http.ResponseWriter, *http.Request)
+	handler  func() http.Handler
+	keys     func() []string
+	match    func(table []handlers.RouteTypes)
 }
 
 func newAPIRoutes(hook func(RouteObservation)) *routeSet {
-	return &routeSet{mux: http.NewServeMux(), api: true, hook: hook, keys: make(map[string]string)}
+	return newRouteSet(true, hook)
 }
 
 func newTopRoutes() *routeSet {
-	return &routeSet{mux: http.NewServeMux(), keys: make(map[string]string)}
+	return newRouteSet(false, nil)
+}
+
+func newRouteSet(api bool, hook func(RouteObservation)) *routeSet {
+	mux := http.NewServeMux()
+	keys := make(map[string]string) // normalised key -> registered pattern
+	var fallback, mounted, sealed bool
+	return &routeSet{
+		register: func(pattern string, h http.Handler) {
+			if sealed {
+				refuse("pattern %q is registered after the set was checked", pattern)
+			}
+			if api {
+				h = admitAPI(pattern, h, keys, &fallback, hook)
+			} else {
+				admitTop(pattern, keys, &mounted)
+			}
+			mux.Handle(pattern, h)
+		},
+		serve: func(w http.ResponseWriter, r *http.Request) { mux.ServeHTTP(w, r) },
+		handler: func() http.Handler {
+			if api {
+				refuse("Handler is for the top set; mount the API set with Handle(%q, ...)", apiMount)
+			}
+			if !mounted {
+				refuse("the top set never mounted the API at %q", apiMount)
+			}
+			sealed = true
+			return http.HandlerFunc(mux.ServeHTTP)
+		},
+		keys: func() []string {
+			out := make([]string, 0, len(keys))
+			for key := range keys {
+				out = append(out, key)
+			}
+			slices.Sort(out)
+			return out
+		},
+		match: func(table []handlers.RouteTypes) {
+			if problems := routeTableProblems(keys, table); len(problems) > 0 {
+				refuse("NewRouter's API routes differ from handlers.APIRoutes:\n  %s", strings.Join(problems, "\n  "))
+			}
+			sealed = true
+		},
+	}
 }
 
 var (
@@ -95,49 +148,44 @@ func TableRouteKey(pattern string) (key string, ok bool) {
 }
 
 // Handle registers h for pattern after checking the pattern is one this set
-// may serve; it panics naming the pattern otherwise.
+// may serve; it panics naming the pattern otherwise, or once the set is sealed.
 func (s *routeSet) Handle(pattern string, h http.Handler) {
-	if s.api {
-		h = s.admitAPI(pattern, h)
-	} else {
-		s.admitTop(pattern)
-	}
-	s.mux.Handle(pattern, h)
+	s.register(pattern, h)
 }
 
 // HandleFunc is Handle for a handler function.
 func (s *routeSet) HandleFunc(pattern string, h func(http.ResponseWriter, *http.Request)) {
-	s.Handle(pattern, http.HandlerFunc(h))
+	s.register(pattern, http.HandlerFunc(h))
 }
 
-func (s *routeSet) admitAPI(pattern string, h http.Handler) http.Handler {
+func admitAPI(pattern string, h http.Handler, keys map[string]string, fallback *bool, hook func(RouteObservation)) http.Handler {
 	if pattern == apiMount {
-		if s.fallback {
+		if *fallback {
 			refuse("the API fallback %q is registered twice", pattern)
 		}
-		s.fallback = true
+		*fallback = true
 		return h // the JSON 404 is not a route: never observed
 	}
 	key, ok := routeKey(pattern)
 	if !ok {
 		refuse("API pattern %q is not \"METHOD /api/v1/\" plus literal or {name} segments", pattern)
 	}
-	if prev, dup := s.keys[key]; dup {
+	if prev, dup := keys[key]; dup {
 		refuse("API pattern %q has the shape of %q", pattern, prev)
 	}
-	s.keys[key] = pattern
-	if s.hook == nil {
+	keys[key] = pattern
+	if hook == nil {
 		return h
 	}
-	return observed(key, pattern, s.hook, h)
+	return observed(key, pattern, hook, h)
 }
 
-func (s *routeSet) admitTop(pattern string) {
+func admitTop(pattern string, keys map[string]string, mounted *bool) {
 	if pattern == apiMount {
-		if s.mounted {
+		if *mounted {
 			refuse("the API mount %q is registered twice", pattern)
 		}
-		s.mounted = true
+		*mounted = true
 		return
 	}
 	m := topPattern.FindStringSubmatch(pattern)
@@ -145,51 +193,51 @@ func (s *routeSet) admitTop(pattern string) {
 		refuse("top-level pattern %q is not \"[METHOD ]/path\"", pattern)
 	}
 	path := m[2]
-	first, _, _ := strings.Cut(path[1:], "/")
-	switch {
+	rawFirst, _, _ := strings.Cut(path[1:], "/")
+	switch first, err := literalSegment(rawFirst); {
+	case err != nil:
+		refuse("top-level pattern %q has a first segment ServeMux cannot unescape: %v", pattern, err)
 	case first == "api":
 		refuse("top-level pattern %q is at or under /api; API routes belong to the API set", pattern)
 	case path == "/{$}":
-	case strings.HasPrefix(first, "{"):
+	case strings.HasPrefix(rawFirst, "{"):
 		refuse("top-level pattern %q is under a first-segment wildcard, which would also match /api", pattern)
 	}
-	s.keys[pattern] = pattern
+	keys[pattern] = pattern
+}
+
+// literalSegment is a pattern segment as ServeMux matches it: a wildcard
+// segment (starting with "{") as written, a literal one percent-unescaped.
+func literalSegment(segment string) (string, error) {
+	if strings.HasPrefix(segment, "{") {
+		return segment, nil
+	}
+	return url.PathUnescape(segment)
 }
 
 // ServeHTTP serves the set's mux, so an API set can be mounted as a handler.
 func (s *routeSet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	s.mux.ServeHTTP(w, r)
+	s.serve(w, r)
 }
 
-// Handler returns the top set's mux; it panics unless the API is mounted.
+// Handler returns a handler serving the top set's mux (never the mux itself)
+// and seals the set; it panics unless the API is mounted.
 func (s *routeSet) Handler() http.Handler {
-	if s.api {
-		refuse("Handler is for the top set; mount the API set with Handle(%q, ...)", apiMount)
-	}
-	if !s.mounted {
-		refuse("the top set never mounted the API at %q", apiMount)
-	}
-	return s.mux
+	return s.handler()
 }
 
 // Keys lists the set's registered route keys, sorted: for the API set the
 // normalised key of each route (the /api/ fallback is not a route).
 func (s *routeSet) Keys() []string {
-	keys := make([]string, 0, len(s.keys))
-	for key := range s.keys {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	return keys
+	return s.keys()
 }
 
 // mustMatch panics unless the API set's routes are exactly the table's,
 // after normalising each table pattern with TableRouteKey; two table entries with
-// one key, or a table pattern that is not an API route, panic too.
+// one key, or a table pattern that is not an API route, panic too. It seals
+// the set: a route registered after the check panics.
 func (s *routeSet) mustMatch(table []handlers.RouteTypes) {
-	if problems := routeTableProblems(s.keys, table); len(problems) > 0 {
-		refuse("NewRouter's API routes differ from handlers.APIRoutes:\n  %s", strings.Join(problems, "\n  "))
-	}
+	s.match(table)
 }
 
 // routeTableProblems compares registered keys with the table's normalised

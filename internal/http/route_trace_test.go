@@ -14,6 +14,7 @@ import (
 
 	internalhttp "github.com/softsrv/chorus/internal/http"
 	"github.com/softsrv/chorus/internal/http/handlers"
+	"github.com/softsrv/chorus/internal/http/respond"
 )
 
 // routeCollector gathers the router's observations (RouterConfig.RouteHook)
@@ -217,6 +218,40 @@ func TestRouteTraceComparator(t *testing.T) {
 			t.Fatalf("problems %q, want one", problems)
 		}
 	})
+}
+
+// What respond.JSON records flows into the comparator unchanged: a route
+// declared to answer a traceResp value fails when its handler writes a
+// *traceResp instead, or a typed nil *traceResp (which encodes as null).
+func TestRouteTraceResponsePointerIdentity(t *testing.T) {
+	table := []handlers.RouteTypes{{Pattern: "GET /things", Response: reflect.TypeFor[traceResp]()}}
+	for _, tc := range []struct {
+		name string
+		body any
+		want string // "" = no problem
+	}{
+		{"value as declared", traceResp{C: "x"}, ""},
+		{"pointer write", &traceResp{C: "x"}, "answers 200 with *http_test.traceResp, but the table declares http_test.traceResp"},
+		{"typed nil pointer write", (*traceResp)(nil), "answers 200 with *http_test.traceResp, but the table declares http_test.traceResp"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trace := &respond.Trace{}
+			rec := httptest.NewRecorder()
+			respond.JSON(respond.WithTrace(context.Background(), trace), rec, http.StatusOK, tc.body)
+			c := &routeCollector{}
+			c.Hook(internalhttp.RouteObservation{Key: "GET /api/v1/things", Pattern: "GET /api/v1/things", Status: rec.Code, Decoded: trace.Decoded(), Wrote: trace.Wrote()})
+			problems := c.Problems(table, false)
+			if tc.want == "" {
+				if len(problems) != 0 {
+					t.Fatalf("problems %q, want none", problems)
+				}
+				return
+			}
+			if len(problems) != 1 || !strings.Contains(problems[0], tc.want) {
+				t.Fatalf("problems %q, want exactly one containing %q", problems, tc.want)
+			}
+		})
+	}
 }
 
 func types2(o ...internalhttp.RouteObservation) []internalhttp.RouteObservation { return o }
