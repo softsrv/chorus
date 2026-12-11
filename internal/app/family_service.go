@@ -151,20 +151,12 @@ func (s *FamilyService) PointsHistory(ctx context.Context, userID, householdID, 
 		return nil, err
 	}
 
-	if limit <= 0 {
-		limit = 50
-	} else if limit > 100 {
-		limit = 100
-	}
-	if offset < 0 {
-		offset = 0
-	}
-
+	pageLimit, pageOffset := historyServicePage(limit, offset)
 	rows, err := s.q.ListMemberPointsAwards(ctx, db.ListMemberPointsAwardsParams{
 		HouseholdID: householdID,
 		MemberID:    memberID,
-		Limit:       limit,
-		Offset:      offset,
+		Limit:       pageLimit,
+		Offset:      pageOffset,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list member points awards: %w", err)
