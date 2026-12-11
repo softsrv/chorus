@@ -280,17 +280,33 @@ func (js browserRouteSource) formValues(body []catchToken) ([]browserBodyField, 
 		if toks[i].kind != "=>" {
 			continue
 		}
-		// The arrow must bind the body's name among its parameters.
+		// The arrow must bind the body's name. dom.js form() calls onSubmit(values,
+		// $form): only a first parameter that is exactly the name is the values;
+		// the name bound anywhere else in the list is not.
 		start := i - 1
 		switch toks[start].kind {
 		case body[0].kind:
 		case ")":
-			open := start - 1
-			for open >= 0 && toks[open].kind != "(" {
-				open--
+			open, depth := start-1, 0
+			for ; open >= 0; open-- {
+				if k := toks[open].kind; k == ")" {
+					depth++
+				} else if k == "(" {
+					if depth == 0 {
+						break
+					}
+					depth--
+				}
 			}
-			if open < 0 || !slices.ContainsFunc(toks[open+1:start], func(t catchToken) bool { return t.kind == body[0].kind }) {
+			if open < 0 {
 				continue
+			}
+			params := splitTopLevel(toks[open+1 : start])
+			if !slices.ContainsFunc(toks[open+1:start], func(t catchToken) bool { return t.kind == body[0].kind }) {
+				continue
+			}
+			if len(params) == 0 || len(params[0]) != 1 || params[0][0].kind != body[0].kind {
+				return nil, false // bound, but not as the first parameter: not the form's values
 			}
 			start = open
 		default:
@@ -566,10 +582,14 @@ func (js browserRouteSource) payloadProblems(contract browserPayloadContract, ta
 	return problems
 }
 
-// browserNoBody reports whether a body argument is undefined, which api.js
-// sends as no body at all. null is not: JSON.stringify sends it as "null".
+// browserNoBody reports whether a (parenthesis-free) body argument is, as a
+// whole, the identifier undefined, which api.js sends as no body at all.
+// Every other expression is a body: null is sent as "null", and an
+// expression merely starting with undefined or void (`void 0 ?? {...}`,
+// `undefined || x`) may evaluate to an object. No dev-client call writes
+// void, so it has no exemption.
 func browserNoBody(body []catchToken) bool {
-	return len(body) == 1 && body[0].kind == "undefined" || len(body) >= 2 && body[0].kind == "void"
+	return len(body) == 1 && body[0].kind == "undefined"
 }
 
 // browserPayloadProblems checks every file (name -> source) against the
@@ -686,6 +706,15 @@ func TestBrowserPayloadRejectDrift(t *testing.T) {
 		{"form with a built fields list cannot be read", "form({ fields: specs, onSubmit: async (v) => { await api('POST', '/things', v); } })", nil, []string{`body v of POST /things cannot be read`}},
 		{"an inner arrow rebinding v is not the form's values", fmt.Sprintf(formOf, `{ name: 'name' }`, `x`) + "; form({ fields: [{ name: 'name' }], onSubmit: async (v) => { list.map((v) => api('POST', '/things', v)); } })", nil, []string{`body v of POST /things cannot be read`, `body x of POST /things cannot be read`}},
 		{"v outside onSubmit is not form values", "const v = {}; api('POST', '/things', v)", nil, []string{`body v of POST /things cannot be read`}},
+		// Only onSubmit's first parameter is the values: dom.js calls onSubmit(values, $form).
+		{"the second onSubmit parameter is the form, not its values", "form({ fields: [{ name: 'name' }], onSubmit: async (v, $form) => { await api('POST', '/things', $form); } })", nil, []string{`body $form of POST /things cannot be read`}},
+		{"a second parameter named like the body is not the values", "form({ fields: [{ name: 'name' }], onSubmit: async (f, v) => { await api('POST', '/things', v); } })", nil, []string{`body v of POST /things cannot be read`}},
+		{"a spread of the second parameter is not the values", "form({ fields: [{ name: 'name' }], onSubmit: async (x, v) => { await api('POST', '/things', { ...v }); } })", nil, []string{`spread ...v of POST /things cannot be read`}},
+		{"a destructured first parameter is not the values object", "form({ fields: [{ name: 'name' }], onSubmit: async ({ v }) => { await api('POST', '/things', v); } })", nil, []string{`body v of POST /things cannot be read`}},
+		{"a defaulted first parameter is not read", "form({ fields: [{ name: 'name' }], onSubmit: async (v = {}) => { await api('POST', '/things', v); } })", nil, []string{`body v of POST /things cannot be read`}},
+		{"a call in a later default does not hide the parameter list", "form({ fields: [{ name: 'name' }], onSubmit: async (f, v = g()) => { await api('POST', '/things', v); } })", nil, []string{`body v of POST /things cannot be read`}},
+		{"the first of two parameters is the values", "form({ fields: [{ name: 'nmae' }], onSubmit: async (v, $form) => { await api('POST', '/things', v); } })", nil, []string{`body key "nmae" is not a field of thing`}},
+		{"a bare first parameter is the values", "form({ fields: [{ name: 'nmae' }], onSubmit: v => api('POST', '/things', v) })", nil, []string{`body key "nmae" is not a field of thing`}},
 		{"unknown key in a conditional spread", `api('POST', '/things', { ...(v ? {} : { bogus: 1 }), name: 'a' })`, nil, []string{`"bogus" is not a field`}},
 		{"known key in a conditional spread", `api('POST', '/things', { ...(v ? {} : { points: 1 }), name: 'a' })`, nil, nil},
 		{"computed key", `api('POST', '/things', { [k]: 1 })`, nil, []string{`a member of the POST /things body cannot be read`}},
@@ -697,7 +726,11 @@ func TestBrowserPayloadRejectDrift(t *testing.T) {
 		{"identifier body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `, body)`, nil, []string{`takes no body`}},
 		{"no body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `)`, nil, nil},
 		{"undefined body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `, undefined)`, nil, nil},
-		{"void body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `, void 0)`, nil, nil},
+		{"void body is a body", `api('DELETE', ` + "`/things/${t.id}`" + `, void 0)`, nil, []string{`DELETE /things/{id} takes no body`}},
+		{"void 0 ?? object sends the object", `api('DELETE', ` + "`/things/${t.id}`" + `, void 0 ?? { force: true })`, nil, []string{`DELETE /things/{id} takes no body`}},
+		{"undefined || object sends the object", `api('DELETE', ` + "`/things/${t.id}`" + `, undefined || { force: true })`, nil, []string{`DELETE /things/{id} takes no body`}},
+		{"undefined ?? object on a typed route is unreadable", `api('POST', '/things', undefined ?? { nmae: 1 })`, nil, []string{`body undefined ?? { nmae: 1 } of POST /things cannot be read`}},
+		{"parenthesised undefined is no body", `api('DELETE', ` + "`/things/${t.id}`" + `, (undefined))`, nil, nil},
 		{"null body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `, null)`, nil, []string{`DELETE /things/{id} takes no body`}},
 		{"parenthesised null body on a route with no request type", `api('DELETE', ` + "`/things/${t.id}`" + `, (null))`, nil, []string{`takes no body`}},
 		{"null body on a route that reads an object", `api('POST', '/things', null)`, nil, []string{`body null is sent to POST /things, which reads a thing object`}},
