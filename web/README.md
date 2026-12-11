@@ -83,8 +83,10 @@ table `handlers.APIRoutes` (`internal/http/handlers/route_table.go`), the one
 owner of each route's request and response wire types. `API_ROUTES` maps each
 `"METHOD /path"` (without the `/api/v1` prefix, with the router's wildcard
 names) to the request and response types of that route; `API_TYPES` spells
-each named type. `json.RawMessage` fields are emitted as `raw` until their
-intended types are declared. Regenerate with the command under "API field
+each named type. A `json.RawMessage` field takes its type from the declared
+table `rawFieldTypes` (`internal/http/handlers/contract_raw_test.go`: integer,
+integer|null, date|null or uuid|null), and an undeclared raw field fails
+generation. Regenerate with the command under "API field
 spellings".
 
 `NewRouter` registers every API route through one registry

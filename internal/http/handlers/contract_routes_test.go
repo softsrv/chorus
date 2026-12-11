@@ -87,11 +87,17 @@ func TestAPIRouteTableRenders(t *testing.T) {
 		`"DELETE /households/{householdID}": {"request":null,"response":null},`,
 		`"listResponse[questScheduleJSON]": {"items":"[@questScheduleJSON]"},`,
 		`"emptyBody": {},`,
-		`"cost":"raw"`,
+		`"cost":"integer"`,
+		`"min_age":"integer|null"`,
+		`"event_start_date":"date|null"`,
+		`"for_member_id":"uuid|null"`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("rendered routes lack %s", want)
 		}
+	}
+	if strings.Contains(text, `"raw"`) {
+		t.Error("a field is rendered as the raw kind")
 	}
 	if strings.Count(text, "\n") > 400 {
 		t.Errorf("the routes render to %d lines; one line per route and type is expected", strings.Count(text, "\n"))

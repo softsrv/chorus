@@ -24,7 +24,6 @@ const (
 	wireNumber   = "number"
 	wireString   = "string"
 	wireBool     = "bool"
-	wireRaw      = "raw" // json.RawMessage: the one deliberate untyped field
 	wireNullable = "|null"
 )
 
@@ -45,10 +44,33 @@ type wireStruct map[string]string
 // wireEncoder derives the wire shape of Go types from the types themselves.
 type wireEncoder struct {
 	structs map[string]wireStruct
+	// raw is the declared type of each json.RawMessage field, by rawFieldKey.
+	// A raw field with no entry fails: the encoder never publishes an
+	// untyped field.
+	raw map[string]string
 }
 
 func newWireEncoder() *wireEncoder {
-	return &wireEncoder{structs: make(map[string]wireStruct)}
+	return &wireEncoder{
+		structs: make(map[string]wireStruct),
+		raw:     rawFieldTypes,
+	}
+}
+
+// rawKind is the declared wire type of the json.RawMessage field goField of
+// the struct declared as structName. The key is the one the source walk of
+// contract_raw_test.go makes (rawFieldKey), so an embedded struct's raw field
+// is keyed by the struct that declares it, never by the struct embedding it.
+func (e *wireEncoder) rawKind(structName, goField, where string) (string, error) {
+	key := rawFieldKey(structName, goField)
+	declared, ok := e.raw[key]
+	if !ok {
+		return "", fmt.Errorf("%s: json.RawMessage field %s has no entry in rawFieldTypes; declare its intended type", where, key)
+	}
+	if !slices.Contains(rawDeclarableTypes, declared) {
+		return "", fmt.Errorf("%s: rawFieldTypes[%s] = %q is not one of %q", where, key, declared, rawDeclarableTypes)
+	}
+	return declared, nil
 }
 
 // wireName is the name a struct is published under: its Go name, with a
@@ -69,7 +91,7 @@ func (e *wireEncoder) ref(t reflect.Type) (string, error) {
 func (e *wireEncoder) value(t reflect.Type, where string) (string, error) {
 	switch t {
 	case rawMessageType:
-		return wireRaw, nil
+		return "", fmt.Errorf("%s: json.RawMessage is only supported as a direct struct field, which takes its type from rawFieldTypes", where)
 	case uuidType:
 		return wireUUID, nil
 	case timeType:
@@ -80,7 +102,7 @@ func (e *wireEncoder) value(t reflect.Type, where string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if strings.HasSuffix(inner, wireNullable) || inner == wireRaw {
+		if strings.HasSuffix(inner, wireNullable) {
 			return "", fmt.Errorf("%s: %s is already nullable", where, t)
 		}
 		return inner + wireNullable, nil
@@ -169,7 +191,13 @@ func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct
 			}
 			return fmt.Errorf("%s: no json tag; the wire name would be the Go name", where)
 		}
-		kind, err := e.value(field.Type, where)
+		var kind string
+		var err error
+		if field.Type == rawMessageType {
+			kind, err = e.rawKind(rawOwnerName(t), field.Name, where)
+		} else {
+			kind, err = e.value(field.Type, where)
+		}
 		if err != nil {
 			return err
 		}
@@ -198,7 +226,17 @@ type wireFixtureInner struct {
 }
 
 type wireFixtureEmbedded struct {
-	EmbeddedID uuid.UUID `json:"embedded_id"`
+	EmbeddedID  uuid.UUID       `json:"embedded_id"`
+	EmbeddedRaw json.RawMessage `json:"embedded_raw"`
+}
+
+// fixtureRawTypes declares wireFixture's two raw fields, the second one
+// under the struct that declares it.
+func fixtureRawTypes() map[string]string {
+	return map[string]string{
+		"wireFixture.Raw":                 "integer|null",
+		"wireFixtureEmbedded.EmbeddedRaw": "date|null",
+	}
 }
 
 type wireFixtureEmpty struct{}
@@ -240,6 +278,7 @@ type wireFixture struct {
 
 func TestWireTypeEncoding(t *testing.T) {
 	enc := newWireEncoder()
+	enc.raw = fixtureRawTypes()
 	ref, err := enc.ref(reflect.TypeFor[wireFixture]())
 	if err != nil {
 		t.Fatal(err)
@@ -250,13 +289,13 @@ func TestWireTypeEncoding(t *testing.T) {
 	got := map[string]wireStruct(enc.structs)
 	want := map[string]wireStruct{
 		"wireFixture": {
-			"embedded_id": "uuid", "id": "uuid", "at": "datetime", "until": "datetime|null",
+			"embedded_id": "uuid", "embedded_raw": "date|null", "id": "uuid", "at": "datetime", "until": "datetime|null",
 			"count": "integer", "big": "integer", "small": "integer",
 			"ratio": "number", "single": "number", "name": "string", "flag": "bool",
 			"next": "integer|null", "nick?": "string|null", "tags": "[string]",
 			"inner": "@wireFixtureInner", "maybe": "@wireFixtureInner|null", "many": "[@wireFixtureInner]",
 			"nested": "[[integer]]", "empty": "@wireFixtureEmpty", "listed": "@wireFixtureList[UUID]",
-			"raw": "raw", "optional?": "[@wireFixtureList[wireFixtureInner]]",
+			"raw": "integer|null", "optional?": "[@wireFixtureList[wireFixtureInner]]",
 		},
 		"wireFixtureInner":                  {"note": "string"},
 		"wireFixtureEmpty":                  {},
@@ -402,16 +441,57 @@ func TestWireTypeRejectsUnmappable(t *testing.T) {
 	}
 }
 
-func TestWireTypeRawMessageIsRaw(t *testing.T) {
+func TestWireTypeRawMessageTakesDeclaredType(t *testing.T) {
 	type rawField struct {
 		Cost json.RawMessage `json:"cost"`
 	}
-	enc := newWireEncoder()
-	if _, err := enc.ref(reflect.TypeFor[rawField]()); err != nil {
-		t.Fatal(err)
+	for _, declared := range rawDeclarableTypes {
+		enc := newWireEncoder()
+		enc.raw = map[string]string{"rawField.Cost": declared}
+		if _, err := enc.ref(reflect.TypeFor[rawField]()); err != nil {
+			t.Fatal(err)
+		}
+		if got := enc.structs["rawField"]["cost"]; got != declared {
+			t.Errorf("json.RawMessage declared %q encoded as %q", declared, got)
+		}
 	}
-	if got := enc.structs["rawField"]["cost"]; got != "raw" {
-		t.Fatalf("json.RawMessage encoded as %q, want raw (never string or integer)", got)
+}
+
+// An undeclared raw field fails the render, whatever shape holds it.
+func TestWireTypeRawMessageUndeclaredFails(t *testing.T) {
+	type rawField struct {
+		Cost json.RawMessage `json:"cost"`
+	}
+	type rawPointer struct {
+		Cost *json.RawMessage `json:"cost"`
+	}
+	type rawList struct {
+		Costs []json.RawMessage `json:"costs"`
+	}
+	for _, tc := range []struct {
+		label    string
+		typ      reflect.Type
+		declared map[string]string
+		want     string
+	}{
+		{"no entry", reflect.TypeFor[rawField](), nil, "rawField.Cost has no entry in rawFieldTypes"},
+		{"entry for another struct", reflect.TypeFor[rawField](), map[string]string{"other.Cost": "integer"}, "rawField.Cost has no entry"},
+		{"undeclarable type", reflect.TypeFor[rawField](), map[string]string{"rawField.Cost": "raw"}, `"raw" is not one of`},
+		{"pointer to raw", reflect.TypeFor[rawPointer](), map[string]string{"rawPointer.Cost": "integer"}, "only supported as a direct struct field"},
+		{"slice of raw", reflect.TypeFor[rawList](), map[string]string{"rawList.Costs": "integer"}, "only supported as a direct struct field"},
+		{"embedded raw keyed by the embedding struct", reflect.TypeFor[wireFixture](), map[string]string{"wireFixture.Raw": "integer", "wireFixture.EmbeddedRaw": "date|null"}, "wireFixtureEmbedded.EmbeddedRaw has no entry"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			enc := newWireEncoder()
+			enc.raw = tc.declared
+			got, err := enc.ref(tc.typ)
+			if err == nil {
+				t.Fatalf("rendered %q; want an error", got)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q does not contain %q", err, tc.want)
+			}
+		})
 	}
 }
 
