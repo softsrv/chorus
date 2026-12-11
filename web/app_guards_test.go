@@ -169,6 +169,81 @@ func TestApp_FilesUnderSizeBar(t *testing.T) {
 	}
 }
 
+// hashRouteLiterals returns the string and template-opening literals in src
+// whose text starts with "#/": a hash route written by hand. Comments and
+// regexes never match. Known gap: browserCatchTokens emits no token for
+// template text after a ${...}, so `${x}#/y` is not seen.
+func hashRouteLiterals(src string) []string {
+	var found []string
+	for _, tok := range browserCatchTokens(src) {
+		if tok.kind != "literal" {
+			continue
+		}
+		// A template's opening token spans only its backtick, so read on from
+		// the token's start rather than to its end.
+		text := src[tok.start:]
+		if strings.ContainsRune("'\"`", rune(text[0])) {
+			text = text[1:]
+		}
+		if strings.HasPrefix(text, "#/") {
+			found = append(found, strings.SplitN(src[tok.start:], "\n", 2)[0])
+		}
+	}
+	return found
+}
+
+// hashRouteViolations lists the files other than js/nav.js, which owns the
+// hash routes, that write one as a literal.
+func hashRouteViolations(files map[string]string) []string {
+	var problems []string
+	for name, src := range files {
+		if name == "js/nav.js" {
+			continue
+		}
+		for _, lit := range hashRouteLiterals(src) {
+			problems = append(problems, "app/"+name+" writes the hash route literal "+lit+"; build it from js/nav.js (ROUTES, memberRoute, grownupsRoute)")
+		}
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+// TestApp_HashRoutesOwnedByNav: js/nav.js is the one owner of the family app's
+// hash routes; every other module builds its links and redirects from it.
+func TestApp_HashRoutesOwnedByNav(t *testing.T) {
+	t.Run("detector fires", func(t *testing.T) {
+		for name, src := range map[string]string{
+			"single-quoted": "go('#/x');",
+			"double-quoted": `go("#/x");`,
+			"template":      "go(`#/m/${id}`);",
+		} {
+			if got := hashRouteLiterals(src); len(got) != 1 {
+				t.Errorf("%s: expected 1 hit in %q, got %v", name, src, got)
+			}
+		}
+		for name, src := range map[string]string{
+			"line comment":  "// go('#/x')\nconst a = 1;",
+			"block comment": "/* go(\"#/x\") */ const a = 1;",
+			"plain string":  "const a = 'home';",
+			"route regex":   "const p = h.replace(/^#\\/?/, '');",
+		} {
+			if got := hashRouteLiterals(src); len(got) != 0 {
+				t.Errorf("%s: expected no hit in %q, got %v", name, src, got)
+			}
+		}
+		const lit = "go('#/x');"
+		if got := hashRouteViolations(map[string]string{"js/nav.js": lit}); len(got) != 0 {
+			t.Errorf("js/nav.js must be exempt, got %v", got)
+		}
+		if got := hashRouteViolations(map[string]string{"js/nav.js": lit, "js/other.js": lit}); len(got) != 1 {
+			t.Errorf("expected exactly js/other.js to fail, got %v", got)
+		}
+	})
+	for _, p := range hashRouteViolations(appJS(t)) {
+		t.Error(p)
+	}
+}
+
 // TestApp_ImportGraph: modules import only siblings that exist, the graph has
 // no cycle, nothing imports the entry module app.js, and no module exports a
 // mutable binding (state lives in store.js's object).
