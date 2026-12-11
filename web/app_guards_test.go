@@ -199,3 +199,83 @@ func TestApp_ImportGraph(t *testing.T) {
 		}
 	}
 }
+
+// Star values are scaled by the server (member_stars on each quest) and the
+// browser only displays them. These patterns find a shipped JS file working a
+// scaled value out itself: any use of a percent other than comparing
+// points_percent with 0 (does this member earn stars at all), or a division by
+// 100 (the percent-then-round step).
+var (
+	jsLineComment   = regexp.MustCompile(`(?m)(^|\s)//.*$`)
+	jsBlockComment  = regexp.MustCompile(`(?s)/\*.*?\*/`)
+	percentUse      = regexp.MustCompile(`(?i)\w*percent\w*(\s*[!=]==\s*0\b)?`)
+	percentCompare0 = regexp.MustCompile(`^points_percent\s*[!=]==\s*0\b`)
+	divideByHundred = regexp.MustCompile(`/\s*100\b`)
+)
+
+// starFormulaViolations lists each place src does star arithmetic.
+func starFormulaViolations(src string) []string {
+	src = jsBlockComment.ReplaceAllString(src, " ")
+	src = jsLineComment.ReplaceAllString(src, " ")
+	var out []string
+	for _, m := range percentUse.FindAllString(src, -1) {
+		if !percentCompare0.MatchString(m) {
+			out = append(out, m)
+		}
+	}
+	out = append(out, divideByHundred.FindAllString(src, -1)...)
+	return out
+}
+
+// TestShippedJS_NoStarArithmetic: no JS file the site ships (the family app
+// and the test client) scales stars; Go owns the rule.
+func TestShippedJS_NoStarArithmetic(t *testing.T) {
+	t.Run("detector fires", func(t *testing.T) {
+		planted := []string{
+			"export const ageStars = (points, member) => Math.floor((points * member.points_percent + 50) / 100);",
+			"const p = member.points_percent;",
+			"const stars = Math.round(points * percent / 100);",
+			"const s = Math.floor((points + 50) / 100);",
+			"member.points_percent > 0",
+			"member.points_percent !== 0 && member.points_percent * 2",
+			"const n = points_percent ?? 100;",
+		}
+		for _, src := range planted {
+			if len(starFormulaViolations(src)) == 0 {
+				t.Errorf("detector missed %q", src)
+			}
+		}
+	})
+	t.Run("detector passes the allowed forms", func(t *testing.T) {
+		allowed := []string{
+			"return member?.points_percent !== 0;",
+			"if (m.points_percent === 0) return;",
+			"// points_percent / 100 explained in a comment\nconst x = 1;",
+			"/* percent: points * percent / 100 */ const y = 2;",
+			"bar.style.width = `${Math.round((pts / r.cost) * 100)}%`;",
+		}
+		for _, src := range allowed {
+			if v := starFormulaViolations(src); len(v) != 0 {
+				t.Errorf("detector flagged %q: %v", src, v)
+			}
+		}
+	})
+	for site, fsys := range map[string]fs.FS{"app": App(false), "static": Static(false)} {
+		names, err := fs.Glob(fsys, "js/*.js")
+		if err != nil || len(names) == 0 {
+			t.Fatalf("list %s/js/*.js: %v (%d files)", site, err, len(names))
+		}
+		for _, name := range names {
+			if name == "js/contract.gen.js" {
+				continue // generated field names, not code
+			}
+			data, err := fs.ReadFile(fsys, name)
+			if err != nil {
+				t.Fatalf("read %s/%s: %v", site, name, err)
+			}
+			if v := starFormulaViolations(string(data)); len(v) != 0 {
+				t.Errorf("%s/%s does star arithmetic %q; stars come from the quest's member_stars", site, name, v)
+			}
+		}
+	}
+}

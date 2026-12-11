@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { AVATAR_BUDDIES, AVATAR_COLORS } from '../app/js/contract.gen.js';
 import {
-  BUDDIES, COLORS, ageRangeText, ageStars, earnsStars, agoText, defaultLook, emailLinkRoute, forMemberPlan, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, nextGoal, partitionQuests,
+  BUDDIES, COLORS, ageRangeText, earnsStars, agoText, defaultLook, emailLinkRoute, forMemberPlan, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, memberStars, nextGoal, partitionQuests,
   parseAgeLimit, plural, questIcon, repeatText, rewardIcon, whenText,
 } from '../app/js/util.js';
 
@@ -179,9 +179,12 @@ test('parseAgeLimit treats blank as no limit and rejects non-whole numbers', () 
   assert.equal(parseAgeLimit('eight'), undefined);
 });
 
-test('ageStars shows the set value without points_percent and zero without points', () => {
-  assert.equal(ageStars(100, {}), 100);
-  assert.equal(ageStars(undefined, { points_percent: 140 }), 0);
+test('memberStars finds the member\u2019s entry on the quest and is null without one', () => {
+  const q = { member_stars: [{ member_id: 'a', points: 7, streak_bonus: 2 }, { member_id: 'b', points: 0, streak_bonus: 0 }] };
+  assert.deepEqual(memberStars(q, { id: 'a' }), { member_id: 'a', points: 7, streak_bonus: 2 });
+  assert.equal(memberStars(q, { id: 'z' }), null);
+  assert.equal(memberStars({}, { id: 'a' }), null);
+  assert.equal(memberStars(q, undefined), null);
 });
 
 test('earnsStars is false only for a member at 0 percent', () => {
