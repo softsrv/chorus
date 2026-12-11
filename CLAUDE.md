@@ -70,6 +70,8 @@ The existing `ci` Go unit step (`go test -race ./...`) runs both source guards. 
 
 For each new or changed `go` statement, update the registry in `internal/archtest/async_test.go`. A record must match exactly one launch by file, enclosing declaration and normalized statement. Name who logs or receives failures, or explain why the work cannot fail. The test rejects missing, blank, duplicate, ambiguous, and stale records; review verifies that the named observer is real. Cancellation and a `WaitGroup` manage lifetime, not failure reporting. A launcher wrapper such as `goSend` delegates failure ownership to its callbacks; the guard does not follow those callers.
 
+Tests: `internal/http/middleware/main_test.go` has a `TestMain` that, after the package's tests pass, waits up to 2 s and fails the run (printing the stacks) if any goroutine is still alive other than the calling goroutine, the test runner's (`testing.(*M)`, `testing.(*T).Run`, `testing.runTests`) and `os/signal`'s receiver (`os/signal.signal_recv`, `os/signal.loop`). `TestLeakGuardExit` runs the package's own test binary to prove a leak fails the run with its stacks and a failed run keeps its own exit. It covers only that package.
+
 ### Browser promises
 
 `TestClientJS_NoFloatingPromises` checks the embedded `js/*.js` modules. It recognizes direct identifier calls to named `async function` declarations in the same module and named imports (including `as` renames) from embedded sibling modules. It checks standalone call statements, including inside callback blocks, and concise arrows used as `onclick` values, `.onclick` assignments, or inline `.addEventListener` callbacks, whose returns the browser ignores.

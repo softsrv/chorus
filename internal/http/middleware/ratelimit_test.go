@@ -24,7 +24,7 @@ func TestRateLimiter(t *testing.T) {
 
 	t.Run("allows requests within limit", func(t *testing.T) {
 		t.Parallel()
-		rl := middleware.NewRateLimiter(context.Background(), 3, time.Minute, middleware.IPKeyFunc(0))
+		rl := middleware.NewRateLimiter(t.Context(), 3, time.Minute, middleware.IPKeyFunc(0))
 		handler := rl.Middleware(alwaysOK)
 
 		for i := 0; i < 3; i++ {
@@ -40,7 +40,7 @@ func TestRateLimiter(t *testing.T) {
 
 	t.Run("blocks requests over limit", func(t *testing.T) {
 		t.Parallel()
-		rl := middleware.NewRateLimiter(context.Background(), 2, time.Minute, middleware.IPKeyFunc(0))
+		rl := middleware.NewRateLimiter(t.Context(), 2, time.Minute, middleware.IPKeyFunc(0))
 		handler := rl.Middleware(alwaysOK)
 
 		for i := 0; i < 2; i++ {
@@ -66,7 +66,7 @@ func TestRateLimiter(t *testing.T) {
 
 	t.Run("different IPs are tracked separately", func(t *testing.T) {
 		t.Parallel()
-		rl := middleware.NewRateLimiter(context.Background(), 1, time.Minute, middleware.IPKeyFunc(0))
+		rl := middleware.NewRateLimiter(t.Context(), 1, time.Minute, middleware.IPKeyFunc(0))
 		handler := rl.Middleware(alwaysOK)
 
 		for _, ip := range []string{"10.0.0.1:1", "10.0.0.2:1", "10.0.0.3:1"} {
@@ -90,7 +90,7 @@ func TestRateLimiter(t *testing.T) {
 
 	t.Run("FailuresOnly charges only 403s, and shares the budget with Middleware", func(t *testing.T) {
 		t.Parallel()
-		rl := middleware.NewRateLimiter(context.Background(), 2, time.Minute, middleware.IPKeyFunc(0))
+		rl := middleware.NewRateLimiter(t.Context(), 2, time.Minute, middleware.IPKeyFunc(0))
 		status := http.StatusOK
 		read := rl.FailuresOnly(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(status)
@@ -136,7 +136,7 @@ func TestRateLimiter(t *testing.T) {
 		const limit = 5
 		const numGoroutines = 64
 		const addr = "192.168.1.1:1234"
-		rl := middleware.NewRateLimiter(context.Background(), limit, time.Minute, middleware.IPKeyFunc(0))
+		rl := middleware.NewRateLimiter(t.Context(), limit, time.Minute, middleware.IPKeyFunc(0))
 		h := wrap(rl)
 
 		for round := 0; round < 20; round++ {
