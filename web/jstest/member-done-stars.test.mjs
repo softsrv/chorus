@@ -38,3 +38,9 @@ test('1.8: done celebrates the points the server returns after a grown-up raised
 test('1.8: done shows the plain note when the server now gives this member no stars', async () => {
   assert.match(await celebrate({ ...listed, points: 0, member_stars: [stars(0)] }), /A grown-up will check it soon\.$/);
 });
+
+test('1.8: done shows the plain note when the server response has no entry for this member, even though the list had one', async () => {
+  const other = { member_id: 'm-2', points: 9, streak_bonus: 0 };
+  assert.match(await celebrate({ ...listed, member_stars: [other] }), /A grown-up will check it soon\.$/);
+  assert.match(await celebrate({ ...listed, member_stars: [] }), /A grown-up will check it soon\.$/);
+});
