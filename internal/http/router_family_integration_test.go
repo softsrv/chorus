@@ -322,7 +322,8 @@ func TestAPI_FamilyMembersAndAdminPin(t *testing.T) {
 			Points int32  `json:"points"`
 		} `json:"items"`
 	}
-	s.expectWithHeaders(http.StatusOK, "GET", m1Path+"/points-history", u.AccessToken, adminHdr, nil, &m1Hist)
+	m1HistPath := m1Path + "/points-history"
+	s.expectWithHeaders(http.StatusOK, "GET", m1HistPath, u.AccessToken, adminHdr, nil, &m1Hist)
 	if len(m1Hist.Items) != 2 ||
 		m1Hist.Items[0].Kind != "admin" || m1Hist.Items[0].Points != -4 || m1Hist.Items[0].Reason != "Adjusted by admin" ||
 		m1Hist.Items[1].Kind != "admin" || m1Hist.Items[1].Points != 10 || m1Hist.Items[1].Reason != "helped grandma" {
@@ -334,6 +335,39 @@ func TestAPI_FamilyMembersAndAdminPin(t *testing.T) {
 	s.expect(http.StatusOK, "GET", m1Path, u.AccessToken, nil, &m1After)
 	if m1After.Points != 6 || (len(m1Hist.Items) == 2 && m1After.Points != m1Hist.Items[0].Points+m1Hist.Items[1].Points) {
 		t.Errorf("member total %d, want 6 and the sum of its history", m1After.Points)
+	}
+
+	for _, tc := range []struct {
+		query  string
+		points []int32
+	}{
+		{"limit=1", []int32{-4}},
+		{"offset=1", []int32{10}},
+		{"offset=4294967296", nil},
+	} {
+		var page struct {
+			Items []struct {
+				Points int32 `json:"points"`
+			} `json:"items"`
+		}
+		s.expectWithHeaders(http.StatusOK, "GET", m1HistPath+"?"+tc.query, u.AccessToken, adminHdr, nil, &page)
+		if page.Items == nil || len(page.Items) != len(tc.points) {
+			t.Errorf("points history ?%s: got %+v, want a page with %d entries", tc.query, page.Items, len(tc.points))
+			continue
+		}
+		for i, want := range tc.points {
+			if got := page.Items[i].Points; got != want {
+				t.Errorf("points history ?%s: item %d has %d points, want %d", tc.query, i, got, want)
+			}
+		}
+	}
+	for field, value := range map[string]string{"limit": "abc", "offset": "1.5"} {
+		var pageErr apiError
+		s.expectWithHeaders(http.StatusUnprocessableEntity, "GET", m1HistPath+"?"+field+"="+value,
+			u.AccessToken, adminHdr, nil, &pageErr)
+		if fields := pageErr.Error.Fields; len(fields) != 1 || fields[field] == "" {
+			t.Errorf("points history with invalid %s: want only an error on %s, got %+v", field, field, fields)
+		}
 	}
 
 	// Create without header -> 403 admin_pin_required
