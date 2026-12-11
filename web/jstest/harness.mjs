@@ -113,12 +113,15 @@ export function installBrowser() {
 
 // The routed fetch stub. routes maps 'METHOD /path' (no /api/v1, no query) to
 // a function (req) => [status, body]. Every request is recorded in calls.
-export function installFetch(routes) {
+export function installFetch(routes, contract) {
   const calls = [];
   globalThis.fetch = async (url, init) => {
     const full = url.replace(/^\/api\/v1/, '');
     const path = full.split('?')[0];
-    const req = { method: init.method, path, url: full, headers: init.headers, body: init.body === undefined ? undefined : JSON.parse(init.body) };
+    const route = `${init.method} ${path}`;
+    const parse = () => init.body === undefined ? undefined : JSON.parse(init.body);
+    const bodyIn = contract ? contract.request(route, parse) : parse();
+    const req = { method: init.method, path, url: full, headers: init.headers, body: bodyIn };
     calls.push(req);
     const handler = routes[`${init.method} ${path}`];
     const [status, body] = handler ? handler(req) : [404, { error: { code: 'not_found', message: 'Not found.' } }];

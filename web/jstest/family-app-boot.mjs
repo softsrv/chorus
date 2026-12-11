@@ -5,7 +5,7 @@
 // shipped.
 //
 //   const { $app } = installFamilyBrowser();       // in beforeEach
-//   installFetch(familyRoutes({ quests: [...] })); // the server, see below
+//   installFamilyFetch(t, familyRoutes({ quests: [...] })); // in the test
 //   await bootFamilyApp('#/grownups/quests');      // sign in + route + settle
 //
 // installFamilyBrowser() -> { $app, document, window, replaced }
@@ -31,7 +31,31 @@
 //   (node) reads the .hidden class up the tree, check(node, on) ticks a
 //   checkbox and fires change, change(node) fires change, toastText() reads
 //   the toasts; harness.mjs's click, submit, settle, walk, buttons still apply.
-import { installBrowser, settle, walk } from './harness.mjs';
+import { installBrowser, installFetch, settle, walk } from './harness.mjs';
+import { checkFamilyRequest } from './family-payload-contract.mjs';
+
+// A reinstall swaps routes, not the test's record of contract failures. Even
+// a rejection handled by the app is reported by the owning test at teardown.
+const failuresByTest = new WeakMap();
+export function installFamilyFetch(t, routes) {
+  let failures = failuresByTest.get(t);
+  if (!failures) {
+    failures = [];
+    failuresByTest.set(t, failures);
+    t.after(() => {
+      if (failures.length) throw new Error(failures.map((error) => error.message).join('\n'));
+    });
+  }
+  const record = (check) => (...args) => {
+    try {
+      return check(...args);
+    } catch (error) {
+      failures.push(error);
+      throw error;
+    }
+  };
+  return installFetch(routes, { request: record(checkFamilyRequest) });
+}
 
 export const REFRESH_KEY = 'chorus.app.refresh_token';
 export const FAMILY_USER = { id: 'u-1', email: 'pat@example.test', display_name: 'Pat', email_verified: true };
