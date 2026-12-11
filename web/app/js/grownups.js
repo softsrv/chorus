@@ -397,7 +397,7 @@ function memberSheet(m, ctx, bday) {
   const bdayIn = input({ type: 'date', value: bday?.birthday || '', max: today });
   const birthday = (!m || bday) && field('Birthday (optional)', bdayIn, 'Lets you make quests for certain ages, and older kids earn more stars. Only grown-ups see it.');
   const pin = field(m ? 'New secret code (optional)' : 'Secret code (optional)', pinInput(), m?.has_pin ? 'Leave empty to keep the current code.' : `${LIMITS.PIN_DIGITS} digits. Kids type it to open their page.`);
-  const removePin = m?.has_pin && h('label', { class: 'check' }, h('input', { type: 'checkbox' }), 'Remove the secret code');
+  const removePin = m?.has_pin ? h('label', { class: 'check' }, h('input', { type: 'checkbox' }), 'Remove the secret code') : null;
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: m ? 'Save' : 'Add to family' });
   const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, name, birthday, pin, removePin, save);
   const s = sheet({ title: m ? `Edit ${m.name}` : 'Add a kid', body: form });
