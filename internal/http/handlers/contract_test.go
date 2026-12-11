@@ -227,6 +227,9 @@ func TestAPIContractAgeStarsHintVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if bytes.Contains(original, []byte("AGE_STAR_CASES")) {
+		t.Fatal("the generated contract must not restore AGE_STAR_CASES")
+	}
 	const export = "export const AGE_STARS_HINT = "
 	before, rest, found := strings.Cut(string(original), export)
 	value, after, terminated := strings.Cut(rest, ";\n")
