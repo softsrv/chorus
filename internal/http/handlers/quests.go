@@ -419,13 +419,17 @@ func parseCompletionIDs(w http.ResponseWriter, r *http.Request) (hid, cid uuid.U
 	return
 }
 
+// emptyBody is the JSON object with no fields: the request body of approve
+// and reject, and the response body of VerifyAdminPin. It marshals to {}.
+type emptyBody struct{}
+
 // decodeEmptyBody accepts no body or exactly {}: approve and reject carry
 // everything in the path and the X-Admin-PIN header. Any field is a 400.
 func decodeEmptyBody(w http.ResponseWriter, r *http.Request) bool {
 	if r.ContentLength == 0 {
 		return true
 	}
-	var req struct{}
+	var req emptyBody
 	return decodeJSON(w, r, &req)
 }
 

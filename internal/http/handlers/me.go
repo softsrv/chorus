@@ -41,10 +41,25 @@ func (h *MeHandler) Get(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(r.Context(), w, http.StatusOK, toUser(user))
 }
 
+// updateProfileRequest is the PATCH /me body.
+type updateProfileRequest struct {
+	DisplayName string `json:"display_name"`
+}
+
+// changePasswordRequest is the POST /me/password body.
+type changePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+// deleteAccountRequest is the DELETE /me body.
+type deleteAccountRequest struct {
+	Password string `json:"password"`
+	Email    string `json:"email"`
+}
+
 func (h *MeHandler) Update(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		DisplayName string `json:"display_name"`
-	}
+	var req updateProfileRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -57,10 +72,7 @@ func (h *MeHandler) Update(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *MeHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		CurrentPassword string `json:"current_password"`
-		NewPassword     string `json:"new_password"`
-	}
+	var req changePasswordRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -81,10 +93,7 @@ func (h *MeHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 // (Google-only) user types their account email instead, from a session they
 // signed in to within the last few minutes.
 func (h *MeHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Password string `json:"password"`
-		Email    string `json:"email"`
-	}
+	var req deleteAccountRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -105,7 +114,7 @@ func (h *MeHandler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(r.Context(), w, http.StatusAccepted, map[string]string{"message": "Verification email sent."})
+	respond.JSON(r.Context(), w, http.StatusAccepted, messageResponse{Message: "Verification email sent."})
 }
 
 func (h *MeHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
