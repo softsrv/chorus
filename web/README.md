@@ -89,6 +89,13 @@ malformed key, and an API pattern the shared router parser cannot classify.
 Every API mux pattern must be `"METHOD /api/v1/..."`: a methodless pattern
 fails, except the `/api/` fallback that answers unknown API paths with a JSON
 404, and so does an API path registered on another mux.
+`router.go` is read closed-world: every reference to a mux `NewRouter` builds
+must be the receiver of a direct `Handle`/`HandleFunc` call (with a literal
+pattern on the API mux) or the API mux at its `/api/` mount. A method value
+(`public := api.HandleFunc`), a mux passed to a helper, or an outer-mux
+pattern that cannot be shown to stay outside `/api` fails with its position.
+The reader is `router_reader_test.go`, a copy of the handlers package's own,
+which `TestRouterReaderCopiesMatch` holds equal.
 Regenerate with the command under "API field spellings".
 
 This guard compares route names only. Whether each entry's types are the ones
