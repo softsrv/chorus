@@ -43,9 +43,9 @@ var asyncLaunchOwners = []asyncLaunchOwner{
 	}
 }()`}, "The server goroutine logs unexpected ListenAndServe failures and exits nonzero; graceful shutdown is not a failure."},
 	{asyncLaunchKey{"internal/app/auth_service.go", "(*AuthService).goSend", `go func() {
-	defer s.wg.Done()
+	defer s.finishSend()
 	fn()
-}()`}, "The email callbacks passed to goSend log delivery errors themselves; the WaitGroup only drains tasks at shutdown."},
+}()`}, "The email callbacks passed to goSend log delivery errors themselves; the defer only marks the send as finished."},
 	{asyncLaunchKey{"internal/app/google_idtoken.go", "(*idTokenVerifier).key", "go v.refresh(context.WithoutCancel(ctx), f)"},
 		"The timeout-bounded refresh worker logs fetch failures and publishes the error to waiting key lookups via the shared flight."},
 	{asyncLaunchKey{"internal/http/middleware/ratelimit.go", "NewRateLimiter", "go rl.sweep(ctx)"},

@@ -187,9 +187,12 @@ func main() {
 	// Stop background goroutines (token cleanup, rate-limiter sweepers).
 	stopCleanup()
 
-	// Wait for any in-flight email deliveries to complete before closing the pool.
-	authSvc.Shutdown()
+	// Use what remains of the HTTP shutdown budget to drain email deliveries.
+	if err := authSvc.Shutdown(shutdownCtx); err != nil {
+		slog.LogAttrs(shutdownCtx, slog.LevelError, "auth email drain", slog.Any("error", err))
+	}
 
+	// A verification worker that outlasted the drain may still try to use the pool.
 	pool.Close()
 	slog.LogAttrs(sigCtx, slog.LevelInfo, "shutdown complete")
 }
