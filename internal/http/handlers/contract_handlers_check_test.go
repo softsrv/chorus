@@ -1,0 +1,552 @@
+package handlers
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io/fs"
+	"maps"
+	"os"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+// The route table (apiRouteTable) is a hand-written statement of what each
+// route decodes and answers with. This file checks every entry against the
+// handler method router.go names for that route, read from source, so a
+// mis-copied entry, or a later handler edit that changes a decoded or
+// returned type, fails until the table and the generated file follow.
+
+// handlerSources indexes the non-test files of the handlers package.
+type handlerSources struct {
+	funcs   map[string]*ast.FuncDecl // package-level functions, by name
+	methods map[string]*ast.FuncDecl // methods, by "Type.Method"
+}
+
+func loadHandlerSources(sources fs.FS) (*handlerSources, error) {
+	entries, err := fs.ReadDir(sources, ".")
+	if err != nil {
+		return nil, err
+	}
+	index := &handlerSources{funcs: make(map[string]*ast.FuncDecl), methods: make(map[string]*ast.FuncDecl)}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		src, err := fs.ReadFile(sources, name)
+		if err != nil {
+			return nil, err
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, src, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			if fn.Recv == nil {
+				index.funcs[fn.Name.Name] = fn
+			} else if recv := recvTypeName(fn); recv != "" {
+				index.methods[recv+"."+fn.Name.Name] = fn
+			}
+		}
+	}
+	return index, nil
+}
+
+// baseTypeName is the name of a type written T or *T, or "" for anything else.
+func baseTypeName(expr ast.Expr) string {
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+func recvTypeName(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) != 1 {
+		return ""
+	}
+	return baseTypeName(fn.Recv.List[0].Type)
+}
+
+func recvIdentName(fn *ast.FuncDecl) string {
+	if fn.Recv == nil || len(fn.Recv.List) != 1 || len(fn.Recv.List[0].Names) != 1 {
+		return ""
+	}
+	return fn.Recv.List[0].Names[0].Name
+}
+
+// handlerCall is a `variable.Method` selector inside a registration.
+type handlerCall struct{ variable, method string }
+
+type registration struct {
+	pattern string // "METHOD /path", the /api/v1 prefix removed
+	calls   []handlerCall
+}
+
+// routerRegistrations reads NewRouter: each api.Handle/HandleFunc of a
+// /api/v1 route with the handler variables it mentions, and the constructor
+// each handler variable is assigned from (`x := handlers.NewX(...)`).
+func routerRegistrations(src []byte) (regs []registration, constructors map[string]string, err error) {
+	file, err := parser.ParseFile(token.NewFileSet(), "router.go", src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, nil, err
+	}
+	constructors = make(map[string]string)
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "NewRouter" || fn.Body == nil {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.AssignStmt:
+				if len(n.Lhs) != 1 || len(n.Rhs) != 1 {
+					return true
+				}
+				lhs, ok := n.Lhs[0].(*ast.Ident)
+				call, isCall := n.Rhs[0].(*ast.CallExpr)
+				if !ok || !isCall {
+					return true
+				}
+				if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+					if pkg, ok := sel.X.(*ast.Ident); ok && pkg.Name == "handlers" && strings.HasPrefix(sel.Sel.Name, "New") {
+						constructors[lhs.Name] = sel.Sel.Name
+					}
+				}
+			case *ast.CallExpr:
+				sel, ok := n.Fun.(*ast.SelectorExpr)
+				if !ok || len(n.Args) != 2 || (sel.Sel.Name != "Handle" && sel.Sel.Name != "HandleFunc") {
+					return true
+				}
+				if mux, ok := sel.X.(*ast.Ident); !ok || mux.Name != "api" {
+					return true
+				}
+				lit, ok := n.Args[0].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					err = fmt.Errorf("NewRouter: an api registration's pattern is not a string literal")
+					return false
+				}
+				pattern, unquoteErr := strconv.Unquote(lit.Value)
+				if unquoteErr != nil {
+					err = unquoteErr
+					return false
+				}
+				method, path, ok := strings.Cut(pattern, " ")
+				if !ok || !strings.HasPrefix(path, apiPrefix+"/") {
+					return true
+				}
+				reg := registration{pattern: method + " " + strings.TrimPrefix(path, apiPrefix)}
+				ast.Inspect(n.Args[1], func(m ast.Node) bool {
+					if s, ok := m.(*ast.SelectorExpr); ok {
+						if id, ok := s.X.(*ast.Ident); ok {
+							reg.calls = append(reg.calls, handlerCall{id.Name, s.Sel.Name})
+						}
+					}
+					return true
+				})
+				regs = append(regs, reg)
+			}
+			return true
+		})
+	}
+	return regs, constructors, err
+}
+
+// wireWalk collects the request and response types one handler method uses.
+type wireWalk struct {
+	src       *handlerSources
+	decoded   map[string]bool
+	responded map[string]bool
+	problems  []string
+	visited   map[*ast.FuncDecl]bool
+}
+
+// visit reads fn's calls. Decodes are followed through package-level helpers
+// (decodeQuestAction, decodeEmptyBody) and the receiver's own methods
+// (memberAction). Responses are read only in the handler and its receiver's
+// methods: a package-level helper such as writeError answers with the error
+// envelope, which no route declares. A call through a field (h.svc.List) is
+// never a call on the receiver, even when a method has the same name.
+func (w *wireWalk) visit(fn *ast.FuncDecl, collect bool) {
+	if fn == nil || fn.Body == nil || w.visited[fn] {
+		return
+	}
+	w.visited[fn] = true
+	recv, recvType := recvIdentName(fn), recvTypeName(fn)
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch fun := call.Fun.(type) {
+		case *ast.Ident:
+			if index, isDecoder := decoderNames[fun.Name]; isDecoder {
+				typ, problem := decodeTarget(fn, call, index, false)
+				if problem != "" {
+					w.problems = append(w.problems, problem)
+				} else if typ != "" {
+					w.decoded[typ] = true
+				}
+				return true
+			}
+			w.visit(w.src.funcs[fun.Name], false)
+		case *ast.SelectorExpr:
+			x, ok := fun.X.(*ast.Ident)
+			switch {
+			case !ok:
+			case x.Name == "respond" && fun.Sel.Name == "JSON":
+				if collect {
+					w.response(fn, call)
+				}
+			case recv != "" && x.Name == recv:
+				w.visit(w.src.methods[recvType+"."+fun.Sel.Name], collect)
+			}
+		}
+		return true
+	})
+}
+
+// response reads the type a respond.JSON call writes: a composite literal, a
+// toX(...) call's result type, or a local variable's declared type.
+func (w *wireWalk) response(fn *ast.FuncDecl, call *ast.CallExpr) {
+	if len(call.Args) != 4 {
+		w.problems = append(w.problems, fmt.Sprintf("%s: a respond.JSON call without a body argument", fn.Name.Name))
+		return
+	}
+	switch arg := call.Args[3].(type) {
+	case *ast.CompositeLit:
+		if arg.Type != nil {
+			w.responded[types.ExprString(arg.Type)] = true
+			return
+		}
+	case *ast.CallExpr:
+		if id, ok := arg.Fun.(*ast.Ident); ok {
+			if decl := w.src.funcs[id.Name]; decl != nil && decl.Type.Results != nil && len(decl.Type.Results.List) == 1 && len(decl.Type.Results.List[0].Names) == 0 {
+				w.responded[types.ExprString(decl.Type.Results.List[0].Type)] = true
+				return
+			}
+		}
+	case *ast.Ident:
+		if declared := declaredTypes(fn, arg.Name); len(declared) == 1 && declared[0] != "" {
+			w.responded[declared[0]] = true
+			return
+		}
+	}
+	w.problems = append(w.problems, fmt.Sprintf("%s: cannot resolve the type respond.JSON writes", fn.Name.Name))
+}
+
+func wireNameOrNone(t reflect.Type) string {
+	if t == nil {
+		return ""
+	}
+	return wireName(t)
+}
+
+func describeType(name string) string {
+	if name == "" {
+		return "no body"
+	}
+	return name
+}
+
+func soleType(set map[string]bool) (name string, many bool) {
+	switch len(set) {
+	case 0:
+		return "", false
+	case 1:
+		return slices.Collect(maps.Keys(set))[0], false
+	}
+	return "", true
+}
+
+// routeHandlerProblems checks every route of the table against the handler
+// method router.go registers for it. It returns the patterns it resolved and
+// checked, and the problems. It decides over sources and a table only.
+func routeHandlerProblems(routerSrc []byte, sources fs.FS, table []routeTypes) (resolved, problems []string, err error) {
+	regs, constructors, err := routerRegistrations(routerSrc)
+	if err != nil {
+		return nil, nil, err
+	}
+	src, err := loadHandlerSources(sources)
+	if err != nil {
+		return nil, nil, err
+	}
+	byPattern := make(map[string]routeTypes, len(table))
+	for _, route := range table {
+		byPattern[route.Pattern] = route
+	}
+	registered := make(map[string]bool)
+	for _, reg := range regs {
+		fail := func(format string, args ...any) {
+			problems = append(problems, reg.pattern+": "+fmt.Sprintf(format, args...))
+		}
+		if registered[reg.pattern] {
+			fail("registered twice")
+			continue
+		}
+		registered[reg.pattern] = true
+		route, declared := byPattern[reg.pattern]
+		if !declared {
+			fail("router.go registers it but the route table does not declare it")
+			continue
+		}
+		// Only selectors on a handler variable (one assigned from a
+		// handlers.New... constructor) name a handler; middleware.X,
+		// limiter.Middleware and http.HandlerFunc are not handlers.
+		var calls []handlerCall
+		for _, call := range reg.calls {
+			if constructors[call.variable] != "" {
+				calls = append(calls, call)
+			}
+		}
+		if len(calls) != 1 {
+			fail("expected exactly one handler method in the registration, found %d", len(calls))
+			continue
+		}
+		call := calls[0]
+		ctor := constructors[call.variable]
+		decl := src.funcs[ctor]
+		if decl == nil || decl.Type.Results == nil || len(decl.Type.Results.List) != 1 || baseTypeName(decl.Type.Results.List[0].Type) == "" {
+			fail("constructor %s does not return one named handler type", ctor)
+			continue
+		}
+		handlerType := baseTypeName(decl.Type.Results.List[0].Type)
+		method := src.methods[handlerType+"."+call.method]
+		if method == nil {
+			fail("%s.%s is not declared in the handlers package", handlerType, call.method)
+			continue
+		}
+		walk := &wireWalk{src: src, decoded: map[string]bool{}, responded: map[string]bool{}, visited: map[*ast.FuncDecl]bool{}}
+		walk.visit(method, true)
+		for _, problem := range walk.problems {
+			fail("%s.%s: %s", handlerType, call.method, problem)
+		}
+		resolved = append(resolved, reg.pattern)
+		for _, side := range []struct {
+			label string
+			got   map[string]bool
+			want  string
+		}{
+			{"decodes", walk.decoded, wireNameOrNone(route.Request)},
+			{"answers with", walk.responded, wireNameOrNone(route.Response)},
+		} {
+			got, many := soleType(side.got)
+			if many {
+				fail("%s.%s %s more than one type: %v", handlerType, call.method, side.label, slices.Sorted(maps.Keys(side.got)))
+			} else if got != side.want && len(walk.problems) == 0 {
+				fail("%s.%s %s %s but the route table declares %s", handlerType, call.method, side.label, describeType(got), describeType(side.want))
+			}
+		}
+	}
+	for _, route := range table {
+		if !registered[route.Pattern] {
+			problems = append(problems, route.Pattern+": the route table declares it but router.go does not register it")
+		}
+	}
+	return resolved, problems, nil
+}
+
+func TestRouteTableMatchesHandlers(t *testing.T) {
+	routerSrc, err := os.ReadFile("../router.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, problems, err := routeHandlerProblems(routerSrc, os.DirFS("."), apiRouteTable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range problems {
+		t.Error(problem)
+	}
+	// Not vacuous: every declared route's handler was found and read.
+	if len(resolved) != len(apiRouteTable) {
+		t.Errorf("resolved %d routes' handlers, the table declares %d", len(resolved), len(apiRouteTable))
+	}
+}
+
+// A mis-copied entry must fail the check against the real router and handlers.
+func TestRouteTableMismatchFails(t *testing.T) {
+	routerSrc, err := os.ReadFile("../router.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := func(pattern string, change func(*routeTypes)) []routeTypes {
+		table := slices.Clone(apiRouteTable)
+		for i := range table {
+			if table[i].Pattern == pattern {
+				change(&table[i])
+				return table
+			}
+		}
+		t.Fatalf("no route %q in the table", pattern)
+		return nil
+	}
+	for _, tc := range []struct {
+		label   string
+		pattern string
+		change  func(*routeTypes)
+		want    string
+	}{
+		{"response of another existing type", "GET /households/{householdID}/reward-redemptions/pending",
+			func(r *routeTypes) { r.Response = ty[listResponse[rewardRedemptionJSON]]() },
+			"listResponse[pendingRedemptionJSON] but the route table declares listResponse[rewardRedemptionJSON]"},
+		{"response of a locally declared variable", "GET /households/{householdID}/quests",
+			func(r *routeTypes) { r.Response = ty[listResponse[questJSON]]() },
+			"answers with questListResponse"},
+		{"response through a local variable in google.go", "GET /auth/config",
+			func(r *routeTypes) { r.Response = ty[tokenJSON]() },
+			"answers with authConfigJSON"},
+		{"response through a local variable in google_calendar.go", "POST /me/google-calendar/connect",
+			func(r *routeTypes) { r.Response = ty[messageResponse]() },
+			"answers with calendarStatusResponse"},
+		{"request of another type", "POST /households/{householdID}/quests/{questID}/accept",
+			func(r *routeTypes) { r.Request = ty[questRequest]() },
+			"decodes questActionRequest but the route table declares questRequest"},
+		{"request through decodeEmptyBody", "POST /households/{householdID}/quest-completions/{completionID}/approve",
+			func(r *routeTypes) { r.Request = ty[questActionRequest]() },
+			"decodes emptyBody"},
+		{"request through memberAction", "POST /households/{householdID}/quests/{questID}/abandon",
+			func(r *routeTypes) { r.Request = nil },
+			"decodes questActionRequest but the route table declares no body"},
+		{"response declared for a 204", "DELETE /households/{householdID}/rewards/{rewardID}",
+			func(r *routeTypes) { r.Response = ty[rewardJSON]() },
+			"answers with no body but the route table declares rewardJSON"},
+		{"no response declared for a body", "GET /me",
+			func(r *routeTypes) { r.Response = nil },
+			"answers with userJSON but the route table declares no body"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			_, problems, err := routeHandlerProblems(routerSrc, os.DirFS("."), edit(tc.pattern, tc.change))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(problems) != 1 || !strings.Contains(problems[0], tc.pattern) || !strings.Contains(problems[0], tc.want) {
+				t.Errorf("problems = %q, want one for %q containing %q", problems, tc.pattern, tc.want)
+			}
+		})
+	}
+}
+
+type (
+	probeRequest  struct{}
+	probeResponse struct{}
+	probeOther    struct{}
+)
+
+const probeSources = `package handlers
+type XHandler struct{ svc svc }
+func NewXHandler() *XHandler { return &XHandler{} }
+func toProbe(v v) probeResponse { return probeResponse{} }
+func decodeProbe(w, r) bool { var req probeRequest; return decodeJSON(w, r, &req) }
+func writeError(w, r, err) { respond.JSON(r.Context(), w, 422, respond.ErrorBody{}) }
+func (h *XHandler) List(w, r) { respond.JSON(r.Context(), w, 200, probeOther{}) }
+func (h *XHandler) answer(w, r) { respond.JSON(r.Context(), w, 200, probeResponse{}) }
+`
+
+func TestRouteHandlerProblems(t *testing.T) {
+	const getA = `api.Handle("GET /api/v1/a", limit(rl, xH.A))`
+	table := func(request, response reflect.Type) []routeTypes {
+		return []routeTypes{{"GET /a", request, response}}
+	}
+	post := func(method string) string {
+		return `api.Handle("POST /api/v1/a", limit(rl, xH.` + method + `))`
+	}
+	postTable := func(request, response reflect.Type) []routeTypes {
+		return []routeTypes{{"POST /a", request, response}}
+	}
+	for _, tc := range []struct {
+		label    string
+		register string
+		methods  string
+		table    []routeTypes
+		want     string // a substring of the one expected problem; "" for none
+	}{
+		{"composite literal", getA, `func (h *XHandler) A(w, r) { respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), ""},
+		{"toX result type", getA, `func (h *XHandler) A(w, r) { respond.JSON(r.Context(), w, 200, toProbe(v)) }`,
+			table(nil, ty[probeResponse]()), ""},
+		{"local variable", getA, `func (h *XHandler) A(w, r) { resp := probeResponse{}; respond.JSON(r.Context(), w, 200, resp) }`,
+			table(nil, ty[probeResponse]()), ""},
+		{"generic response", getA, `func (h *XHandler) A(w, r) { respond.JSON(r.Context(), w, 200, listResponse[questJSON]{}) }`,
+			table(nil, ty[listResponse[questJSON]]()), ""},
+		{"only NoContent", getA, `func (h *XHandler) A(w, r) { respond.NoContent(w) }`,
+			table(nil, nil), ""},
+		{"decode in the handler", post("A"), `func (h *XHandler) A(w, r) { var req probeRequest; decodeJSON(w, r, &req); respond.NoContent(w) }`,
+			postTable(ty[probeRequest](), nil), ""},
+		{"decode through a package helper", post("A"), `func (h *XHandler) A(w, r) { if !decodeProbe(w, r) { return }; respond.NoContent(w) }`,
+			postTable(ty[probeRequest](), nil), ""},
+		{"decode through a receiver method", post("A"), `func (h *XHandler) A(w, r) { h.run(w, r) }
+func (h *XHandler) run(w, r) { decodeProbe(w, r); respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			postTable(ty[probeRequest](), ty[probeResponse]()), ""},
+		{"error helper's envelope is not a response", getA, `func (h *XHandler) A(w, r) { writeError(w, r, err); respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), ""},
+		{"a call through a field is not a call on the receiver", getA, `func (h *XHandler) A(w, r) { h.svc.List(r); respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), ""},
+		{"a call on the receiver is followed", getA, `func (h *XHandler) A(w, r) { h.List(w, r) }`,
+			table(nil, ty[probeOther]()), ""},
+		{"wrong response", getA, `func (h *XHandler) A(w, r) { respond.JSON(r.Context(), w, 200, probeOther{}) }`,
+			table(nil, ty[probeResponse]()), "answers with probeOther but the route table declares probeResponse"},
+		{"wrong response through toX", getA, `func (h *XHandler) A(w, r) { respond.JSON(r.Context(), w, 200, toProbe(v)) }`,
+			table(nil, ty[probeOther]()), "answers with probeResponse but the route table declares probeOther"},
+		{"response of a receiver method", getA, `func (h *XHandler) A(w, r) { h.answer(w, r) }`,
+			table(nil, ty[probeOther]()), "answers with probeResponse"},
+		{"wrong request", post("A"), `func (h *XHandler) A(w, r) { decodeProbe(w, r) }`,
+			postTable(ty[probeOther](), nil), "decodes probeRequest but the route table declares probeOther"},
+		{"handler decodes, table has none", post("A"), `func (h *XHandler) A(w, r) { decodeProbe(w, r) }`,
+			postTable(nil, nil), "decodes probeRequest but the route table declares no body"},
+		{"table has a request, handler none", post("A"), `func (h *XHandler) A(w, r) { respond.NoContent(w) }`,
+			postTable(ty[probeRequest](), nil), "decodes no body but the route table declares probeRequest"},
+		{"two response types", getA, `func (h *XHandler) A(w, r) { if x { respond.JSON(r.Context(), w, 200, probeOther{}); return }; respond.JSON(r.Context(), w, 200, probeResponse{}) }`,
+			table(nil, ty[probeResponse]()), "more than one type"},
+		{"two request types", post("A"), `func (h *XHandler) A(w, r) { decodeProbe(w, r); var req probeOther; decodeJSON(w, r, &req) }`,
+			postTable(ty[probeRequest](), nil), "more than one type"},
+		{"unresolvable response", getA, `func (h *XHandler) A(w, r) { respond.JSON(r.Context(), w, 200, build()) }`,
+			table(nil, ty[probeResponse]()), "cannot resolve the type respond.JSON writes"},
+		{"unresolvable decode target", post("A"), `func (h *XHandler) A(w, r) { decodeJSON(w, r, &h.req) }`,
+			postTable(nil, nil), "not &name"},
+		{"handler method missing", getA, `func (h *XHandler) B(w, r) {}`,
+			table(nil, nil), "XHandler.A is not declared"},
+		{"no handler in the registration", `api.Handle("GET /api/v1/a", http.NotFoundHandler())`, ``,
+			table(nil, nil), "found 0"},
+		{"two handlers in the registration", `api.Handle("GET /api/v1/a", both(xH.A, xH.B))`, ``,
+			table(nil, nil), "found 2"},
+		{"handler variable without a constructor", `api.Handle("GET /api/v1/a", limit(rl, zH.A))`, ``,
+			table(nil, nil), "found 0"},
+		{"registered but not declared", getA + "\n" + `api.Handle("GET /api/v1/b", xH.A)`, `func (h *XHandler) A(w, r) {}`,
+			table(nil, nil), "GET /b: router.go registers it"},
+		{"declared but not registered", getA, `func (h *XHandler) A(w, r) {}`,
+			append(table(nil, nil), routeTypes{"GET /gone", nil, nil}), "GET /gone: the route table declares it"},
+		{"the catch-all is not an api route", getA + "\n" + `api.HandleFunc("/api/", func(w, r) {})`, `func (h *XHandler) A(w, r) {}`,
+			table(nil, nil), ""},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			router := "package http\nfunc NewRouter() {\n xH := handlers.NewXHandler()\n" + tc.register + "\n}\n"
+			sources := fstest.MapFS{"x.go": &fstest.MapFile{Data: []byte(probeSources + tc.methods)}}
+			resolved, problems, err := routeHandlerProblems([]byte(router), sources, tc.table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case tc.want == "" && len(problems) != 0:
+				t.Errorf("unexpected problems: %q", problems)
+			case tc.want == "" && len(resolved) != len(tc.table):
+				t.Errorf("resolved %v, want every table route", resolved)
+			case tc.want != "" && (len(problems) != 1 || !strings.Contains(problems[0], tc.want)):
+				t.Errorf("problems = %q, want one containing %q", problems, tc.want)
+			}
+		})
+	}
+}
