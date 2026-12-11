@@ -82,8 +82,10 @@ type AuthService struct {
 	// which emails are registered.
 	dummyHash []byte
 
-	// wg tracks background email goroutines so Shutdown can drain them cleanly.
-	wg sync.WaitGroup
+	// emailMu guards the active send count and the notification for its busy period.
+	emailMu     sync.Mutex
+	activeSends int
+	emailIdle   chan struct{}
 }
 
 // NewAuthService constructs an AuthService with all dependencies injected.
@@ -105,21 +107,46 @@ func NewAuthService(q *db.Queries, pool pgxBeginner, mailer email.Mailer, cfg Au
 	}
 }
 
-// Shutdown blocks until all in-flight background email goroutines have finished.
-// Call this during application shutdown, after the HTTP server has stopped
-// accepting new requests, to avoid cutting off in-progress email deliveries.
-func (s *AuthService) Shutdown() {
-	s.wg.Wait()
+// Shutdown waits for the current busy period of background email work to end,
+// or returns ctx.Err() if the caller stops waiting. It neither cancels sends
+// nor prevents new ones; normally it is called after HTTP shutdown.
+func (s *AuthService) Shutdown(ctx context.Context) error {
+	s.emailMu.Lock()
+	idle := s.emailIdle
+	s.emailMu.Unlock()
+	if idle == nil {
+		return nil
+	}
+	select {
+	case <-idle:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
-// goSend runs fn in a tracked background goroutine. The WaitGroup is incremented
-// before launching so that Shutdown() can drain all outstanding sends.
+// goSend counts fn as active before launching it so Shutdown can drain it.
 func (s *AuthService) goSend(fn func()) {
-	s.wg.Add(1)
+	s.emailMu.Lock()
+	if s.activeSends == 0 {
+		s.emailIdle = make(chan struct{})
+	}
+	s.activeSends++
+	s.emailMu.Unlock()
 	go func() {
-		defer s.wg.Done()
+		defer s.finishSend()
 		fn()
 	}()
+}
+
+func (s *AuthService) finishSend() {
+	s.emailMu.Lock()
+	defer s.emailMu.Unlock()
+	s.activeSends--
+	if s.activeSends == 0 {
+		close(s.emailIdle)
+		s.emailIdle = nil
+	}
 }
 
 // Register creates a new user account and sends an email verification link.
