@@ -1,7 +1,7 @@
 import { api, ApiError } from './api.js';
 import { state } from './state.js';
 import { action, alertBox, card, el, fmtDay, form, showError, logClientError } from './dom.js';
-import { adminPinLocked, adminRequest, checkPin, clearAdminPin, confirmClick, isAdminPinError, managementUnlocked, pinFailure, pinForm, unlockAdmin } from './household.js';
+import { adminPinLocked, adminRequest, checkPin, clearAdminPin, confirmClick, isAdminPinError, managementUnlocked, PIN_DIGITS, pinFailure, pinForm, unlockAdmin } from './household.js';
 import { pointsHistoryTable, rewardHistoryTable } from './quests.js';
 
 // renders numbers the paints of each tab root. Every familyTab call and every
@@ -401,7 +401,7 @@ async function renderFamily(h, $root, run) {
   const addForm = form({
     fields: [
       { name: 'name', label: 'Name', required: true },
-      { name: 'pin', label: 'PIN (optional, 4 digits)', type: 'password', autocomplete: 'off' },
+      { name: 'pin', label: `PIN (optional, ${PIN_DIGITS} digits)`, type: 'password', autocomplete: 'off' },
     ],
     submit: 'Add member', inline: true,
     onSubmit: async (v) => {

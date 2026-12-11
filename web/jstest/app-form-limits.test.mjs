@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { buttons, click, installFetch, settle, submit, walk } from './harness.mjs';
 import { clearTokens } from '../app/js/api.js';
 import { LIMITS } from '../app/js/contract.gen.js';
+import { pinPad } from '../app/js/ui.js';
 import { addDays } from '../app/js/util.js';
 import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_MEMBER, familyRoutes, field, installFamilyBrowser } from './family-app-boot.mjs';
 
@@ -82,6 +83,46 @@ test('signup stays usable during a stalled config body and ignores it after the 
   assert.match(password.textContent, /server checks the minimum/i);
   await submit(password.parentNode);
   assert.deepEqual(calls.map(({ path, body }) => [path, body.password]), [['/auth/register', 'typed']]);
+});
+
+for (const mode of ['add', 'edit', 'admin']) {
+  test(`${mode} PIN uses the generated width on screen and on submit`, async () => {
+    const { $app } = installFamilyBrowser();
+    const path = mode === 'admin' ? `${hp}/admin-pin` : mode === 'edit' ? `${hp}/family-members/m-1/pin` : `${hp}/family-members`;
+    const calls = installFetch({ ...familyRoutes(), [`${mode === 'add' ? 'POST' : 'PUT'} ${path}`]: () => [200, FAMILY_MEMBER] });
+    await bootFamilyApp(mode === 'admin' ? '#/grownups/settings' : '#/grownups/family');
+    if (mode === 'add') await click(walk($app).find((n) => n.tagName === 'BUTTON' && n.textContent.endsWith('Add a kid')));
+    if (mode === 'edit') await click(buttons($app, 'Edit')[0]);
+    const pin = field(document.body, { add: 'Secret code (optional)', edit: 'New secret code (optional)', admin: 'Grown-up PIN' }[mode]);
+    const input = pin.querySelector('input');
+    const count = LIMITS.PIN_DIGITS;
+    assert.equal(input.maxLength, count);
+    assert.equal(input.pattern, `[0-9]{${count}}`);
+    assert.equal(input.placeholder, '•'.repeat(count));
+    if (mode === 'add') field(document.body, 'Name').querySelector('input').value = 'Pat';
+    const writes = () => calls.filter((req) => req.path === path && req.method !== 'GET');
+    input.value = '1'.repeat(count - 1);
+    await submit(pin.parentNode);
+    assert.match(pin.textContent, new RegExp(`Use exactly ${count} digits`));
+    assert.deepEqual(writes(), []);
+    input.value = '1'.repeat(count);
+    await submit(pin.parentNode);
+    assert.deepEqual(writes().map(({ body }) => body.pin), ['1'.repeat(count)]);
+  });
+}
+
+test('keypad shows its width and submits only at that width', async () => {
+  installFamilyBrowser();
+  const received = [];
+  const result = pinPad({ title: 'Enter PIN', check: async (pin) => { received.push(pin); return true; } });
+  const count = LIMITS.PIN_DIGITS;
+  assert.equal(document.body.querySelector('.pin-dots').children.length, count);
+  assert.match(document.body.textContent, new RegExp(`0 of ${count} digits`));
+  const key = buttons(document.body, '1')[0];
+  for (let i = 1; i < count; i++) await click(key);
+  assert.deepEqual(received, []);
+  await click(key);
+  assert.equal(await result, '1'.repeat(count));
 });
 
 const cases = [
