@@ -11,7 +11,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import {
   installBrowser, loadApp, walk, buttons, buttonStarting, click, submit, sectionNode,
 } from './harness.mjs';
-import { installTypedFetch } from './typed-fetch.mjs';
+import { installTypedFetch, typedRoutes } from './typed-fetch.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -39,7 +39,7 @@ const LIBRARY = [
 const err = (status, code, message = code, fields) => [status, { error: { code, message, ...(fields ? { fields } : {}) } }];
 
 function routes() {
-  const r = {
+  return {
     'POST /auth/refresh': () => [200, {
       access_token: 'at', refresh_token: 'rt',
       user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
@@ -73,22 +73,10 @@ function routes() {
       srv.rewards = [...srv.rewards, copy];
       return [201, copy];
     },
-    ...srv.extra,
+    // Any member's pending redemptions and any reward's redeem, unless a test registers its own.
+    [`GET ${HP}/family-members/{memberID}/reward-redemptions/pending`]: (req) => (srv.memberPendingRewards ? srv.memberPendingRewards(req) : [200, { items: srv.pendingRedemptions || [] }]),
+    [`POST ${HP}/rewards/{rewardID}/redeem`]: (req) => (srv.redeem ? srv.redeem(req) : [201, { id: 'red-1', reward_id: req.path.split('/')[4], status: 'pending' }]),
   };
-  return new Proxy(r, {
-    get(target, prop) {
-      if (prop in target) return target[prop];
-      if (typeof prop === 'string') {
-        if (prop.startsWith(`GET ${HP}/family-members/`) && prop.endsWith('/reward-redemptions/pending')) {
-          return (req) => (srv.memberPendingRewards ? srv.memberPendingRewards(req) : [200, { items: srv.pendingRedemptions || [] }]);
-        }
-        if (prop.startsWith(`POST ${HP}/rewards/`) && prop.endsWith('/redeem')) {
-          return (req) => (srv.redeem ? srv.redeem(req) : [201, { id: 'red-1', reward_id: prop.split('/')[3], status: 'pending' }]);
-        }
-      }
-      return undefined;
-    },
-  });
 }
 
 beforeEach(() => {
@@ -102,9 +90,11 @@ beforeEach(() => {
     rewards: [reward()],
     members: [{ id: 'm-a', household_id: H, name: 'Ann', has_pin: false, points: 0 }],
     pendingRedemptions: [],
-    extra: {},
   };
-  calls = installTypedFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  // srv.extra is the stub's route registry: a test adds or replaces a route
+  // there, and its key is checked against API_ROUTES the moment it is added.
+  srv.extra = typedRoutes(routes());
+  calls = installTypedFetch(srv.extra);
 });
 
 const text = () => env.$app.textContent;

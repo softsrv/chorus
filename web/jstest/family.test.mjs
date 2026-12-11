@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import {
   installBrowser, loadApp, settle, walk, buttons, click, submit, sectionNode, captureConsoleErrors,
 } from './harness.mjs';
-import { installTypedFetch, deliberatelyMalformed } from './typed-fetch.mjs';
+import { installTypedFetch, typedRoutes, deliberatelyMalformed } from './typed-fetch.mjs';
 import * as withHistory from './fixtures/family-member-history.fixture.mjs';
 import * as noHistory from './fixtures/family-member-no-history.fixture.mjs';
 import * as adminAdjustment from './fixtures/family-member-admin-adjustment.fixture.mjs';
@@ -26,7 +26,7 @@ let calls;
 const err = (status, code, message = code) => [status, { error: { code, message } }];
 
 function routes() {
-  const r = {
+  return {
     'POST /auth/refresh': () => [200, {
       access_token: 'at', refresh_token: 'rt',
       user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
@@ -45,21 +45,22 @@ function routes() {
     [`POST ${HP}/quest-schedules`]: (q) => srv.createSchedule(q),
     [`GET ${HP}/vacations`]: (q) => srv.listVacations(q),
     [`POST ${HP}/vacations`]: (q) => srv.createVacation(q),
+    // Any listed schedule, vacation or member, found by the path's id at request time.
+    [`DELETE ${HP}/quest-schedules/{scheduleID}`]: (q) => byId(q, srv.schedules, (s) => srv.deleteSchedule(q, s)),
+    [`DELETE ${HP}/vacations/{vacationID}`]: (q) => byId(q, srv.vacations, (v) => srv.deleteVacation(q, v)),
+    [`GET ${HP}/family-members/{memberID}/points-history`]: (q) => byId(q, srv.members, (m) => srv.history(q, m), -2),
+    [`GET ${HP}/family-members/{memberID}/reward-history`]: (q) => byId(q, srv.members, (m) => srv.rewardHistory(q, m), -2),
+    [`GET ${HP}/family-members/{memberID}/upcoming-quests`]: (q) => byId(q, srv.members, (m) => srv.upcoming(q, m), -2),
+    [`POST ${HP}/family-members/{memberID}/points-adjustments`]: (q) => byId(q, srv.members, (m) => srv.adjust(q, m), -2),
+    [`POST ${HP}/family-members/{memberID}/verify`]: (q) => byId(q, srv.members, (m) => ((q.body.pin || '') === '' && !m.has_pin ? [204, null] : err(403, 'wrong_pin')), -2),
   };
-  for (const s of srv.schedules) {
-    r[`DELETE ${HP}/quest-schedules/${s.id}`] = (q) => srv.deleteSchedule(q, s);
-  }
-  for (const v of srv.vacations) {
-    r[`DELETE ${HP}/vacations/${v.id}`] = (q) => srv.deleteVacation(q, v);
-  }
-  for (const m of srv.members) {
-    r[`GET ${HP}/family-members/${m.id}/points-history`] = (q) => srv.history(q, m);
-    r[`GET ${HP}/family-members/${m.id}/reward-history`] = (q) => srv.rewardHistory(q, m);
-    r[`GET ${HP}/family-members/${m.id}/upcoming-quests`] = (q) => srv.upcoming(q, m);
-    r[`POST ${HP}/family-members/${m.id}/points-adjustments`] = (q) => srv.adjust(q, m);
-    r[`POST ${HP}/family-members/${m.id}/verify`] = (q) => ((q.body.pin || '') === '' && !m.has_pin ? [204, null] : err(403, 'wrong_pin'));
-  }
-  return r;
+}
+
+// byId answers with the item of list whose id is the path segment at index
+// at (from the end), or the server's 404 when none is.
+function byId(q, list, answer, at = -1) {
+  const item = list.find((x) => x.id === q.path.split('/').at(at));
+  return item ? answer(item) : err(404, 'not_found', 'Not found.');
 }
 
 beforeEach(() => {
@@ -89,7 +90,7 @@ beforeEach(() => {
     createVacation: () => err(500, 'unexpected', 'no vacation stub'),
     deleteVacation: (_, v) => { srv.vacations = srv.vacations.filter((x) => x !== v); return [204, null]; },
   };
-  calls = installTypedFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  calls = installTypedFetch(typedRoutes(routes()));
 });
 
 const use = (fixture) => { srv.fixture = fixture; srv.members = fixture.members; };

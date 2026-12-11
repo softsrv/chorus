@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {
   installBrowser, loadApp, settle, walk, buttons, click, submit,
 } from './harness.mjs';
-import { installTypedFetch } from './typed-fetch.mjs';
+import { installTypedFetch, typedRoutes } from './typed-fetch.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -34,7 +34,9 @@ beforeEach(() => {
     // The next answer to a vacations or birthdays read, as the server gives it.
     refuse: { vacations: false, birthdays: false },
   };
-  routes = {
+  // routes is the stub's route registry: a test adds or replaces a route
+  // there, and its key is checked against API_ROUTES the moment it is added.
+  routes = typedRoutes({
     'POST /auth/refresh': () => [200, {
       access_token: 'at', refresh_token: 'rt',
       user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
@@ -58,7 +60,7 @@ beforeEach(() => {
     [`GET ${HP}/events`]: () => [200, { status: 'not_configured', items: [], members: [] }],
     [`PUT ${HP}/family-members/m-maya/birthday`]: (q) => [200, { member_id: 'm-maya', birthday: q.body.birthday, age: 5 }],
     [`DELETE ${HP}/vacations/v1`]: () => { srv.vacations = srv.vacations.filter((v) => v.id !== 'v1'); return [204, null]; },
-  };
+  });
   calls = installTypedFetch(routes);
 });
 

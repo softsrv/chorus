@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {
   installBrowser, loadApp, walk, click, submit, buttons, buttonStarting,
 } from './harness.mjs';
-import { installTypedFetch } from './typed-fetch.mjs';
+import { installTypedFetch, typedRoutes } from './typed-fetch.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -46,7 +46,6 @@ function routes() {
     [`POST ${HP}/family-members/m-a/verify`]: () => [204, null],
     [`GET ${HP}/quests/pending`]: () => [200, { items: [] }],
     [`GET ${HP}/reward-redemptions/pending`]: () => [200, { items: [] }],
-    ...srv.extra,
   };
 }
 
@@ -66,11 +65,13 @@ beforeEach(() => {
       combo({ id: 'c2', name: 'Laundry Day', bonus_points: 15, quest_ids: ['q3', 'q4'] }),
     ],
     members: [{ id: 'm-a', household_id: H, name: 'Ann', has_pin: false, points: 0 }],
-    extra: {},
   };
   signedOut = 0;
   window.addEventListener('chorus:signed-out', () => { signedOut += 1; });
-  calls = installTypedFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  // srv.extra is the stub's route registry: a test adds or replaces a route
+  // there, and its key is checked against API_ROUTES the moment it is added.
+  srv.extra = typedRoutes(routes());
+  calls = installTypedFetch(srv.extra);
 });
 
 const text = () => env.$app.textContent;

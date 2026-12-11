@@ -6,7 +6,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { installTypedFetch, deliberatelyMalformed, takeViolations } from './typed-fetch.mjs';
+import { installTypedFetch, typedRoutes, deliberatelyMalformed, takeViolations } from './typed-fetch.mjs';
+import { REAL as REAL_CONTRACT } from './wire-check.mjs';
 
 const HP = '/households/h1';
 const send = (method, path, body) => fetch(`/api/v1${path}`, {
@@ -82,10 +83,57 @@ test('a handler for a route missing from API_ROUTES is recorded at install, whet
   const r = await send('GET', `${HP}/no-such-route`);
   assert.equal(r.status, 200, 'the stub still answers');
   assert.deepEqual(takeViolations(), [], 'reported once, not again per request');
-  routes[`GET ${HP}/added-later`] = () => [200, {}];
-  await send('GET', `${HP}/added-later`);
-  await send('GET', `${HP}/added-later`);
-  assert.deepEqual(takeViolations(), [`GET ${HP}/added-later: handler registered for a route missing from API_ROUTES`]);
+});
+
+test('a plain routes object is frozen at install, so a later addition cannot go unseen', () => {
+  const routes = { [`GET ${HP}/rewards`]: () => [200, { items: [] }] };
+  installTypedFetch(routes);
+  assert.throws(() => { routes[`GET ${HP}/added-later`] = () => [200, {}]; }, TypeError);
+  assert.deepEqual(takeViolations(), []);
+});
+
+// The suites' style: a setup builds the registry from a routes() function and
+// keeps it as srv.extra; a test adds a fallback for a branch it never takes.
+test('an unknown route added to the registry after install is recorded when it is added, with no request', async () => {
+  const srv = {};
+  const routes = () => ({ [`GET ${HP}/rewards`]: () => [200, { items: [] }] });
+  srv.extra = typedRoutes(routes());
+  installTypedFetch(srv.extra);
+  assert.deepEqual(takeViolations(), []);
+  srv.extra[`GET ${HP}/rewardz`] = () => [200, { items: [] }];
+  Object.defineProperty(srv.extra, `POST ${HP}/no-such/{id}`, { value: () => [204, null], configurable: true });
+  srv.extra[`GET ${HP}/rewards/r1`] = () => [200, { id: 'r1' }];
+  assert.deepEqual(takeViolations(), [
+    `GET ${HP}/rewardz: handler registered for a route missing from API_ROUTES`,
+    `POST ${HP}/no-such/{id}: handler registered for a route missing from API_ROUTES`,
+  ]);
+  srv.extra[`GET ${HP}/rewardz`] = () => [200, {}];
+  assert.deepEqual(takeViolations(), [], 'reported once per key');
+});
+
+test('an unknown key in the initial registry is recorded when the registry is made', () => {
+  typedRoutes({ [`GET ${HP}/family-members/{memberID}/pointz`]: () => [200, { items: [] }] });
+  assert.deepEqual(takeViolations(), [`GET ${HP}/family-members/{memberID}/pointz: handler registered for a route missing from API_ROUTES`]);
+});
+
+test('a pattern key answers every path of its shape, is checked, and an exact key wins over it', async () => {
+  const srv = typedRoutes({
+    [`GET ${HP}/family-members/{memberID}/points-history`]: (q) => [200, { items: [], member: q.path.split('/')[4] }],
+  });
+  installTypedFetch(srv);
+  srv[`GET ${HP}/family-members/m2/points-history`] = () => [200, { items: [] }];
+  const r1 = await send('GET', `${HP}/family-members/m1/points-history`);
+  assert.equal(r1.status, 200);
+  assert.deepEqual(await r1.json(), { items: [], member: 'm1' });
+  assert.deepEqual(takeViolations(), [`GET ${HP}/family-members/m1/points-history response 200 body.member: undeclared key in listResponse[pointsAwardJSON]`]);
+  await send('GET', `${HP}/family-members/m2/points-history`);
+  assert.deepEqual(takeViolations(), [], 'the exact key answered');
+  assert.equal((await send('GET', `${HP}/family-members/m1/reward-history`)).status, 404);
+});
+
+test('a registry carries its contract: installing it under another contract throws', () => {
+  const registry = typedRoutes({});
+  assert.throws(() => installTypedFetch(registry, { ...REAL_CONTRACT }), /carries its own contract/);
 });
 
 test('a request violation is recorded before the handler runs, so a throwing stub cannot hide it', async () => {

@@ -131,9 +131,13 @@ reach `jstest/typed-fetch.mjs` or `jstest/wire-check.mjs`, and `harness.mjs`
 may reach neither. A dynamic `import()` whose path is not a literal fails the
 scan.
 
-`installTypedFetch` (`jstest/typed-fetch.mjs`) reports a handler registered for
-a route missing from `API_ROUTES` when it is installed, and checks a request
-body before the handler runs, so a throwing stub cannot hide a violation.
+`installTypedFetch` (`jstest/typed-fetch.mjs`) serves a route registry it owns
+(`typedRoutes`): every handler key is checked against `API_ROUTES` the moment
+it is registered, at install or later, whether or not a request reaches it
+(a plain routes object is copied and frozen, so a later write throws). A key
+may use the route's `{name}` segments to answer every path of that shape. A
+request body is checked before the handler runs, so a throwing stub cannot
+hide a violation.
 
 ## Form limits
 
