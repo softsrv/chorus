@@ -1,11 +1,113 @@
 package middleware_test
 
 import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/softsrv/chorus/internal/http/middleware"
 )
+
+// leakGuardChildEnv selects a child mode of TestLeakGuardChild. It is set only
+// by TestLeakGuardExit on the child test binary it starts, so in a normal
+// `go test` run the child modes never trigger.
+const leakGuardChildEnv = "CHORUS_LEAKGUARD_CHILD"
+
+// TestLeakGuardChild is run only as a child of TestLeakGuardExit: "leak" passes
+// but leaves a real rate-limiter sweeper running; "fail" leaves one and fails.
+func TestLeakGuardChild(t *testing.T) {
+	mode := os.Getenv(leakGuardChildEnv)
+	if mode == "" {
+		t.Skip("child mode of TestLeakGuardExit; runs only in the child binary it starts")
+	}
+	// Deliberately never cancelled: the sweeper outlives the test.
+	_ = middleware.NewRateLimiter(context.Background(), 1, time.Minute, middleware.IPKeyFunc(0))
+	switch mode {
+	case "leak":
+	case "fail":
+		t.Fatal("deliberate failure for TestLeakGuardExit")
+	default:
+		t.Fatalf("unknown %s mode %q", leakGuardChildEnv, mode)
+	}
+}
+
+// TestLeakGuardExit runs this package's own test binary, through the real
+// TestMain, in each child mode and checks its exit status and report.
+func TestLeakGuardExit(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		mode           string
+		wantExit       int
+		wantStderr     []string
+		wantStdout     []string
+		forbidInStderr []string
+	}{
+		{
+			mode:     "leak",
+			wantExit: 1,
+			wantStderr: []string{
+				"goroutine leak: 1 goroutine(s) still running after the tests:",
+				"middleware.(*RateLimiter).sweep",
+			},
+		},
+		{
+			mode:           "fail",
+			wantExit:       1,
+			wantStdout:     []string{"--- FAIL: TestLeakGuardChild", "deliberate failure for TestLeakGuardExit"},
+			forbidInStderr: []string{"goroutine leak"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLeakGuardChild$", "-test.count=1")
+			cmd.Env = append(os.Environ(), leakGuardChildEnv+"="+tc.mode)
+			cmd.WaitDelay = 5 * time.Second
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			err := cmd.Run()
+			if ctx.Err() != nil {
+				t.Fatalf("child %q did not finish in time: %v\nstdout:\n%s\nstderr:\n%s", tc.mode, ctx.Err(), &stdout, &stderr)
+			}
+			var exitErr *exec.ExitError
+			code := 0
+			if errors.As(err, &exitErr) {
+				code = exitErr.ExitCode()
+			} else if err != nil {
+				t.Fatalf("running child %q: %v", tc.mode, err)
+			}
+			if code != tc.wantExit {
+				t.Errorf("child %q exit = %d, want %d", tc.mode, code, tc.wantExit)
+			}
+			for _, s := range tc.wantStderr {
+				if !strings.Contains(stderr.String(), s) {
+					t.Errorf("child %q stderr lacks %q", tc.mode, s)
+				}
+			}
+			for _, s := range tc.wantStdout {
+				if !strings.Contains(stdout.String(), s) {
+					t.Errorf("child %q stdout lacks %q", tc.mode, s)
+				}
+			}
+			for _, s := range tc.forbidInStderr {
+				if strings.Contains(stderr.String(), s) {
+					t.Errorf("child %q stderr holds %q", tc.mode, s)
+				}
+			}
+			if t.Failed() {
+				t.Logf("stdout:\n%s\nstderr:\n%s", &stdout, &stderr)
+			}
+		})
+	}
+}
 
 const (
 	callerBlock = "goroutine 1 [running]:\nmain.main()\n\t/x/main.go:10 +0x1d"
