@@ -100,3 +100,17 @@ test('a response type flip fails the child even after the app handles fetch reje
   assert.match(output, /^not ok \d+ - payload under test$/m);
   assert.ok(output.includes(`Family payload response ${adjustment}: body.points: expected integer, got string`), output);
 });
+
+test('reinstalling leaves the fault with its owning test, not the next test', () => {
+  const { status, output } = runChild('reinstall');
+  assert.equal(status, 1, output);
+  assert.match(output, /^not ok \d+ - payload under test$/m);
+  assert.ok(output.includes(`Family payload request ${adjustment}: body.points: expected integer, got string`), output);
+  assert.match(output, /^ok \d+ - next test is clean$/m);
+});
+
+test('the default harness serves the same mismatched data without validating it', () => {
+  const { status, output } = runChild('legacy');
+  assert.equal(status, 0, output);
+  assert.match(output, /^ok \d+ - payload under test$/m);
+});
