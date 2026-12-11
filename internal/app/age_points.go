@@ -66,6 +66,12 @@ func AgeStarsHint() string {
 		agePointsBaseAge, agePointsPercentPerYear, multiplier, lastChildAge, agePointsAdultAge)
 }
 
+// AgeComboBonusHint explains that a combo's bonus is the base age's amount.
+// Combo bonuses are paid through ScaleAgePoints like every other set value.
+func AgeComboBonusHint() string {
+	return fmt.Sprintf("Extra stars for doing every quest in the combo on the same day, for a %d-year-old. Older kids earn more.", agePointsBaseAge)
+}
+
 // ScaleAgePoints is points at percent, rounded to the nearest whole star
 // with halves rounded up (15 at 110% is 17). points and percent are never
 // negative. The result is int64 so the caller can refuse one past int32.

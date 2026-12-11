@@ -141,6 +141,7 @@ func renderAPIContract(fields []string) ([]byte, error) {
 		{"AVATAR_BUDDIES", app.AvatarBuddies},
 		{"AVATAR_COLORS", app.AvatarColors},
 		{"AGE_STARS_HINT", app.AgeStarsHint()},
+		{"AGE_COMBO_BONUS_HINT", app.AgeComboBonusHint()},
 	} {
 		value, err := json.Marshal(export.value)
 		if err != nil {
@@ -233,34 +234,41 @@ func TestAPIContractAgeStarsHintVerification(t *testing.T) {
 	if bytes.Contains(original, []byte("AGE_STAR_CASES")) {
 		t.Fatal("the generated contract must not restore AGE_STAR_CASES")
 	}
-	const export = "export const AGE_STARS_HINT = "
-	before, rest, found := strings.Cut(string(original), export)
-	value, after, terminated := strings.Cut(rest, ";\n")
-	if !found || !terminated {
-		t.Fatal("checked-in contract has no complete AGE_STARS_HINT export")
-	}
-	var hint string
-	if err := json.Unmarshal([]byte(value), &hint); err != nil {
-		t.Fatal(err)
-	}
-	if hint != app.AgeStarsHint() {
-		t.Fatalf("AGE_STARS_HINT = %q, want %q", hint, app.AgeStarsHint())
-	}
-	changed, err := json.Marshal(hint + " Stale.")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, stale := range map[string]string{
-		"changed hint":   before + export + string(changed) + ";\n" + after,
-		"missing export": before + after,
+	for name, owner := range map[string]string{
+		"AGE_STARS_HINT":       app.AgeStarsHint(),
+		"AGE_COMBO_BONUS_HINT": app.AgeComboBonusHint(),
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := filepath.Join(t.TempDir(), "contract.gen.js")
-			if err := os.WriteFile(path, []byte(stale), 0o644); err != nil {
+			export := "export const " + name + " = "
+			before, rest, found := strings.Cut(string(original), export)
+			value, after, terminated := strings.Cut(rest, ";\n")
+			if !found || !terminated {
+				t.Fatalf("checked-in contract has no complete %s export", name)
+			}
+			var hint string
+			if err := json.Unmarshal([]byte(value), &hint); err != nil {
 				t.Fatal(err)
 			}
-			if err := checkAPIContract(os.DirFS("."), path, false); err == nil || !strings.Contains(err.Error(), "is stale") {
-				t.Fatalf("stale AGE_STARS_HINT: got %v, want a stale error", err)
+			if hint != owner {
+				t.Fatalf("%s = %q, want %q", name, hint, owner)
+			}
+			changed, err := json.Marshal(hint + " Stale.")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for stale, contents := range map[string]string{
+				"changed hint":   before + export + string(changed) + ";\n" + after,
+				"missing export": before + after,
+			} {
+				t.Run(stale, func(t *testing.T) {
+					path := filepath.Join(t.TempDir(), "contract.gen.js")
+					if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					if err := checkAPIContract(os.DirFS("."), path, false); err == nil || !strings.Contains(err.Error(), "is stale") {
+						t.Fatalf("stale %s: got %v, want a stale error", name, err)
+					}
+				})
 			}
 		})
 	}

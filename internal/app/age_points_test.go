@@ -56,6 +56,21 @@ func TestAgeStarsHint(t *testing.T) {
 	}
 }
 
+func TestAgeComboBonusHint(t *testing.T) {
+	day := date(2026, time.June, 15)
+	// The hint's age is the oldest one still paid the set value as is.
+	paidAsSet := 0
+	for age := 0; age < agePointsAdultAge; age++ {
+		if agePointsPercent(pgtype.Date{Time: day.AddDate(-age, 0, 0), Valid: true}, day) == agePointsFullPercent {
+			paidAsSet = age
+		}
+	}
+	want := fmt.Sprintf("Extra stars for doing every quest in the combo on the same day, for a %d-year-old. Older kids earn more.", paidAsSet)
+	if got := AgeComboBonusHint(); got != want {
+		t.Errorf("AgeComboBonusHint() = %q, want %q", got, want)
+	}
+}
+
 func TestMemberAgeOnLeapDay(t *testing.T) {
 	// As PostgreSQL's age(): a 29 February birthday goes up on 1 March.
 	bday := date(2016, time.February, 29)

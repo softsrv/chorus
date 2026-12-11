@@ -8,6 +8,7 @@ import { ROUTES, go, grownupsRoute } from './nav.js';
 import { toolsTab } from './tools.js';
 import { LIMITS } from './contract.gen.js';
 import { AGE_STARS_HINT } from './contract.gen.js';
+import { AGE_COMBO_BONUS_HINT } from './contract.gen.js';
 import { textProblem } from './form-limits.js';
 
 const TABS = [
@@ -602,7 +603,7 @@ function combosSection(combos, quests, ctx) {
 
 function comboSheet(c, quests, ctx) {
   const name = field('Combo name', input({ value: c?.name || '', placeholder: 'e.g. Morning routine' }));
-  const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_COMBO_BONUS_POINTS, value: String(c?.bonus_points ?? 10) }), 'Extra stars for doing every quest in the combo on the same day, for a 5-year-old. Older kids earn more.');
+  const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_COMBO_BONUS_POINTS, value: String(c?.bonus_points ?? 10) }), AGE_COMBO_BONUS_HINT);
   // Which quests: one toggle per household quest, the combo's own picked.
   const picked = new Set(comboQuests(c, quests).quests.map((q) => q.id));
   const toggles = quests.map((q) => {

@@ -26,6 +26,7 @@ var formLimitSites = map[string][]formLimitSite{
 		{"function settingsTab", "household name submit", "busy(saveHh, async () => { const n = goTrim(name.querySelector('input').value); const problem = textProblem(n, @LIMITS.MIN_HOUSEHOLD_NAME_RUNES, LIMITS.MAX_HOUSEHOLD_NAME_RUNES@,"},
 		{"function comboSheet/function send", "name submit", "const problem = textProblem(n, @LIMITS.MIN_COMBO_NAME_RUNES, LIMITS.MAX_COMBO_NAME_RUNES@,"},
 		{"function comboSheet", "bonus min", "const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_COMBO_BONUS_POINTS@,"},
+		{"function comboSheet", "Bonus stars help", "const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_COMBO_BONUS_POINTS, value: String(c?.bonus_points ?? 10) }), @AGE_COMBO_BONUS_HINT@);"},
 		{"function questSheet/function send", "name submit", "const nameProblem = textProblem(n, @LIMITS.MIN_QUEST_NAME_RUNES, LIMITS.MAX_QUEST_NAME_RUNES@,"},
 		{"function questSheet/function send", "plain notes submit", "const notesProblem = !isEv && textProblem(plainNotes, @LIMITS.MIN_QUEST_NOTES_RUNES, LIMITS.MAX_QUEST_NOTES_RUNES@,"},
 		{"function questSheet/function send", "event notes submit", "if (isEv && questNotesLength(notesArea.value, rewardValues()) > @LIMITS.MAX_QUEST_NOTES_RUNES@) { notes.setError("},
@@ -150,7 +151,8 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 		problems = append(problems, fmt.Sprintf("%s:%d:%d: %s", file, line, col, message))
 	}
 	allowed := make(map[int]bool)
-	starsHintAt := -1
+	// Each generated age-rule hint is read at exactly its pinned site.
+	hintAt := map[string]int{"AGE_STARS_HINT": -1, "AGE_COMBO_BONUS_HINT": -1}
 	check := func(site formLimitSite, mirror, exception bool) {
 		before, bound, _ := strings.Cut(site.expression, "@")
 		bound, after, _ := strings.Cut(bound, "@")
@@ -188,8 +190,8 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 			}
 			return
 		}
-		if bound == "AGE_STARS_HINT" {
-			starsHintAt = at
+		if _, hint := hintAt[bound]; hint {
+			hintAt[bound] = at
 		}
 		if mirror || exception {
 			for i := lo + start; i < at+len(expected); i++ {
@@ -234,9 +236,11 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 		}
 	}
 	if file == "app/js/grownups.js" {
-		checkFormLimitImport(text, "AGE_STARS_HINT", "./contract.gen.js", func(i int) bool {
-			return i == starsHintAt
-		}, problem)
+		for _, name := range []string{"AGE_STARS_HINT", "AGE_COMBO_BONUS_HINT"} {
+			checkFormLimitImport(text, name, "./contract.gen.js", func(i int) bool {
+				return i == hintAt[name]
+			}, problem)
+		}
 	}
 	for i := range text {
 		if !allowed[i] && directFormLengthLiteral(text, i) {
@@ -311,11 +315,17 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 	grownups := readApp(t, "js/grownups.js")
 	tools := readApp(t, "js/tools.js")
 	dev := readStatic(t, "js/family.js")
-	_, hintExport, found := strings.Cut(readApp(t, apiFieldModule), "\nexport const AGE_STARS_HINT = ")
-	hintLiteral, _, terminated := strings.Cut(hintExport, ";\n")
-	if !found || !terminated || !json.Valid([]byte(hintLiteral)) {
-		t.Fatal("expected a generated AGE_STARS_HINT literal for the drift fixtures")
+	generatedHint := func(name string) string {
+		t.Helper()
+		_, export, found := strings.Cut(readApp(t, apiFieldModule), "\nexport const "+name+" = ")
+		literal, _, terminated := strings.Cut(export, ";\n")
+		if !found || !terminated || !json.Valid([]byte(literal)) {
+			t.Fatalf("expected a generated %s literal for the drift fixtures", name)
+		}
+		return literal
 	}
+	hintLiteral := generatedHint("AGE_STARS_HINT")
+	comboHintLiteral := generatedHint("AGE_COMBO_BONUS_HINT")
 	// Change the active site in the shipped source, retaining any other
 	// uses of the same key (for example in vacation controls and error copy).
 	for _, tc := range []struct {
@@ -328,6 +338,9 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 		{"inline Stars help", "app/js/grownups.js", grownups, "}), AGE_STARS_HINT);", "}), " + hintLiteral + ");", "Stars help: expected AGE_STARS_HINT"},
 		{"local Stars help shadows import", "app/js/grownups.js", grownups, "function questSheet(q, ctx) {", "function questSheet(q, ctx) {\n  const AGE_STARS_HINT = " + hintLiteral + ";", "unexpected AGE_STARS_HINT binding"},
 		{"local Stars help replaces import", "app/js/grownups.js", grownups, "import { AGE_STARS_HINT } from './contract.gen.js';", "const AGE_STARS_HINT = " + hintLiteral + ";", "expected named import of AGE_STARS_HINT"},
+		{"inline Bonus stars help", "app/js/grownups.js", grownups, "}), AGE_COMBO_BONUS_HINT);", "}), " + comboHintLiteral + ");", "Bonus stars help: expected AGE_COMBO_BONUS_HINT"},
+		{"local Bonus stars help shadows import", "app/js/grownups.js", grownups, "function comboSheet(c, quests, ctx) {", "function comboSheet(c, quests, ctx) {\n  const AGE_COMBO_BONUS_HINT = " + comboHintLiteral + ";", "unexpected AGE_COMBO_BONUS_HINT binding"},
+		{"local Bonus stars help replaces import", "app/js/grownups.js", grownups, "import { AGE_COMBO_BONUS_HINT } from './contract.gen.js';", "const AGE_COMBO_BONUS_HINT = " + comboHintLiteral + ";", "expected named import of AGE_COMBO_BONUS_HINT"},
 		{"wrong equal-valued key", "app/js/tools.js", tools, "min: LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS", "min: LIMITS.MIN_WORD_OF_THE_DAY_POINTS", "streak min: expected LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS"},
 		{"vacation lead render literal", "app/js/grownups.js", grownups, "max: addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)", "max: addDays(today, " + strconv.Itoa(limits["MAX_VACATION_LEAD_DAYS"]) + ")", "start max:"},
 		{"vacation lead submit literal", "app/js/grownups.js", grownups, "startIn.value > addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)", "startIn.value > addDays(today, " + strconv.Itoa(limits["MAX_VACATION_LEAD_DAYS"]) + ")", "start max submit:"},

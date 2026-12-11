@@ -36,3 +36,4 @@ export const LIMITS = {
 export const AVATAR_BUDDIES = ["🦊","🐼","🐸","🦄","🐯","🐨","🐙","🦁","🐰","🐻","🐧","🦖","🐳","🦉","🐝","🐢","🦋","🐶","🐱","🐲"];
 export const AVATAR_COLORS = ["grape","coral","sky","mint","sun","bubble","tangerine","teal"];
 export const AGE_STARS_HINT = "What a 5-year-old earns. Each year older earns 10% more, up to 2.2× at 17. Grown-ups (18 and up) earn none.";
+export const AGE_COMBO_BONUS_HINT = "Extra stars for doing every quest in the combo on the same day, for a 5-year-old. Older kids earn more.";
