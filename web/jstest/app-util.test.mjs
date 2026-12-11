@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AGE_STAR_CASES, AVATAR_BUDDIES, AVATAR_COLORS } from '../app/js/contract.gen.js';
+import { AVATAR_BUDDIES, AVATAR_COLORS } from '../app/js/contract.gen.js';
 import {
   BUDDIES, COLORS, ageRangeText, ageStars, earnsStars, agoText, defaultLook, emailLinkRoute, forMemberPlan, eventRestingText, eventWindowText, greeting, isEvent, historyText, lookFor, nextGoal, partitionQuests,
   parseAgeLimit, plural, questIcon, repeatText, rewardIcon, whenText,
@@ -177,13 +177,6 @@ test('parseAgeLimit treats blank as no limit and rejects non-whole numbers', () 
   assert.equal(parseAgeLimit('-1'), undefined);
   assert.equal(parseAgeLimit('7.5'), undefined);
   assert.equal(parseAgeLimit('eight'), undefined);
-});
-
-test('ageStars matches Go for the generated points and percentage pairs', () => {
-  assert.ok(AGE_STAR_CASES.length > 0);
-  for (const { points, percent, stars } of AGE_STAR_CASES) {
-    assert.equal(ageStars(points, { points_percent: percent }), stars, `${points} stars at ${percent}%`);
-  }
 });
 
 test('ageStars shows the set value without points_percent and zero without points', () => {

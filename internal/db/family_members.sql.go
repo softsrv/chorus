@@ -234,6 +234,43 @@ func (q *Queries) ListFamilyMembers(ctx context.Context, householdID uuid.UUID) 
 	return items, nil
 }
 
+const listMemberStarBirthdays = `-- name: ListMemberStarBirthdays :many
+SELECT m.id, m.birthday, h.timezone
+FROM family_members m
+JOIN households h ON h.id = m.household_id
+WHERE m.household_id = $1
+ORDER BY m.name, m.id
+`
+
+type ListMemberStarBirthdaysRow struct {
+	ID       uuid.UUID   `json:"id"`
+	Birthday pgtype.Date `json:"birthday"`
+	Timezone string      `json:"timezone"`
+}
+
+// Every member of the household with their birthday and the household's
+// timezone name, for the per-member stars a quest carries (the Go age rule
+// reads the birthday itself; no age is computed here).
+func (q *Queries) ListMemberStarBirthdays(ctx context.Context, householdID uuid.UUID) ([]ListMemberStarBirthdaysRow, error) {
+	rows, err := q.db.Query(ctx, listMemberStarBirthdays, householdID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMemberStarBirthdaysRow{}
+	for rows.Next() {
+		var i ListMemberStarBirthdaysRow
+		if err := rows.Scan(&i.ID, &i.Birthday, &i.Timezone); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockFamilyMember = `-- name: LockFamilyMember :one
 SELECT id FROM family_members
 WHERE household_id = $1 AND id = $2

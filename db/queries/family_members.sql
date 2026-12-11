@@ -59,6 +59,16 @@ JOIN households h ON h.id = m.household_id
 WHERE m.household_id = sqlc.arg(household_id)
 ORDER BY m.name, m.id;
 
+-- name: ListMemberStarBirthdays :many
+-- Every member of the household with their birthday and the household's
+-- timezone name, for the per-member stars a quest carries (the Go age rule
+-- reads the birthday itself; no age is computed here).
+SELECT m.id, m.birthday, h.timezone
+FROM family_members m
+JOIN households h ON h.id = m.household_id
+WHERE m.household_id = sqlc.arg(household_id)
+ORDER BY m.name, m.id;
+
 -- name: LockFamilyMember :one
 -- Locks the member row for the rest of the transaction. The lock conflicts
 -- with the key-share lock a foreign-key check takes, so rows that would point

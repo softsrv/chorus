@@ -507,3 +507,51 @@ func TestQuestEventJSON(t *testing.T) {
 		}
 	}
 }
+
+// TestQuestMemberStarsJSON pins member_stars on quest JSON: one
+// {member_id, points, streak_bonus} per member, [] (never null) with none,
+// while points, streak_bonus and teamwork_bonus stay the set values.
+func TestQuestMemberStarsJSON(t *testing.T) {
+	t.Parallel()
+
+	decode := func(v app.QuestView) map[string]any {
+		t.Helper()
+		data, err := json.Marshal(toQuest(v))
+		if err != nil {
+			t.Fatalf("json.Marshal failed: %v", err)
+		}
+		var raw map[string]any
+		if err := json.Unmarshal(data, &raw); err != nil {
+			t.Fatalf("json.Unmarshal failed: %v", err)
+		}
+		return raw
+	}
+	quest := db.HouseholdQuest{ID: uuid.New(), Name: "Dishes", Points: 15, StreakBonus: 5, TeamworkBonus: 3}
+
+	kid := uuid.New()
+	raw := decode(app.QuestView{HouseholdQuest: quest, MemberStars: []app.MemberStar{{MemberID: kid, Points: 17, StreakBonus: 6}}})
+	stars, ok := raw["member_stars"].([]any)
+	if !ok || len(stars) != 1 {
+		t.Fatalf("member_stars = %#v, want one entry", raw["member_stars"])
+	}
+	entry, isObject := stars[0].(map[string]any)
+	if !isObject {
+		t.Fatalf("member_stars[0] = %#v, want an object", stars[0])
+	}
+	if len(entry) != 3 || entry["member_id"] != kid.String() || entry["points"] != float64(17) || entry["streak_bonus"] != float64(6) {
+		t.Errorf("member_stars[0] = %#v, want member_id, points 17, streak_bonus 6", entry)
+	}
+	if raw["points"] != float64(15) || raw["streak_bonus"] != float64(5) || raw["teamwork_bonus"] != float64(3) {
+		t.Errorf("set values = %v/%v/%v, want 15/5/3", raw["points"], raw["streak_bonus"], raw["teamwork_bonus"])
+	}
+
+	for name, v := range map[string]app.QuestView{
+		"nil":   {HouseholdQuest: quest},
+		"empty": {HouseholdQuest: quest, MemberStars: []app.MemberStar{}},
+	} {
+		got, ok := decode(v)["member_stars"].([]any)
+		if !ok || len(got) != 0 {
+			t.Errorf("%s: member_stars = %#v, want []", name, decode(v)["member_stars"])
+		}
+	}
+}
