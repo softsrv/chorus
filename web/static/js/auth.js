@@ -1,11 +1,27 @@
 import { authConfig, clearTokens, DEVICE_NAME, googleSignIn, publicApi, setTokens } from './api.js';
 import { state, views } from './state.js';
 import { alertBox, appRoot, card, el, form, showError, toast } from './dom.js';
-import { newPasswordPolicy, validateNewPassword } from './form-limits.js';
+import { newPasswordPolicy, passwordMinimum, validateNewPassword } from './form-limits.js';
 
 export function getAuthConfig() {
+  if (passwordMinimum(state.authConfig) !== null) return Promise.resolve(state.authConfig);
   if (!state.authConfigPromise) {
-    state.authConfigPromise = authConfig().catch(() => ({ google_sign_in: false, google_calendar: false }));
+    const pending = authConfig().then((cfg) => {
+      // Keep usable Google settings if a later retry cannot read them, but
+      // never cache an absent or invalid password minimum as policy.
+      const result = { ...state.authConfig };
+      if (typeof cfg?.google_sign_in === 'boolean') result.google_sign_in = cfg.google_sign_in;
+      if (typeof cfg?.google_calendar === 'boolean') result.google_calendar = cfg.google_calendar;
+      if (typeof cfg?.google_client_id === 'string') result.google_client_id = cfg.google_client_id;
+      const min = passwordMinimum(cfg);
+      if (min !== null) result.password_min_bytes = min;
+      if (state.authConfigPromise === pending) {
+        state.authConfig = result;
+        state.authConfigPromise = null;
+      }
+      return result;
+    });
+    state.authConfigPromise = pending;
   }
   return state.authConfigPromise;
 }

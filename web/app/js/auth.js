@@ -3,7 +3,8 @@ import { busy, emoji, field, h, input, mount } from './dom.js';
 import { brand, errorText, toast } from './ui.js';
 import { ROUTES, go } from './nav.js';
 import { LIMITS } from './contract.gen.js';
-import { passwordGuidance, passwordProblem, textProblem } from './form-limits.js';
+import { textProblem } from './form-limits.js';
+import { passwordGuidance, passwordProblem } from './form-limits.js';
 import { goTrim } from './util.js';
 
 function newPasswordPolicy() {

@@ -23,13 +23,20 @@ const cases = [
   { title: 'dev change', url: '/dev/account', path: '/me/password', key: 'new_password' },
 ];
 
+const realSetTimeout = globalThis.setTimeout;
+
 function browser(c) {
+  globalThis.setTimeout = realSetTimeout;
   const { $app } = c.family ? installFamilyBrowser() : installBrowser();
   if (c.family) clearFamilyTokens();
   else {
     clearDevTokens();
     location.pathname = c.url;
-    location.search = '?token=reset-test';
+    location.search = c.url === '/dev/reset-password' ? '?token=reset-test' : '';
+    history.replaceState = (_state, _title, url) => {
+      const { pathname, search } = new URL(url, 'http://chorus.test');
+      Object.assign(location, { pathname, search });
+    };
     if (c.key) setTokens(FAMILY_TOKENS);
   }
   return $app;
@@ -85,4 +92,139 @@ for (const c of cases) {
       if (c.path === '/auth/reset-password') assert.equal(writes()[0].body.token, 'reset-test');
     });
   }
+}
+
+const fallbackGuide = `Default minimum: ${floor} bytes (this server may require more). Maximum: ${max} bytes.`;
+const pending = () => new Promise(() => {});
+
+for (const c of cases) {
+  for (const [failure, badConfig] of [
+    ['failed request', () => [503, {}]],
+    ['missing minimum', () => [200, {}]],
+    ['invalid minimum', () => [200, { password_min_bytes: String(min) }]],
+    ['stalled headers', pending],
+    ['stalled JSON', () => [200, pending()]],
+  ]) {
+    test(`${c.title}: ${failure} leaves a usable explicit default, and revisiting retries`, async (t) => {
+      const $app = browser(c);
+      const timers = new Map();
+      const oldClearTimeout = globalThis.clearTimeout;
+      globalThis.setTimeout = (fire) => {
+        const id = Symbol();
+        timers.set(id, fire);
+        return id;
+      };
+      globalThis.clearTimeout = (id) => { timers.delete(id); };
+      t.after(() => {
+        globalThis.setTimeout = realSetTimeout;
+        globalThis.clearTimeout = oldClearTimeout;
+      });
+      let recovered = false;
+      let signal;
+      const calls = installFetch({ ...accountRoutes,
+        'GET /auth/config': (req) => { signal = req.signal; return recovered ? config() : badConfig(); },
+        [`POST ${c.path}`]: () => [422, { error: { message: 'Invalid input.', fields: { [c.key ?? 'password']: 'Server-side field error.' } } }],
+      });
+      await open(c, $app);
+      const key = c.key ?? 'password';
+      const { input, form } = formFor($app, key);
+      const button = walk(form).find((n) => n.tagName === 'BUTTON');
+      const atFloor = 'x'.repeat(floor);
+      input.value = atFloor;
+      const submission = submit(form);
+      if (failure.startsWith('stalled')) {
+        await settle();
+        assert.equal(button.disabled, true);
+        assert.equal(timers.size, 1);
+        assert.ok(!calls.some((req) => req.method === 'POST'));
+        timers.values().next().value();
+        assert.equal(signal?.aborted, true);
+      }
+      await submission;
+      assert.equal(timers.size, 0);
+      assert.ok($app.textContent.includes(fallbackGuide));
+      assert.match(input.parentNode.textContent, /Server-side field error\./i);
+      assert.equal(button.disabled, false);
+      assert.deepEqual(calls.filter((req) => req.method === 'POST').map((req) => req.body[key]), [atFloor]);
+
+      recovered = true;
+      if (c.tab) {
+        await selectTab($app, 'Forgot password');
+        await selectTab($app, c.tab);
+      } else if (c.key) {
+        await click(walk(document.getElementById('nav-actions')).find((n) => n.textContent === 'Account'));
+      } else if (!c.family) {
+        // A dev email link is a fresh page visit.
+        await open(c, $app);
+      } else if (c.url === '#/signup') {
+        location.hash = '#/signin';
+        window.dispatchEvent(new Event('hashchange'));
+        await settle();
+        location.hash = c.url;
+        window.dispatchEvent(new Event('hashchange'));
+      } else {
+        // An app reset token is consumed on view entry. Reopen the email link.
+        await open(c, $app);
+      }
+      await settle();
+      assert.ok($app.textContent.includes(`Minimum: ${min} bytes. Maximum: ${max} bytes.`));
+      assert.ok(!$app.textContent.includes(fallbackGuide));
+    });
+  }
+}
+
+test('dev registration config and pending submit cannot replace or post from a view left behind', async () => {
+  const c = cases.find((entry) => entry.tab);
+  const $app = browser(c);
+  let release;
+  const response = new Promise((resolve) => { release = resolve; });
+  const calls = installFetch({ 'GET /auth/config': () => response });
+  await open(c, $app);
+  const { input, form } = formFor($app, 'password');
+  input.value = 'x'.repeat(min);
+  const submission = submit(form);
+  await selectTab($app, 'Forgot password');
+  const current = $app.children[0];
+  release(config());
+  await submission;
+  assert.equal($app.children[0], current);
+  assert.match($app.textContent, /Send reset link/);
+  assert.ok(!$app.textContent.includes(`Minimum: ${min} bytes`));
+  assert.deepEqual(calls.map((req) => [req.method, req.path]), [['GET', '/auth/config']], 'login and register shared one read');
+});
+
+test('app signup config and pending submit cannot affect sign-in after navigation', async () => {
+  const c = cases.find((entry) => entry.url === '#/signup');
+  const $app = browser(c);
+  let release;
+  const response = new Promise((resolve) => { release = resolve; });
+  const calls = installFetch({ 'GET /auth/config': () => response });
+  await open(c, $app);
+  const { input, form } = formFor($app, 'password');
+  input.value = 'x'.repeat(min);
+  const submission = submit(form);
+  location.hash = '#/signin';
+  window.dispatchEvent(new Event('hashchange'));
+  await settle();
+  const current = $app.children[0];
+  release(config());
+  await submission;
+  assert.equal($app.children[0], current);
+  assert.match($app.textContent, /Welcome back!/);
+  assert.ok(!$app.textContent.includes(`Minimum: ${min} bytes`));
+  assert.deepEqual(calls.map((req) => [req.method, req.path]), [['GET', '/auth/config']]);
+});
+
+for (const c of cases) {
+  test(`${c.title}: does not clamp a server minimum above the maximum`, async () => {
+    const $app = browser(c);
+    const calls = installFetch({ ...accountRoutes, 'GET /auth/config': () => [200, { password_min_bytes: max + 1 }] });
+    await open(c, $app);
+    assert.ok($app.textContent.includes(`Minimum: ${max + 1} bytes. Maximum: ${max} bytes.`));
+    const { input, form } = formFor($app, c.key ?? 'password');
+    input.value = 'a'.repeat(max);
+    await submit(form);
+    assert.match(input.parentNode.textContent, /No password can meet both limits/);
+    assert.ok(!calls.some((req) => req.method === 'POST'));
+  });
 }
