@@ -21,6 +21,9 @@ import (
 	"github.com/softsrv/chorus/internal/users"
 )
 
+// PasswordMinBytesFloor is the default and lowest configurable minimum for new passwords.
+const PasswordMinBytesFloor = 8
+
 const (
 	maxFailedLoginAttempts = 10
 	lockDuration           = time.Hour
@@ -106,6 +109,9 @@ func NewAuthService(q *db.Queries, pool pgxBeginner, mailer email.Mailer, cfg Au
 		dummyHash: dummyHash,
 	}
 }
+
+// PasswordMinBytes reports the minimum UTF-8 byte length enforced for new passwords.
+func (s *AuthService) PasswordMinBytes() int { return s.cfg.PasswordMinLen }
 
 // Shutdown waits for the current busy period of background email work to end,
 // or returns ctx.Err() if the caller stops waiting. It neither cancels sends
