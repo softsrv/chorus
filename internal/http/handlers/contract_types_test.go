@@ -195,7 +195,7 @@ func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct
 		}
 		// encoding/json keeps a tagged embedded struct as a field even when its
 		// type is unexported.
-		if !field.IsExported() && !(field.Anonymous && field.Type.Kind() == reflect.Struct) {
+		if !field.IsExported() && (!field.Anonymous || field.Type.Kind() != reflect.Struct) {
 			continue
 		}
 		where := owner + "." + field.Name
@@ -473,10 +473,11 @@ func TestWireTypeRejectsUnmappable(t *testing.T) {
 	type optionsOnly struct {
 		Name string `json:",omitempty"`
 	}
-	type duplicate struct {
-		A string `json:"same"`
-		B string `json:"same"`
-	}
+	// Built at run time: a literal struct with a repeated tag fails go vet.
+	duplicate := reflect.StructOf([]reflect.StructField{
+		{Name: "A", Type: reflect.TypeFor[string](), Tag: `json:"same"`},
+		{Name: "B", Type: reflect.TypeFor[string](), Tag: `json:"same"`},
+	})
 	type embeddedPointer struct {
 		*wireDupEmbedded
 	}
@@ -487,10 +488,10 @@ func TestWireTypeRejectsUnmappable(t *testing.T) {
 	type namedEmbeddedPointerOptional struct {
 		*wireFixtureInner `json:"inner,omitempty"`
 	}
-	type bothEmbedded struct {
-		wireDupEmbedded
-		wireDupEmbedded2
-	}
+	bothEmbedded := reflect.StructOf([]reflect.StructField{
+		{Name: "WireDupEmbedded", Type: reflect.TypeFor[wireDupEmbedded](), Anonymous: true},
+		{Name: "WireDupEmbedded2", Type: reflect.TypeFor[wireDupEmbedded2](), Anonymous: true},
+	})
 	type unnamedEmbed struct {
 		Inner struct{ A int } `json:"inner"`
 	}
@@ -523,11 +524,11 @@ func TestWireTypeRejectsUnmappable(t *testing.T) {
 		{"text marshaler", reflect.TypeFor[textMarshaler](), "textMarshaler.T"},
 		{"untagged field", reflect.TypeFor[untagged](), "untagged.Name: no json tag"},
 		{"options-only tag", reflect.TypeFor[optionsOnly](), "optionsOnly.Name"},
-		{"duplicate name", reflect.TypeFor[duplicate](), "duplicate.B"},
+		{"duplicate name", duplicate, "built.B: wire name"},
 		{"embedded pointer", reflect.TypeFor[embeddedPointer](), "embeddedPointer.wireDupEmbedded: embedded *handlers.wireDupEmbedded has no json name"},
 		{"named embedded pointer", reflect.TypeFor[namedEmbeddedPointer](), `namedEmbeddedPointer.wireFixtureInner: embedded *handlers.wireFixtureInner with json name "inner" has no rule`},
 		{"named embedded pointer with options", reflect.TypeFor[namedEmbeddedPointerOptional](), `namedEmbeddedPointerOptional.wireFixtureInner: embedded *handlers.wireFixtureInner with json name "inner" has no rule`},
-		{"two embedded structs with one name", reflect.TypeFor[bothEmbedded](), "bothEmbedded.wireDupEmbedded2"},
+		{"two embedded structs with one name", bothEmbedded, "built.WireDupEmbedded2"},
 		{"unnamed struct field", reflect.TypeFor[unnamedEmbed](), "unnamedEmbed.Inner: unnamed struct"},
 		{"quoted number", reflect.TypeFor[quotedNumber](), `quotedNumber.NextOffset (*int): json option "string"`},
 		{"quoted bool", reflect.TypeFor[quotedBool](), `quotedBool.Flag (bool): json option "string"`},
@@ -535,7 +536,15 @@ func TestWireTypeRejectsUnmappable(t *testing.T) {
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			enc := newWireEncoder()
-			got, err := enc.ref(tc.typ)
+			var got string
+			var err error
+			if tc.typ.Name() == "" {
+				// A run-time struct has no name for ref; its fields are
+				// collected the same way namedStruct does.
+				err = enc.collectFields(tc.typ, "built", wireStruct{})
+			} else {
+				got, err = enc.ref(tc.typ)
+			}
 			if err == nil {
 				t.Fatalf("rendered %q for an unmappable type; want an error", got)
 			}
