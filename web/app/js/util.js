@@ -2,6 +2,7 @@
 // web/jstest/app-util.test.mjs.
 
 import { AVATAR_BUDDIES as BUDDIES, AVATAR_COLORS as COLORS } from './contract.gen.js';
+import { ROUTES } from './nav.js';
 
 export { BUDDIES, COLORS };
 
@@ -338,7 +339,7 @@ export function sortVacations(items, today) {
 // Emailed links land on real paths (so native apps can claim them as
 // universal links). emailLinkRoute maps one to the app's hash route and the
 // link's token ('' when it has none), or returns null for any other path.
-const EMAIL_LINKS = { '/verify-email': '#/verify', '/reset-password': '#/reset', '/forgot-password': '#/forgot' };
+const EMAIL_LINKS = { '/verify-email': ROUTES.verify, '/reset-password': ROUTES.reset, '/forgot-password': ROUTES.forgot };
 export function emailLinkRoute(pathname, search) {
   const hash = Object.hasOwn(EMAIL_LINKS, pathname) ? EMAIL_LINKS[pathname] : null;
   if (!hash) return null;
