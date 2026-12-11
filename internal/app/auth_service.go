@@ -88,6 +88,9 @@ type AuthService struct {
 	emailIdle   chan struct{}
 }
 
+// PasswordMinLength returns the configured minimum password length in bytes.
+func (s *AuthService) PasswordMinLength() int { return s.cfg.PasswordMinLen }
+
 // NewAuthService constructs an AuthService with all dependencies injected.
 func NewAuthService(q *db.Queries, pool pgxBeginner, mailer email.Mailer, cfg AuthServiceConfig) *AuthService {
 	// Precompute a throwaway hash at the configured cost so the no-user login
@@ -694,12 +697,15 @@ func (s *AuthService) notifyPasswordChanged(ctx context.Context, userID uuid.UUI
 	})
 }
 
+// MaxPasswordBytes exposes the users validator's bcrypt ceiling to app callers.
+const MaxPasswordBytes = users.MaxPasswordBytes
+
 // passwordProblem converts a users.ValidatePassword error into a field message.
 func passwordProblem(err error, minLen int) string {
 	if errors.Is(err, users.ErrPasswordTooLong) {
-		return "must be at most 72 bytes"
+		return fmt.Sprintf("must be at most %d bytes", MaxPasswordBytes)
 	}
-	return fmt.Sprintf("must be at least %d characters", minLen)
+	return fmt.Sprintf("must be at least %d bytes", minLen)
 }
 
 // isUniqueViolation reports whether err is a Postgres unique-constraint violation.

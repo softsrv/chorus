@@ -27,6 +27,7 @@ func TestValidator_PIN(t *testing.T) {
 		{"negative number", "-123", false},
 		{"fullwidth unicode digits", "１２３４", false},
 		{"eastern arabic unicode digits", "\u0661\u0662\u0663\u0664", false},
+		{"non-ASCII digits with exact byte width", "\u0661\u0662", false},
 	}
 
 	for _, tc := range cases {
@@ -51,8 +52,8 @@ func TestValidator_PIN(t *testing.T) {
 				if !errors.As(err, &vErr) {
 					t.Fatalf("pin %q: expected *ValidationError, got %T", tc.pin, err)
 				}
-				if vErr.Fields["pin"] == "" {
-					t.Errorf("pin %q: expected field error on 'pin', got fields %v", tc.pin, vErr.Fields)
+				if got, want := vErr.Fields["pin"], "must be exactly 4 digits"; got != want {
+					t.Errorf("pin %q: field error = %q, want %q", tc.pin, got, want)
 				}
 			}
 		})
