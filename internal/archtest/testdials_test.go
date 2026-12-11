@@ -92,7 +92,9 @@ func dialViolations(rel, module, src string, allow []dialAllow) (bad []string, u
 			return nil, nil, uerr
 		}
 		_, watched := nonDialing[ip]
-		if !watched && (!(mailerRule || emailTestRule) || ip != emailPath) {
+		// The email import is watched in every test file: outside internal/email
+		// by the mailer rule, inside it by the email-test rule.
+		if !watched && (!isTest || ip != emailPath) {
 			continue
 		}
 		name := path.Base(ip)
