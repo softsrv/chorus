@@ -39,6 +39,10 @@ class Node {
     p.childNodes.splice(i, 1, node);
     this.parentNode = null;
   }
+  contains(node) {
+    for (let n = node; n; n = n.parentNode) if (n === this) return true;
+    return false;
+  }
   get children() { return this.childNodes.filter((c) => c instanceof Element); }
   get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
   get textContent() { return this.childNodes.map((c) => c.textContent).join(''); }

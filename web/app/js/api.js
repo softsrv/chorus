@@ -82,6 +82,10 @@ export function publicApi(method, path, body) {
   return request(method, path, body, {});
 }
 
+export function authConfig() {
+  return publicApi('GET', '/auth/config');
+}
+
 async function request(method, path, body, { auth = false, headers: extra = {} }) {
   const headers = { ...extra, Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
