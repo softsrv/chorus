@@ -22,6 +22,8 @@ var questPageSites = map[string][]questPageSite{
 	"static/js/quests.js": {
 		{"function questsTab", "dev initial quest page", "api('GET', `/households/${h.id}/quests?limit=${MAX_PAGE_SIZE}`)"},
 		{"function loadCombosData", "dev continuation quest page", "api('GET', `/households/${h.id}/quests?limit=${MAX_PAGE_SIZE}&offset=${next}`)"},
+		// The notice names the same cap the reads above request.
+		{"function manageQuestsCard", "dev quest page cap notice", "el('p', { class: 'text-xs opacity-60', text: `Showing the first ${MAX_PAGE_SIZE}.` })"},
 	},
 	"static/js/family.js": {
 		{"function renderFamily/const showMember = async", "dev schedule options quest page", "adminRequest('GET', `/households/${h.id}/quests?limit=${MAX_PAGE_SIZE}`)"},

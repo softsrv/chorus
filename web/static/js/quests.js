@@ -641,7 +641,7 @@ function manageQuestsCard(h, quests, library, page, rerender) {
     rows.length
       ? el('ul', {}, rows)
       : el('p', { class: 'opacity-70 py-2', text: 'No quests yet. Add one below or browse the library.' }),
-    page.next_offset !== null && page.next_offset !== undefined && el('p', { class: 'text-xs opacity-60', text: 'Showing the first 100.' }),
+    page.next_offset !== null && page.next_offset !== undefined && el('p', { class: 'text-xs opacity-60', text: `Showing the first ${MAX_PAGE_SIZE}.` }),
     addForm && el('div', { class: 'divider my-0' }),
     addForm,
     el('div', { class: 'divider my-0' }),
