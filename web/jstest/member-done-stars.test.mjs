@@ -3,21 +3,19 @@
 // stale listed quest. Booted through family-app-boot.mjs at #/m/m-1.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { click, installFetch, walk } from './harness.mjs';
-import { bootFamilyApp, familyRoutes, installFamilyBrowser } from './family-app-boot.mjs';
+import { click, walk } from './harness.mjs';
+import { bootFamilyApp, FAMILY_MEMBER, familyQuest, familyRoutes, installFamilyBrowser, installFamilyFetch } from './family-app-boot.mjs';
 
 let $app;
-beforeEach(() => {
+let installFetch;
+beforeEach((t) => {
   ({ $app } = installFamilyBrowser());
+  installFetch = (routes) => installFamilyFetch(t, routes);
 });
 
-const SAM = { id: 'm-1', name: 'Sam', points: 12, has_pin: false, points_percent: 140 };
+const SAM = { ...FAMILY_MEMBER, points_percent: 140 };
 const stars = (points) => ({ member_id: 'm-1', points, streak_bonus: 0 });
-const listed = {
-  id: 'q-1', name: 'Wipe the table', points: 5, repeat_days: 1, notes: '', streak_bonus: 0, shareable: false, teamwork_bonus: 0,
-  min_age: null, max_age: null, claimed_by: 'm-1', participants: [], awaiting_approval: false, available: false, available_at: null,
-  event_start_date: null, event_end_date: null, event_state: 'none', event_done: false, member_stars: [stars(5)],
-};
+const listed = familyQuest('q-1', 'Wipe the table', { claimed_by: 'm-1', available: false, member_stars: [stars(5)] });
 const classOf = (n) => (n.className || '').split(/\s+/);
 const cheerText = () => walk(globalThis.document.body).findLast((n) => classOf(n).includes('cheer-card'))?.textContent;
 
