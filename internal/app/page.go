@@ -12,7 +12,22 @@ const (
 // ClampHistoryPage bounds explicit HTTP paging before conversion to int32.
 // An oversized offset yields an empty page instead of wrapping around.
 func ClampHistoryPage(limit, offset int) (int32, int32) {
-	return int32(min(max(limit, 1), MaxPageSize)), int32(min(max(offset, 0), math.MaxInt32))
+	var pageLimit, pageOffset int32
+	if limit > MaxPageSize {
+		pageLimit = MaxPageSize
+	} else if limit < 1 {
+		pageLimit = 1
+	} else {
+		pageLimit = int32(limit)
+	}
+	if offset > math.MaxInt32 {
+		pageOffset = math.MaxInt32
+	} else if offset < 0 {
+		pageOffset = 0
+	} else {
+		pageOffset = int32(offset)
+	}
+	return pageLimit, pageOffset
 }
 
 // historyServicePage also supports direct callers, for whom a nonpositive
