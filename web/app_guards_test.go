@@ -2,7 +2,9 @@ package web
 
 import (
 	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -22,15 +24,30 @@ func readApp(t *testing.T, name string) string {
 	return string(data)
 }
 
+// appJSFiles reads every .js file under js/ in fsys, nested directories
+// included (the router serves all of /js/), keyed by its path from the root.
+func appJSFiles(fsys fs.FS) (map[string]string, error) {
+	out := map[string]string{}
+	err := fs.WalkDir(fsys, "js", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path.Ext(name) != ".js" {
+			return err
+		}
+		data, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return err
+		}
+		out[name] = string(data)
+		return nil
+	})
+	return out, err
+}
+
+// appJS is every family-app module under web/app/js, nested ones included.
 func appJS(t *testing.T) map[string]string {
 	t.Helper()
-	names, err := fs.Glob(App(false), "js/*.js")
-	if err != nil || len(names) == 0 {
-		t.Fatalf("list app/js/*.js: %v (%d files)", err, len(names))
-	}
-	out := make(map[string]string, len(names))
-	for _, name := range names {
-		out[name] = readApp(t, name)
+	out, err := appJSFiles(App(false))
+	if err != nil || len(out) == 0 {
+		t.Fatalf("list app/js/**/*.js: %v (%d files)", err, len(out))
 	}
 	if _, ok := out["js/app.js"]; !ok {
 		t.Fatal("app/js/app.js missing")
@@ -239,6 +256,41 @@ func TestApp_HashRoutesOwnedByNav(t *testing.T) {
 			t.Errorf("expected exactly js/other.js to fail, got %v", got)
 		}
 	})
+	t.Run("discovery reaches nested modules", func(t *testing.T) {
+		dir := t.TempDir()
+		for name, src := range map[string]string{
+			"js/app.js":            "import { ROUTES } from './nav.js';",
+			"js/nav.js":            "export const ROUTES = { home: '#/home' };",
+			"js/views/picker.js":   "go('#/home');",
+			"js/views/nav.js":      "go('#/home');",
+			"js/views/deep/x.js":   "go(`#/m/${id}`);",
+			"js/views/notes.txt":   "go('#/home');",
+			"js/views/comment.js":  "// go('#/home')",
+			"jsx/outside/other.js": "go('#/home');",
+		} {
+			p := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		files, err := appJSFiles(os.DirFS(dir))
+		if err != nil {
+			t.Fatalf("appJSFiles: %v", err)
+		}
+		got := hashRouteViolations(files)
+		want := []string{"app/js/views/deep/x.js ", "app/js/views/nav.js ", "app/js/views/picker.js "}
+		if len(got) != len(want) {
+			t.Fatalf("expected %d violations, got %v", len(want), got)
+		}
+		for i, prefix := range want {
+			if !strings.HasPrefix(got[i], prefix) {
+				t.Errorf("violation %d = %q; want it to name %s", i, got[i], strings.TrimSpace(prefix))
+			}
+		}
+	})
 	for _, p := range hashRouteViolations(appJS(t)) {
 		t.Error(p)
 	}
@@ -248,7 +300,16 @@ func TestApp_HashRoutesOwnedByNav(t *testing.T) {
 // no cycle, nothing imports the entry module app.js, and no module exports a
 // mutable binding (state lives in store.js's object).
 func TestApp_ImportGraph(t *testing.T) {
-	files := appJS(t)
+	// The graph is keyed by base name and importFrom matches only './x.js'
+	// siblings, so it reads the flat top-level modules; nested files would
+	// collide by base name. The mutable-export rule reads every module.
+	all := appJS(t)
+	files := map[string]string{}
+	for name, src := range all {
+		if path.Dir(name) == "js" {
+			files[name] = src
+		}
+	}
 	g := importGraph(files)
 	names := make([]string, 0, len(g))
 	for name := range g {
@@ -268,9 +329,9 @@ func TestApp_ImportGraph(t *testing.T) {
 	if cycle := importCycle(g); cycle != nil {
 		t.Errorf("app/js import cycle: %s", strings.Join(cycle, " → "))
 	}
-	for name, src := range files {
+	for name, src := range all {
 		if m := exportLet.FindString(src); m != "" {
-			t.Errorf("app/%s exports a mutable binding %q", path.Base(name), strings.TrimSpace(m))
+			t.Errorf("app/%s exports a mutable binding %q", name, strings.TrimSpace(m))
 		}
 	}
 }
