@@ -105,6 +105,21 @@ package tests require every request body to be decoded into a named type the
 table lists. The intended integration check compares each route's observed
 request and response types with the table.
 
+## Family-app payload tests
+
+The family-app flow suites opt in with `installFamilyFetch(t, routes)` from
+`jstest/family-app-boot.mjs`. `make test-js` checks each serialized request and
+served fixture against `API_ROUTES` and `API_TYPES`, and checks HTTP error
+replies against the generated `API_ERROR_TYPES`. A mismatch names the route,
+direction and field, and fails the owning test at teardown even if the app
+caught the fetch rejection. Reinstalling a fixture does not clear failures.
+
+Requests check the types of fields that are sent, not whether a field is
+required. Responses must include all non-optional fields; `204` fixtures use
+`null`, not `{}`. These are checks of JSON types, not semantic validation of
+IDs or date strings. Only exercised calls and replies are checked, and the
+legacy `/dev/` harness is not opted in.
+
 ## Form limits
 
 The handler-side freshness test also checks `LIMITS`; use the same regeneration

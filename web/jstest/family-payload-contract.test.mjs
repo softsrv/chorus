@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkFamilyRequest } from './family-payload-contract.mjs';
+import { checkFamilyRequest, checkFamilyResponse } from './family-payload-contract.mjs';
+import { FAMILY_MEMBER, familyQuest } from './family-app-boot.mjs';
 
 const hp = '/households/h-1';
 const quest = `POST ${hp}/quests`;
@@ -33,6 +34,41 @@ for (const [route, json, expected] of [
   });
 }
 
+const verifyPin = `POST ${hp}/admin-pin/verify`;
+const noContent = 'POST /auth/reset-password';
+const quests = `GET ${hp}/quests`;
+const calendar = `GET ${hp}/calendar`;
+const errorReply = { error: { code: 'validation_failed', message: 'Check the fields.' } };
+const q = familyQuest('q-1', 'Mow the lawn');
+for (const [name, route, status, body, expected] of [
+  ['literal route wins over member ID', `GET ${hp}/family-members/birthdays`, 200, { items: [{ age: null, birthday: null, member_id: 'm-1' }] }],
+  ['member route still matches', `GET ${hp}/family-members/m-1`, 200, FAMILY_MEMBER],
+  ['nested item and nullable offset', `${quests}?limit=20`, 200, { items: [q], next_offset: null }],
+  ['wrong nested type', quests, 200, { items: [{ ...q, member_stars: [{ member_id: 'm-1', points: '3', streak_bonus: 1 }] }], next_offset: 20 }, /body\.items\[0\]\.member_stars\[0\]\.points: expected integer/],
+  ['missing required nullable field', quests, 200, { items: [] }, /body\.next_offset: missing field/],
+  ['undeclared response field', adjustment, 200, { ...FAMILY_MEMBER, pin: 'test' }, /body\.pin: undeclared field/],
+  ['optional omitted', calendar, 200, { status: 'not_connected' }],
+  ['optional nullable present', calendar, 200, { status: 'connected', set_by: null }],
+  ['optional but not nullable', calendar, 200, { status: 'connected', calendar_id: null }, /body\.calendar_id: expected string/],
+  ['no content', noContent, 204, null],
+  ['no content cannot carry JSON', noContent, 204, {}, /body: expected null for 204/],
+  ['no-content route cannot return 200', noContent, 200, null, /status: expected 204/],
+  ['empty JSON is content', verifyPin, 200, {}],
+  ['empty JSON route cannot return 204', verifyPin, 204, null, /status: expected JSON/],
+  ['error replaces success shape', adjustment, 422, errorReply],
+  ['error on a no-content route', noContent, 500, errorReply],
+  ['error with a string-valued field map', adjustment, 422, { error: { ...errorReply.error, fields: { points: 'too many' } } }],
+  ['wrong error field value', adjustment, 422, { error: { ...errorReply.error, fields: { points: 2 } } }, /body\.error\.fields\.points: expected string/],
+  ['required error message', adjustment, 422, { error: { code: 'validation_failed' } }, /body\.error\.message: missing field/],
+  ['success payload on error status', adjustment, 422, FAMILY_MEMBER, /undeclared field/],
+]) {
+  test(`response contract: ${name}`, () => {
+    const check = () => checkFamilyResponse(route, status, body);
+    if (expected) assert.throws(check, expected);
+    else assert.doesNotThrow(check);
+  });
+}
+
 function runChild(mode) {
   const env = { ...process.env, FAMILY_PAYLOAD_CASE: mode };
   // A child test runner must not think it's already a worker of this runner.
@@ -56,4 +92,11 @@ test('a request type flip fails the child even after the app handles fetch rejec
   assert.equal(status, 1, output);
   assert.match(output, /^not ok \d+ - payload under test$/m);
   assert.ok(output.includes(`Family payload request ${adjustment}: body.points: expected integer, got string`), output);
+});
+
+test('a response type flip fails the child even after the app handles fetch rejection', () => {
+  const { status, output } = runChild('response');
+  assert.equal(status, 1, output);
+  assert.match(output, /^not ok \d+ - payload under test$/m);
+  assert.ok(output.includes(`Family payload response ${adjustment}: body.points: expected integer, got string`), output);
 });

@@ -123,8 +123,9 @@ export function installFetch(routes, contract) {
     const bodyIn = contract ? contract.request(route, parse) : parse();
     const req = { method: init.method, path, url: full, headers: init.headers, body: bodyIn };
     calls.push(req);
-    const handler = routes[`${init.method} ${path}`];
+    const handler = routes[route];
     const [status, body] = handler ? handler(req) : [404, { error: { code: 'not_found', message: 'Not found.' } }];
+    contract?.response(route, status, body);
     return { ok: status >= 200 && status < 300, status, json: async () => body };
   };
   return calls;

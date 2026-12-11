@@ -3,18 +3,16 @@
 // the token out of the address bar and spends it at the API.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { installFetch, submit, walk } from './harness.mjs';
-import { bootFamilyApp, installFamilyBrowser } from './family-app-boot.mjs';
-
-const REFRESH_KEY = 'chorus.app.refresh_token';
-const USER = { id: 'u-1', email: 'pat@example.test', display_name: 'Pat', email_verified: true };
-const TOKENS = { access_token: 'fake-access', refresh_token: 'fake-refresh', user: USER };
+import { submit, walk } from './harness.mjs';
+import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_TOKENS, installFamilyBrowser, installFamilyFetch, REFRESH_KEY } from './family-app-boot.mjs';
 
 let $app;
 let replaced;
+let installFetch;
 
-beforeEach(() => {
+beforeEach((t) => {
   ({ $app, replaced } = installFamilyBrowser());
+  installFetch = (routes) => installFamilyFetch(t, routes);
 });
 
 // An emailed link opens the app signed out, at a real path.
@@ -26,8 +24,8 @@ const passwordInput = () => walk($app).find((n) => n.tagName === 'INPUT' && n.na
 
 test('a verify link spends its token, signs in and goes home, and the token leaves the URL', async () => {
   const calls = installFetch({
-    'POST /auth/verify-email': () => [200, TOKENS],
-    'GET /households': () => [200, { items: [{ id: 'h-1', name: 'Pat’s family' }] }],
+    'POST /auth/verify-email': () => [200, FAMILY_TOKENS],
+    'GET /households': () => [200, { items: [FAMILY_HOUSEHOLD] }],
     'GET /households/h-1/family-members': () => [200, { items: [] }],
   });
   await openLink('/verify-email?token=tok-v');

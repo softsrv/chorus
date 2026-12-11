@@ -1,5 +1,7 @@
 // Test-only checks for the JSON shapes in the Go-generated API catalog.
-import { API_ROUTES, API_TYPES } from '../app/js/contract.gen.js';
+import { API_ERROR_TYPES, API_ROUTES, API_TYPES } from '../app/js/contract.gen.js';
+
+const types = { ...API_TYPES, ...API_ERROR_TYPES };
 
 const catalog = Object.entries(API_ROUTES).map(([route, shapes]) => ({
   route, segments: route.split('/'), ...shapes,
@@ -26,7 +28,8 @@ function reject(field, expected, value) {
 }
 
 function object(value, field) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) reject(field, 'object', value);
+  if (value === null || typeof value !== 'object' ||
+      ![Object.prototype, null].includes(Object.getPrototypeOf(value))) reject(field, 'object', value);
 }
 
 function check(type, value, field, requireFields) {
@@ -36,11 +39,12 @@ function check(type, value, field, requireFields) {
   }
   if (type.startsWith('@')) {
     object(value, field);
-    const shape = API_TYPES[type.slice(1)];
-    if (!shape) throw new Error(`${field}: unknown contract type ${type}`);
+    const name = type.slice(1);
+    if (!Object.hasOwn(types, name)) throw new Error(`${field}: unknown contract type ${type}`);
+    const shape = types[name];
     for (const key of Object.keys(value)) {
       const descriptor = Object.hasOwn(shape, key) ? shape[key] : shape[`${key}?`];
-      if (!descriptor) throw new Error(`${field}.${key}: undeclared field`);
+      if (!descriptor || key.endsWith('?')) throw new Error(`${field}.${key}: undeclared field`);
       check(descriptor, value[key], `${field}.${key}`, requireFields);
     }
     if (requireFields) {
@@ -53,6 +57,11 @@ function check(type, value, field, requireFields) {
   if (type.startsWith('[')) {
     if (!Array.isArray(value)) reject(field, type, value);
     for (let i = 0; i < value.length; i++) check(type.slice(1, -1), value[i], `${field}[${i}]`, requireFields);
+    return;
+  }
+  if (type === '{string}') {
+    object(value, field);
+    for (const [key, item] of Object.entries(value)) check('string', item, `${field}.${key}`, requireFields);
     return;
   }
   // UUIDs and dates are JSON strings; their format and domain rules belong to Go.
@@ -88,5 +97,24 @@ export function checkFamilyRequest(route, parse) {
       check(type, body, 'body', false);
     }
     return body;
+  });
+}
+
+export function checkFamilyResponse(route, status, body) {
+  validate(route, 'response', (type) => {
+    if (!Number.isInteger(status)) reject('status', 'integer HTTP status', status);
+    if (status >= 400 && status < 600) {
+      check('@ErrorBody', body, 'body', true);
+    } else if (status >= 200 && status < 300) {
+      if (type === null) {
+        if (status !== 204) throw new Error(`status: expected 204, got ${status}`);
+        if (body !== null) reject('body', 'null for 204', body);
+      } else {
+        if (status === 204) throw new Error(`status: expected JSON ${type}, got 204`);
+        check(type, body, 'body', true);
+      }
+    } else {
+      throw new Error(`status: expected a success or error status, got ${status}`);
+    }
   });
 }
