@@ -522,12 +522,16 @@ func TestBrowserFormLimitsServedAsJS(t *testing.T) {
 	root := fstest.MapFS{
 		"js/planted.mjs": {Data: []byte(`input({ maxLength: 50 })`)},
 		"js/notes.txt":   {Data: []byte(`input({ maxLength: 50 })`)},
+		// The generated contract is scanned like any module (claim 3.6).
+		"js/contract.gen.js": {Data: []byte(`input({ minLength: 7 })`)},
 	}
 	got, err := browserFormLimitProblemsInFS("static", root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || !strings.HasPrefix(got[0], "static/js/planted.mjs:") {
-		t.Errorf("problems = %v, want exactly one under static/js/planted.mjs", got)
+	if len(got) != 2 ||
+		!strings.HasPrefix(got[0], "static/js/contract.gen.js:") ||
+		!strings.HasPrefix(got[1], "static/js/planted.mjs:") {
+		t.Errorf("problems = %v, want one under static/js/contract.gen.js and one under static/js/planted.mjs", got)
 	}
 }

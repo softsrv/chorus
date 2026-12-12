@@ -639,12 +639,16 @@ func TestBrowserRouteViolationsServedAsJS(t *testing.T) {
 		"app/js/deep/er/bad.mjs":  {Data: []byte("api('GET', '/nowhere');")},
 		"app/js/deep/er/bad.txt":  {Data: []byte("api('GET', '/nowhere');")},
 		"app/js/deep/er/bad.json": {Data: []byte("api('GET', '/nowhere');")},
+		// The generated contract is read like any module (claim 3.6).
+		"app/js/contract.gen.js": {Data: []byte("api('GET', '/gen-nowhere');")},
 	}
 	got, err := browserRouteViolationsInFS(fsys, "app/js", routes, "/api/v1", "/households/{id}")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || !strings.Contains(got[0], "app/js/deep/er/bad.mjs") {
-		t.Errorf("violations = %v, want exactly one naming app/js/deep/er/bad.mjs", got)
+	if len(got) != 2 ||
+		!strings.Contains(got[0], "app/js/contract.gen.js") || !strings.Contains(got[0], "gen-nowhere") ||
+		!strings.Contains(got[1], "app/js/deep/er/bad.mjs") {
+		t.Errorf("violations = %v, want one naming app/js/contract.gen.js and one naming app/js/deep/er/bad.mjs", got)
 	}
 }

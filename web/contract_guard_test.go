@@ -331,13 +331,17 @@ func TestBrowserAPIFieldsServedAsJS(t *testing.T) {
 		"js/planted.mjs": {Data: []byte("x.bad_field_name")},
 		"js/notes.txt":   {Data: []byte("x.bad_field_name")},
 		"js/ok.js":       {Data: []byte("x.user")},
+		// The generated contract is scanned like any module (claim 3.6).
+		apiFieldModule: {Data: []byte("x.gen_bad_field")},
 	}
 	got, err := browserAPIFieldProblemsInFS("app", root, fields)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || !strings.HasPrefix(got[0], "app/js/planted.mjs:") {
-		t.Errorf("problems = %v, want exactly one under app/js/planted.mjs", got)
+	if len(got) != 2 ||
+		!strings.HasPrefix(got[0], "app/js/contract.gen.js:") || !strings.Contains(got[0], "gen_bad_field") ||
+		!strings.HasPrefix(got[1], "app/js/planted.mjs:") {
+		t.Errorf("problems = %v, want one under app/js/contract.gen.js (gen_bad_field) and one under app/js/planted.mjs", got)
 	}
 }
 

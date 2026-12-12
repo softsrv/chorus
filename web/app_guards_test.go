@@ -29,7 +29,9 @@ func readApp(t *testing.T, name string) string {
 // servedJSFiles reads every file under root in fsys that the file server
 // would serve as JavaScript (by MIME type, so .mjs counts and .json, .css and
 // .txt do not), at any depth, keyed by its full path from the fs root. It is
-// the one walk every JS guard selects files with.
+// the walk the migrated guards share (API fields, form limits, routes, hash
+// routes and the client-JS map); starViolationsInFS still walks separately,
+// with the same MIME predicate and its own exact-path exclusions (CL-127).
 func servedJSFiles(fsys fs.FS, root string) (map[string]string, error) {
 	out := map[string]string{}
 	err := fs.WalkDir(fsys, root, func(name string, d fs.DirEntry, err error) error {

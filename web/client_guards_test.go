@@ -54,13 +54,15 @@ func TestClientJSFiles(t *testing.T) {
 		"js/deep/x.mjs":  {Data: []byte("x")},
 		"js/data.json":   {Data: []byte("{}")},
 		"css/outside.js": {Data: []byte("o")},
+		// The generated contract is in the map like any module (claim 3.6).
+		"js/contract.gen.js": {Data: []byte("g")},
 	}
 	got, err := clientJSFiles(good)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got["js/app.js"] != "a" || got["js/deep/x.mjs"] != "x" {
-		t.Errorf("clientJSFiles = %v, want js/app.js and js/deep/x.mjs only", got)
+	if len(got) != 3 || got["js/app.js"] != "a" || got["js/deep/x.mjs"] != "x" || got["js/contract.gen.js"] != "g" {
+		t.Errorf("clientJSFiles = %v, want js/app.js, js/deep/x.mjs and js/contract.gen.js only", got)
 	}
 	if _, err := clientJSFiles(fstest.MapFS{"js/data.json": {Data: []byte("{}")}}); err == nil {
 		t.Error("expected an error when no file is served as JavaScript")
