@@ -249,8 +249,9 @@ type calendarServer struct {
 
 // newCalendarTestServer is newTestServer with Google Calendar wired to fake
 // (or unavailable when fake is nil). The token and revoke endpoints point
-// at the fake.
-func newCalendarTestServer(t *testing.T, fake *fakeCalendarGoogle) *calendarServer {
+// at the fake. Each configure adjusts the router config (for example
+// RouteHook) before the router is built.
+func newCalendarTestServer(t *testing.T, fake *fakeCalendarGoogle, configure ...func(*internalhttp.RouterConfig)) *calendarServer {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -288,13 +289,17 @@ func newCalendarTestServer(t *testing.T, fake *fakeCalendarGoogle) *calendarServ
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	handler := internalhttp.NewRouter(ctx, internalhttp.RouterConfig{
+	cfg := internalhttp.RouterConfig{
 		Queries: q, Pool: pool, AuthSvc: authSvc,
 		UserSvc:        app.NewUserService(q),
 		HouseholdSvc:   app.NewHouseholdService(q, pool),
 		GoogleCalendar: calendar,
 		JWTSecret:      secret,
-	})
+	}
+	for _, c := range configure {
+		c(&cfg)
+	}
+	handler := internalhttp.NewRouter(ctx, cfg)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return &calendarServer{testServer: &testServer{t: t, srv: srv, mail: mail, pool: pool}, cipher: cipher}

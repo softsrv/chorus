@@ -44,14 +44,13 @@
   "pendingRedemptions": [
     {
       "id": "red-movie",
-      "household_id": "h1",
       "member_id": "m-sam",
-      "member_name": "Sam",
       "reward_id": "r-movie",
       "description": "Movie night",
       "cost": 100,
       "status": "pending",
-      "requested_at": "2025-01-02T12:00:00Z"
+      "requested_at": "2025-01-02T12:00:00Z",
+      "decided_at": null
     }
   ]
 }

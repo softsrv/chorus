@@ -50,7 +50,7 @@ func NewQuestHandler(svc questServicer) *QuestHandler {
 // too: absent, null or a YYYY-MM-DD string (see app.QuestInput).
 // for_member_id is raw too: absent or null is anyone, else a member id.
 type questRequest struct {
-	Name          string          `json:"name"`
+	Name          string          `json:"name" contract:"required"`
 	Points        json.RawMessage `json:"points"`
 	RepeatDays    json.RawMessage `json:"repeat_days"`
 	Notes         string          `json:"notes"`
@@ -132,7 +132,7 @@ func numberField(raw json.RawMessage) app.NumberField {
 }
 
 type fromLibraryRequest struct {
-	LibraryID uuid.UUID `json:"library_id"`
+	LibraryID uuid.UUID `json:"library_id" contract:"required"`
 }
 
 // questListResponse adds a pagination cursor: next_offset is null on the
@@ -268,7 +268,7 @@ func (h *QuestHandler) CopyFromLibrary(w http.ResponseWriter, r *http.Request) {
 // questActionRequest is the body of a member's quest action: the acting
 // member and, when the member has one, their PIN.
 type questActionRequest struct {
-	MemberID uuid.UUID `json:"member_id"`
+	MemberID uuid.UUID `json:"member_id" contract:"required"`
 	PIN      *string   `json:"pin"`
 }
 
@@ -346,9 +346,9 @@ func (h *QuestHandler) MarkDone(w http.ResponseWriter, r *http.Request) {
 // the member being shared with and theirs. Each PIN is omitted or empty when
 // that member has none.
 type shareRequest struct {
-	MemberID       uuid.UUID `json:"member_id"`
+	MemberID       uuid.UUID `json:"member_id" contract:"required"`
 	PIN            *string   `json:"pin"`
-	TargetMemberID uuid.UUID `json:"target_member_id"`
+	TargetMemberID uuid.UUID `json:"target_member_id" contract:"required"`
 	TargetPIN      *string   `json:"target_pin"`
 }
 
@@ -416,13 +416,17 @@ func parseCompletionIDs(w http.ResponseWriter, r *http.Request) (hid, cid uuid.U
 	return
 }
 
+// emptyBody is the JSON object with no fields: the request body of approve
+// and reject, and the response body of VerifyAdminPin. It marshals to {}.
+type emptyBody struct{}
+
 // decodeEmptyBody accepts no body or exactly {}: approve and reject carry
 // everything in the path and the X-Admin-PIN header. Any field is a 400.
 func decodeEmptyBody(w http.ResponseWriter, r *http.Request) bool {
 	if r.ContentLength == 0 {
 		return true
 	}
-	var req struct{}
+	var req emptyBody
 	return decodeJSON(w, r, &req)
 }
 

@@ -8,7 +8,11 @@
 
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { installBrowser, installFetch, loadApp, settle, walk, click } from './harness.mjs';
+import { installBrowser, loadApp, settle, walk, click, submit } from './harness.mjs';
+import { deliberatelyMalformed, installTypedFetch, takeViolations } from './typed-fetch.mjs';
+import { tokens } from './fixtures/dev-wire.mjs';
+import { REAL } from './wire-check.mjs';
+import { clearTokens } from '../static/js/api.js';
 
 const REFRESH_KEY = 'chorus.refresh_token';
 const CLIENT_ID = 'fake-web-client.apps.googleusercontent.example';
@@ -32,11 +36,13 @@ function installGIS() {
   };
 }
 
-beforeEach(() => {
+let install;
+beforeEach((t) => {
+  install = (routes, contract) => installTypedFetch(t, routes, contract);
   env = installBrowser();
   installGIS();
-  srv = { config: { google_sign_in: true, google_calendar: false, google_client_id: CLIENT_ID } };
-  calls = installFetch({
+  srv = { config: { google_sign_in: true, google_calendar: false, google_client_id: CLIENT_ID, password_min_length: 8 } };
+  calls = install({
     'GET /auth/config': () => [200, srv.config],
     'POST /auth/google': () => [401, { error: { code: 'invalid_google_token', message: SENTINEL } }],
   });
@@ -118,7 +124,7 @@ test('dev registration renders while config is pending, ignores a late reply, an
 });
 
 test('CLM-1: with google_sign_in off, neither tab has a button container and GIS is never initialised', async () => {
-  srv.config = { google_sign_in: false, google_calendar: false, google_client_id: '' };
+  Object.assign(srv.config, { google_sign_in: false, google_client_id: '' });
   await loadApp();
   assert.equal(buttonSlots().length, 0, 'login tab');
   await click(tab('Register'));
@@ -241,12 +247,49 @@ test('CLM-5: a refused credential shows the generic failure, never the server te
 // ── CLM-2: credential → session, in page ─────────────────────────────────────
 
 const USER = { id: 'u-1', email: 'person@example.test', display_name: 'Pat', email_verified: true, has_password: false };
-const TOKENS = { access_token: 'fake-access', refresh_token: 'fake-refresh', user: USER };
+const TOKENS = tokens({ access_token: 'fake-access', refresh_token: 'fake-refresh', user: USER });
+
+// The password sign-in form builds its body by spreading the form's values
+// (auth.js `{ ...v, device_name }`), so the typed stub is what holds its keys
+// to loginRequest: the same submission against a contract where email is
+// renamed reports the old key.
+const signInWithPassword = async (contract) => {
+  calls = install({
+    'GET /auth/config': () => [200, srv.config],
+    'POST /auth/login': () => [200, TOKENS],
+    'GET /households': () => [200, { items: [] }],
+  }, contract);
+  await loadApp();
+  const $form = walk(env.$app).find((n) => n.tagName === 'FORM');
+  walk($form).find((n) => n.tagName === 'INPUT' && n.name === 'email').value = 'person@example.test';
+  walk($form).find((n) => n.tagName === 'INPUT' && n.name === 'password').value = 'pw';
+  await submit($form);
+  // The signed-in token lives in api.js, which every loadApp shares: drop it so
+  // the tests after this one boot signed out again.
+  clearTokens();
+  return calls.filter((c) => c.method === 'POST' && c.path === '/auth/login');
+};
+
+test('password sign-in sends the form values plus device_name, checked against loginRequest', async () => {
+  const posted = await signInWithPassword();
+  assert.equal(posted.length, 1, 'one sign-in request');
+  assert.deepEqual(posted[0].body, { email: 'person@example.test', password: 'pw', device_name: 'Web test client' });
+  assert.ok(calls.some((c) => c.method === 'GET' && c.path === '/households'), 'signed in: the home view loaded');
+});
+
+test('password sign-in: renaming loginRequest.email in the contract makes the real submission fail the check', async (t) => {
+  const types = structuredClone(REAL.types);
+  delete types.loginRequest.email;
+  types.loginRequest.email_address = 'string';
+  const posted = await signInWithPassword({ ...REAL, types });
+  assert.equal(posted.length, 1);
+  assert.deepEqual(takeViolations(t), ['POST /auth/login request body.email: undeclared key in loginRequest']);
+});
 
 test('CLM-2: a GIS credential is exchanged at POST /auth/google, tokens are stored and goHome renders the app without a page navigation', async () => {
   const replaced = [];
   history.replaceState = (_s, _t, url) => replaced.push(url);
-  calls = installFetch({
+  calls = install({
     'GET /auth/config': () => [200, srv.config],
     'POST /auth/google': () => [200, TOKENS],
     'GET /households': () => [200, { items: [] }],
@@ -276,7 +319,7 @@ const CAL_SENTINEL = 'SENTINEL-google-said-invalid_grant';
 
 let codeClient; // recorded calls into the stubbed GIS oauth2 library
 
-async function openAccount(connectHandler) {
+async function openAccount(connectHandler, statusHandler = () => [200, { status: 'not_connected' }]) {
   codeClient = { configs: [], requested: 0 };
   window.google.accounts.oauth2 = {
     initCodeClient: (cfg) => {
@@ -284,15 +327,15 @@ async function openAccount(connectHandler) {
       return { requestCode: () => { codeClient.requested += 1; } };
     },
   };
-  srv.config = { google_sign_in: true, google_calendar: true, google_client_id: CLIENT_ID };
+  srv.config.google_calendar = true;
   sessionStorage.setItem(REFRESH_KEY, 'fake-refresh');
   location.pathname = '/dev/account';
-  calls = installFetch({
+  calls = install({
     'GET /auth/config': () => [200, srv.config],
     'POST /auth/refresh': () => [200, TOKENS],
     'GET /me/sessions': () => [200, { items: [] }],
-    'GET /me/google-calendar': () => [200, { status: 'not_connected' }],
-    'GET /me/google-calendar/calendars': () => [200, { items: [] }],
+    'GET /me/google-calendar': statusHandler,
+    'GET /me/google-calendar/calendars': () => [200, { status: 'connected', items: [] }],
     'GET /households': () => [200, { items: [] }],
     'POST /me/google-calendar/connect': connectHandler,
   });
@@ -373,23 +416,24 @@ test('CLM-4: a popup error or a response without a code shows the fixed message 
   assert.ok(connectButton(), 'card unchanged');
 });
 
+// A lost connect response is a fetch that rejects: the connect handler throws
+// (installFetch's fetch rejects with it), while every reply still goes through
+// the typed fixtures and their response checks.
+const lostConnect = () => { throw new Error('network down'); };
+const statusReads = () => calls.filter((c) => c.method === 'GET' && c.path === '/me/google-calendar').length;
+
 test('CLM-4: a lost connect response, after the server stored the connection, still shows the connected card', async () => {
-  let statusReads = 0;
-  await openAccount(() => [200, { status: 'connected', access: 'read_write' }]);
-  // The connect request never returns (network error); the status read does.
-  const ok = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    if (init.method === 'POST' && url.endsWith('/me/google-calendar/connect')) throw new Error('network down');
-    if (init.method === 'GET' && url.endsWith('/me/google-calendar')) {
-      statusReads += 1;
-      return { ok: true, status: 200, json: async () => ({ status: 'connected', access: 'read_only' }) };
-    }
-    return ok(url, init);
-  };
+  let stored = false;
+  await openAccount(
+    () => { stored = true; return lostConnect(); },
+    () => [200, stored ? { status: 'connected', access: 'read_only' } : { status: 'not_connected' }],
+  );
+  const readsBefore = statusReads();
   await click(connectButton());
   await codeClient.configs[0].callback({ code: 'c-lost' });
   await settle();
-  assert.equal(statusReads, 1, 'the status was asked for after the lost response');
+  assert.equal(connectPosts().length, 1, 'the connect request was sent');
+  assert.equal(statusReads() - readsBefore, 1, 'the status was asked for after the lost response');
   const card = calCard().textContent;
   assert.match(card, /Connected/);
   assert.match(card, /Read-only access/);
@@ -398,15 +442,13 @@ test('CLM-4: a lost connect response, after the server stored the connection, st
 });
 
 test('CLM-4: a lost connect response when the server has no connection shows the failure and keeps the card', async () => {
-  await openAccount(() => [200, { status: 'connected', access: 'read_write' }]);
-  const ok = globalThis.fetch;
-  globalThis.fetch = async (url, init) => {
-    if (init.method === 'POST' && url.endsWith('/me/google-calendar/connect')) throw new Error('network down');
-    return ok(url, init); // GET /me/google-calendar answers not_connected
-  };
+  await openAccount(lostConnect); // GET /me/google-calendar answers not_connected
+  const readsBefore = statusReads();
   await click(connectButton());
   await codeClient.configs[0].callback({ code: 'c-lost-2' });
   await settle();
+  assert.equal(connectPosts().length, 1, 'the connect request was sent');
+  assert.equal(statusReads() - readsBefore, 1, 'the status was asked for after the lost response');
   assert.match(calCard().textContent, new RegExp(CAL_FAIL.replace(/\./g, '\\.')));
   assert.ok(connectButton(), 'card unchanged');
 });

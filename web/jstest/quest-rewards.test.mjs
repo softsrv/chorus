@@ -6,12 +6,14 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { AGE_STARS_HINT } from '../app/js/contract.gen.js';
-import { click, installFetch, submit, walk } from './harness.mjs';
-import { bootFamilyApp, check, field, familyRoutes, installFamilyBrowser, isHidden, toastText } from './family-app-boot.mjs';
+import { click, submit, walk } from './harness.mjs';
+import { bootFamilyApp, check, field, familyRoutes, familyQuest as quest, savedFamilyQuest, installFamilyBrowser, installFamilyFetch, isHidden, toastText } from './family-app-boot.mjs';
 
 let $app;
-beforeEach(() => {
+let installFetch;
+beforeEach((t) => {
   ({ $app } = installFamilyBrowser());
+  installFetch = (routes) => installFamilyFetch(t, routes);
 });
 
 const find = (root, pred) => walk(root).find((n) => pred(n)) || null;
@@ -39,19 +41,14 @@ const assertNoNativeNotesCap = (s) => {
   assert.equal(textarea(s).getAttribute('maxlength'), null);
 };
 
-const quest = (id, name, extra = {}) => ({
-  id, name, points: 5, repeat_days: 1, notes: '', streak_bonus: 0, shareable: false, teamwork_bonus: 0, min_age: null, max_age: null,
-  claimed_by: null, participants: [], awaiting_approval: false, available: true, available_at: null,
-  event_start_date: null, event_end_date: null, event_state: 'none', event_done: false, ...extra,
-});
 const eventQuest = (notes, extra = {}) => quest('q-ev', 'Beach day', { event_start_date: '2031-12-20', event_end_date: '2031-12-22', event_state: 'open', notes, ...extra });
 
 async function open(quests, label, extraRoutes = {}) {
   const calls = installFetch({
     ...familyRoutes({ quests }),
-    'POST /households/h-1/quests': (req) => [201, { id: 'q-new', ...req.body }],
-    'PUT /households/h-1/quests/q-ev': (req) => [200, { id: 'q-ev', ...req.body }],
-    'PUT /households/h-1/quests/q-norm': (req) => [200, { id: 'q-norm', ...req.body }],
+    'POST /households/h-1/quests': (req) => [201, savedFamilyQuest('q-new', req.body)],
+    'PUT /households/h-1/quests/q-ev': (req) => [200, savedFamilyQuest('q-ev', req.body)],
+    'PUT /households/h-1/quests/q-norm': (req) => [200, savedFamilyQuest('q-norm', req.body)],
     ...extraRoutes,
   });
   await bootFamilyApp('#/grownups/quests');

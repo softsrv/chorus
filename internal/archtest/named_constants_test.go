@@ -76,7 +76,15 @@ func versionOnlyAPIRoute(file *ast.File, parents []ast.Node, lit *ast.BasicLit, 
 		return false
 	}
 	newMux, ok := binding.Rhs[0].(*ast.CallExpr)
-	if !ok || len(newMux.Args) != 0 {
+	if !ok {
+		return false
+	}
+	// The mux is the routeRegistry NewRouter builds (it wraps a ServeMux and
+	// compares the registered patterns with handlers.APIRoutes).
+	if registry, ok := newMux.Fun.(*ast.Ident); ok && registry.Name == "newRouteRegistry" && registry.Obj == nil && len(newMux.Args) == 1 {
+		return true
+	}
+	if len(newMux.Args) != 0 {
 		return false
 	}
 	constructor, ok := newMux.Fun.(*ast.SelectorExpr)
@@ -92,6 +100,29 @@ func versionOnlyAPIRoute(file *ast.File, parents []ast.Node, lit *ast.BasicLit, 
 		return err == nil && importPath == "net/http" &&
 			(imp.Name == nil && pkg.Name == "http" || imp.Name != nil && imp.Name.Name == pkg.Name)
 	})
+}
+
+// versionOnlyRouteRow is the same exclusion for a handlers.APIRoutes row: the
+// pattern is the first element of a RouteTypes literal in the package-level
+// APIRoutes slice, and its only digit is the API version.
+func versionOnlyRouteRow(parents []ast.Node, lit *ast.BasicLit, text string) bool {
+	method, route, ok := strings.Cut(text, " /api/v1/")
+	if !ok || method == "" || strings.ContainsAny(method, " \t/") || hasASCIIDigit(method+route) {
+		return false
+	}
+	if len(parents) < 4 {
+		return false
+	}
+	row, ok := parents[len(parents)-1].(*ast.CompositeLit)
+	if !ok || len(row.Elts) == 0 || row.Elts[0] != lit {
+		return false
+	}
+	list, ok := parents[len(parents)-2].(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	spec, ok := parents[len(parents)-3].(*ast.ValueSpec)
+	return ok && len(spec.Names) == 1 && spec.Names[0].Name == "APIRoutes" && len(spec.Values) == 1 && spec.Values[0] == list
 }
 
 func goNumericOwner(parents []ast.Node, source string, fset *token.FileSet) string {
@@ -165,7 +196,9 @@ func (inventory goNumericInventory) addFile(name, source string) error {
 					literalErr = fmt.Errorf("decode string at %s: %w", fset.PositionFor(n.Pos(), false), err)
 					return false
 				}
-				if !hasASCIIDigit(text) || (name == "internal/http/router.go" && versionOnlyAPIRoute(file, parents, n, text)) {
+				if !hasASCIIDigit(text) ||
+					(name == "internal/http/router.go" && versionOnlyAPIRoute(file, parents, n, text)) ||
+					(name == "internal/http/handlers/route_table.go" && versionOnlyRouteRow(parents, n, text)) {
 					return true
 				}
 			default:

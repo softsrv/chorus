@@ -31,9 +31,9 @@ func NewComboHandler(svc comboServicer) *ComboHandler {
 }
 
 type comboRequest struct {
-	Name        string          `json:"name"`
-	BonusPoints json.RawMessage `json:"bonus_points"`
-	QuestIDs    []uuid.UUID     `json:"quest_ids"`
+	Name        string          `json:"name" contract:"required"`
+	BonusPoints json.RawMessage `json:"bonus_points" contract:"required"`
+	QuestIDs    []uuid.UUID     `json:"quest_ids" contract:"required"`
 }
 
 func (req comboRequest) toInput() app.ComboInput {

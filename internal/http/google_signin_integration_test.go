@@ -166,8 +166,9 @@ type googleOpts struct {
 }
 
 // newGoogleTestServer is newTestServer with Google sign-in wired to the fake
-// key set (or disabled when opts.keys is nil).
-func newGoogleTestServer(t *testing.T, opts googleOpts) *testServer {
+// key set (or disabled when opts.keys is nil). Each configure adjusts the
+// router config (for example RouteHook) before the router is built.
+func newGoogleTestServer(t *testing.T, opts googleOpts, configure ...func(*internalhttp.RouterConfig)) *testServer {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -215,14 +216,18 @@ func newGoogleTestServer(t *testing.T, opts googleOpts) *testServer {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	handler := internalhttp.NewRouter(ctx, internalhttp.RouterConfig{
+	cfg := internalhttp.RouterConfig{
 		Queries: q, Pool: pool, AuthSvc: authSvc,
 		UserSvc:        app.NewUserService(q),
 		HouseholdSvc:   app.NewHouseholdService(q, pool),
 		GoogleSignIn:   google,
 		GoogleCalendar: calendar,
 		JWTSecret:      secret,
-	})
+	}
+	for _, c := range configure {
+		c(&cfg)
+	}
+	handler := internalhttp.NewRouter(ctx, cfg)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return &testServer{t: t, srv: srv, mail: mail, pool: pool}
