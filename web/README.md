@@ -79,20 +79,29 @@ calls, not general JavaScript data-flow analysis or a test of authentication.
 
 ## API route table
 
-`contract.gen.js` also exports `API_ROUTES` and `API_TYPES`, generated last
-(after `API_FIELDS`, `LIMITS` and the avatar lists) from the Go route table
-`handlers.APIRoutes` (`internal/http/handlers/route_table.go`), the one owner
-of each route's request and response wire types. `API_ROUTES` maps each
+The app's `contract.gen.js` exports `API_ROUTES` and `API_TYPES` after
+`API_FIELDS`, `LIMITS` and the avatar lists. Both route exports are generated
+from the Go route table `handlers.APIRoutes`
+(`internal/http/handlers/route_table.go`), which owns each route's request and
+response wire types. `API_ROUTES` maps each
 `"METHOD /api/v1/..."` pattern, with the router's wildcard names, to the
 request and response types of that route (`null` for no body); `API_TYPES`
 spells each named type's fields. A field key ends in `?` when it is tagged
 omitempty or omitzero. A `json.RawMessage` field takes its type from the
 declared table `rawFieldTypes`
 (`internal/http/handlers/contract_raw_test.go`), and an undeclared raw field
-fails generation. Regenerate with the command under "API field spellings".
+fails generation.
+
+The app module's last export, `API_ERROR_TYPES`, is generated from
+`respond.ErrorBody` and `respond.ErrorDetail`. It uses the same named type
+references and optional-field notation; `{string}` denotes the optional
+`fields` object's string-valued entries. The dev module still exports only
+`LIMITS`.
+
+Regenerate with the command under "API field spellings".
 `go test ./web -run '^TestBrowserContractExportOrder|^TestBrowserAPITypeKeys'`
-pins the export order and that every `API_TYPES` key is an `API_FIELDS`
-spelling.
+pins both modules' export order and checks that every `API_TYPES` key is an
+`API_FIELDS` spelling.
 
 ## Form limits
 

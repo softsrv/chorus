@@ -42,31 +42,41 @@ func readBrowserAPIFields(t *testing.T) map[string]bool {
 
 var contractExport = regexp.MustCompile(`(?m)^export const ([A-Za-z_$][A-Za-z0-9_$]*) = `)
 
-// contractExportOrder is the generated contract's fixed export order:
-// API_FIELDS first (readBrowserAPIFields depends on it), the existing exports
-// in place, and API_ROUTES then API_TYPES appended last.
-var contractExportOrder = []string{"API_FIELDS", "LIMITS", "AVATAR_BUDDIES", "AVATAR_COLORS", "API_ROUTES", "API_TYPES"}
+// contractExportOrder pins the app module's export order, with API_FIELDS
+// first for readBrowserAPIFields and the shared error types last.
+var contractExportOrder = []string{"API_FIELDS", "LIMITS", "AVATAR_BUDDIES", "AVATAR_COLORS", "API_ROUTES", "API_TYPES", "API_ERROR_TYPES"}
 
-// contractExportOrderProblems reports when the module's exports are not
-// exactly contractExportOrder: an export moved, missing, added or repeated.
-func contractExportOrderProblems(src string) []string {
+// contractExportOrderProblems reports when the module's exports differ from
+// the expected order: an export moved, missing, added or repeated.
+func contractExportOrderProblems(src string, want []string) []string {
 	var names []string
 	for _, m := range contractExport.FindAllStringSubmatch(src, -1) {
 		names = append(names, m[1])
 	}
-	if slices.Equal(names, contractExportOrder) {
+	if slices.Equal(names, want) {
 		return nil
 	}
-	return []string{fmt.Sprintf("exports are %v, want exactly %v", names, contractExportOrder)}
+	return []string{fmt.Sprintf("exports are %v, want exactly %v", names, want)}
 }
 
 func TestBrowserContractExportOrder(t *testing.T) {
-	src, err := fs.ReadFile(App(false), apiFieldModule)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, problem := range contractExportOrderProblems(string(src)) {
-		t.Errorf("app/%s: %s", apiFieldModule, problem)
+	for _, client := range []struct {
+		name string
+		fs   fs.FS
+		want []string
+	}{
+		{"app", App(false), contractExportOrder},
+		{"dev", Static(false), []string{"LIMITS"}},
+	} {
+		t.Run(client.name, func(t *testing.T) {
+			src, err := fs.ReadFile(client.fs, apiFieldModule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, problem := range contractExportOrderProblems(string(src), client.want) {
+				t.Errorf("%s/%s: %s", client.name, apiFieldModule, problem)
+			}
+		})
 	}
 	const (
 		fields  = "export const API_FIELDS = [\"a_b\"];\n"
@@ -76,26 +86,30 @@ func TestBrowserContractExportOrder(t *testing.T) {
 		other   = "export const OTHER = [];\n"
 		routes  = "export const API_ROUTES = {\n};\n"
 		types   = "export const API_TYPES = {\n};\n"
+		errors  = "export const API_ERROR_TYPES = {\n};\n"
+		legacy  = fields + limits + buddies + colors + routes + types
 	)
 	for _, tc := range []struct {
 		label, src string
 		want       int
 	}{
-		{"generator order", fields + limits + buddies + colors + routes + types, 0},
-		{"avatar exports swapped", fields + limits + colors + buddies + routes + types, 1},
-		{"avatar export removed", fields + limits + buddies + routes + types, 1},
-		{"LIMITS moved after the avatar exports", fields + buddies + colors + limits + routes + types, 1},
-		{"export added in the middle", fields + limits + buddies + colors + other + routes + types, 1},
-		{"API_FIELDS not first", limits + fields + buddies + colors + routes + types, 1},
-		{"no API_FIELDS", limits + buddies + colors + routes + types, 1},
-		{"export appended after the route types", fields + limits + buddies + colors + routes + types + other, 1},
-		{"route types swapped", fields + limits + buddies + colors + types + routes, 1},
-		{"route types missing", fields + limits + buddies + colors, 1},
-		{"duplicate export", fields + limits + limits + buddies + colors + routes + types, 1},
+		{"generator order", legacy + errors, 0},
+		{"avatar exports swapped", fields + limits + colors + buddies + routes + types + errors, 1},
+		{"avatar export removed", fields + limits + buddies + routes + types + errors, 1},
+		{"LIMITS moved after the avatar exports", fields + buddies + colors + limits + routes + types + errors, 1},
+		{"export added in the middle", fields + limits + buddies + colors + other + routes + types + errors, 1},
+		{"API_FIELDS not first", limits + fields + buddies + colors + routes + types + errors, 1},
+		{"no API_FIELDS", limits + buddies + colors + routes + types + errors, 1},
+		{"export appended after the error types", legacy + errors + other, 1},
+		{"route types swapped", fields + limits + buddies + colors + types + routes + errors, 1},
+		{"route types missing", fields + limits + buddies + colors + errors, 1},
+		{"error types missing", legacy, 1},
+		{"error types before route types", fields + limits + buddies + colors + errors + routes + types, 1},
+		{"duplicate export", fields + limits + limits + buddies + colors + routes + types + errors, 1},
 		{"empty module", "", 1},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			if got := contractExportOrderProblems(tc.src); len(got) != tc.want {
+			if got := contractExportOrderProblems(tc.src, contractExportOrder); len(got) != tc.want {
 				t.Fatalf("got %v, want %d problems", got, tc.want)
 			}
 		})
