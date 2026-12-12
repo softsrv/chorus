@@ -20,11 +20,18 @@ import (
 	"testing/fstest"
 )
 
-// renderAPIRoutes publishes the table as the API_ROUTES and API_TYPES
-// exports: one line per route and one per named struct, both sorted. A route
-// names its types as @Name references into API_TYPES, or null for no body.
+// renderAPIRoutes publishes the table as the API_ROUTES, API_TYPES and
+// API_REQUIRED exports: one line per route, per named struct and per named
+// struct a request reaches, each sorted. A route names its types as @Name
+// references into API_TYPES, or null for no body. API_REQUIRED lists, for
+// each struct a request reaches, the keys marked contract:"required" (an
+// empty list when it has none).
+//
+// A marker on a struct no request reaches fails: the generator only knows a
+// request's keys, so a mark on a response-only struct could never be used.
 func renderAPIRoutes(table []RouteTypes) ([]byte, error) {
 	enc := newWireEncoder()
+	requests := newWireEncoder() // only what the requests reach
 	lines := make(map[string]string, len(table))
 	for _, route := range table {
 		if _, dup := lines[route.Pattern]; dup {
@@ -32,6 +39,9 @@ func renderAPIRoutes(table []RouteTypes) ([]byte, error) {
 		}
 		request, err := routeRef(enc, route.Pattern, route.Request)
 		if err != nil {
+			return nil, err
+		}
+		if _, err := routeRef(requests, route.Pattern, route.Request); err != nil {
 			return nil, err
 		}
 		response, err := routeRef(enc, route.Pattern, route.Response)
@@ -60,6 +70,23 @@ func renderAPIRoutes(table []RouteTypes) ([]byte, error) {
 			return nil, err
 		}
 		fmt.Fprintf(&out, "  %s: %s,\n", key, fields)
+	}
+	out.WriteString("};\nexport const API_REQUIRED = {\n")
+	for _, name := range slices.Sorted(maps.Keys(enc.required)) {
+		if _, reached := requests.structs[name]; !reached {
+			return nil, fmt.Errorf("%s has fields marked contract:%q, but no route request reaches it", name, contractRequired)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(requests.structs)) {
+		key, err := json.Marshal(name)
+		if err != nil {
+			return nil, err
+		}
+		keys, err := json.Marshal(append([]string{}, requests.required[name]...))
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(&out, "  %s: %s,\n", key, keys)
 	}
 	out.WriteString("};\n")
 	return out.Bytes(), nil
@@ -92,10 +119,21 @@ func TestAPIRouteTableRenders(t *testing.T) {
 		`"min_age":"integer|null"`,
 		`"event_start_date":"date|null"`,
 		`"for_member_id":"uuid|null"`,
+		`export const API_REQUIRED = {`,
+		`"questRequest": ["name"],`,
+		`"comboRequest": ["bonus_points","name","quest_ids"],`,
+		`"emptyBody": [],`,
+		`"loginRequest": ["email","password"],`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("rendered routes lack %s", want)
 		}
+	}
+	// API_REQUIRED names every struct a request reaches and none that only a
+	// response does.
+	_, required, _ := strings.Cut(text, "export const API_REQUIRED = {\n")
+	if strings.Contains(required, `"questJSON"`) || strings.Contains(required, `"tokenJSON"`) {
+		t.Error("API_REQUIRED lists a response-only struct")
 	}
 	if strings.Contains(text, `"raw"`) {
 		t.Error("a field is rendered as the raw kind")
@@ -109,10 +147,30 @@ func TestRenderAPIRoutesRefusals(t *testing.T) {
 	type badRequest struct {
 		Fields map[string]string `json:"fields"`
 	}
+	type responseOnlyMarked struct {
+		Name string `json:"name" contract:"required"`
+	}
+	type responseHolder struct {
+		Inner responseOnlyMarked `json:"inner"`
+	}
+	type omitemptyMarked struct {
+		Name string `json:"name,omitempty" contract:"required"`
+	}
+	type mandatoryMarked struct {
+		Name string `json:"name" contract:"mandatory"`
+	}
+	type nestedRequest struct {
+		Inner omitemptyMarked `json:"inner"`
+	}
 	for label, table := range map[string][]RouteTypes{
-		"duplicate route": {{"GET /a", nil, nil}, {"GET /a", nil, nil}},
-		"unmappable type": {{"POST /a", typeFor[badRequest](), nil}},
-		"non-struct type": {{"GET /a", nil, typeFor[int]()}},
+		"marker on a response-only struct":         {{"GET /a", nil, typeFor[responseOnlyMarked]()}},
+		"marker on a struct nested in a response":  {{"GET /a", nil, typeFor[responseHolder]()}},
+		"marker beside omitempty":                  {{"POST /a", typeFor[omitemptyMarked](), nil}},
+		"marker beside omitempty in a nested type": {{"POST /a", typeFor[nestedRequest](), nil}},
+		"marker value other than required":         {{"POST /a", typeFor[mandatoryMarked](), nil}},
+		"duplicate route":                          {{"GET /a", nil, nil}, {"GET /a", nil, nil}},
+		"unmappable type":                          {{"POST /a", typeFor[badRequest](), nil}},
+		"non-struct type":                          {{"GET /a", nil, typeFor[int]()}},
 	} {
 		if out, err := renderAPIRoutes(table); err == nil {
 			t.Errorf("%s: rendered %q; want an error", label, out)
@@ -125,7 +183,7 @@ func TestAPIContractRoutesStale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"API_ROUTES", "API_TYPES"} {
+	for _, name := range []string{"API_ROUTES", "API_TYPES", "API_REQUIRED"} {
 		t.Run(name, func(t *testing.T) {
 			prefix := "export const " + name + " = {\n"
 			before, rest, found := strings.Cut(string(original), prefix)
@@ -155,6 +213,34 @@ func TestAPIContractRoutesStale(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// A marker reached by a request renders; the same struct reached only by a
+// response is refused; the same struct reached by both renders.
+func TestRenderAPIRoutesRequiredReach(t *testing.T) {
+	type marked struct {
+		Name string `json:"name" contract:"required"`
+		Note string `json:"note"`
+	}
+	for label, tc := range map[string]struct {
+		table []RouteTypes
+		want  string // "" when the render must fail
+	}{
+		"request":                   {[]RouteTypes{{"POST /a", typeFor[marked](), nil}}, `"marked": ["name"],`},
+		"request and response":      {[]RouteTypes{{"POST /a", typeFor[marked](), typeFor[marked]()}}, `"marked": ["name"],`},
+		"response in another route": {[]RouteTypes{{"POST /a", typeFor[marked](), nil}, {"GET /b", nil, typeFor[marked]()}}, `"marked": ["name"],`},
+		"response only":             {[]RouteTypes{{"GET /a", nil, typeFor[marked]()}}, ""},
+	} {
+		out, err := renderAPIRoutes(tc.table)
+		switch {
+		case tc.want == "" && err == nil:
+			t.Errorf("%s: rendered %q; want an error", label, out)
+		case tc.want != "" && err != nil:
+			t.Errorf("%s: %v", label, err)
+		case tc.want != "" && !strings.Contains(string(out), tc.want):
+			t.Errorf("%s: render lacks %s:\n%s", label, tc.want, out)
+		}
 	}
 }
 

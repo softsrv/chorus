@@ -45,8 +45,8 @@ var contractExport = regexp.MustCompile(`(?m)^export const ([A-Za-z_$][A-Za-z0-9
 
 // contractExportOrder is the generated contract's fixed export order:
 // API_FIELDS first (readBrowserAPIFields depends on it), the existing exports
-// in place, and API_ROUTES then API_TYPES appended last.
-var contractExportOrder = []string{"API_FIELDS", "LIMITS", "AVATAR_BUDDIES", "AVATAR_COLORS", "API_ROUTES", "API_TYPES"}
+// in place, and API_ROUTES, API_TYPES then API_REQUIRED appended last.
+var contractExportOrder = []string{"API_FIELDS", "LIMITS", "AVATAR_BUDDIES", "AVATAR_COLORS", "API_ROUTES", "API_TYPES", "API_REQUIRED"}
 
 // contractExportOrderProblems reports when the module's exports are not
 // exactly contractExportOrder: an export moved, missing, added or repeated.
@@ -77,22 +77,25 @@ func TestBrowserContractExportOrder(t *testing.T) {
 		other   = "export const OTHER = [];\n"
 		routes  = "export const API_ROUTES = {\n};\n"
 		types   = "export const API_TYPES = {\n};\n"
+		reqd    = "export const API_REQUIRED = {\n};\n"
 	)
 	for _, tc := range []struct {
 		label, src string
 		want       int
 	}{
-		{"generator order", fields + limits + buddies + colors + routes + types, 0},
-		{"avatar exports swapped", fields + limits + colors + buddies + routes + types, 1},
-		{"avatar export removed", fields + limits + buddies + routes + types, 1},
-		{"LIMITS moved after the avatar exports", fields + buddies + colors + limits + routes + types, 1},
-		{"export added in the middle", fields + limits + buddies + colors + other + routes + types, 1},
-		{"API_FIELDS not first", limits + fields + buddies + colors + routes + types, 1},
-		{"no API_FIELDS", limits + buddies + colors + routes + types, 1},
-		{"export appended after the route types", fields + limits + buddies + colors + routes + types + other, 1},
-		{"route types swapped", fields + limits + buddies + colors + types + routes, 1},
+		{"generator order", fields + limits + buddies + colors + routes + types + reqd, 0},
+		{"avatar exports swapped", fields + limits + colors + buddies + routes + types + reqd, 1},
+		{"avatar export removed", fields + limits + buddies + routes + types + reqd, 1},
+		{"LIMITS moved after the avatar exports", fields + buddies + colors + limits + routes + types + reqd, 1},
+		{"export added in the middle", fields + limits + buddies + colors + other + routes + types + reqd, 1},
+		{"API_FIELDS not first", limits + fields + buddies + colors + routes + types + reqd, 1},
+		{"no API_FIELDS", limits + buddies + colors + routes + types + reqd, 1},
+		{"export appended after the required keys", fields + limits + buddies + colors + routes + types + reqd + other, 1},
+		{"route types swapped", fields + limits + buddies + colors + types + routes + reqd, 1},
+		{"required keys before the types", fields + limits + buddies + colors + routes + reqd + types, 1},
+		{"required keys missing", fields + limits + buddies + colors + routes + types, 1},
 		{"route types missing", fields + limits + buddies + colors, 1},
-		{"duplicate export", fields + limits + limits + buddies + colors + routes + types, 1},
+		{"duplicate export", fields + limits + limits + buddies + colors + routes + types + reqd, 1},
 		{"empty module", "", 1},
 	} {
 		t.Run(tc.label, func(t *testing.T) {

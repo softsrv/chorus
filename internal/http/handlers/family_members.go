@@ -84,16 +84,16 @@ func toMemberResponse(m app.Member) memberResponse {
 }
 
 type createMemberRequest struct {
-	Name string `json:"name"`
+	Name string `json:"name" contract:"required"`
 	PIN  string `json:"pin"`
 }
 
 type renameMemberRequest struct {
-	Name string `json:"name"`
+	Name string `json:"name" contract:"required"`
 }
 
 type setMemberPinRequest struct {
-	PIN string `json:"pin"`
+	PIN string `json:"pin" contract:"required"`
 }
 
 // setAvatarRequest is the body of PUT .../avatar: a buddy and a color, or
@@ -126,7 +126,7 @@ type verifyMemberPinRequest struct {
 }
 
 type adminPinRequest struct {
-	PIN string `json:"pin"`
+	PIN string `json:"pin" contract:"required"`
 }
 
 type adminPinStatusResponse struct {
@@ -136,7 +136,7 @@ type adminPinStatusResponse struct {
 // pointsAdjustmentRequest is the body of an admin points adjustment. points
 // stays raw so a wrong-typed value is reported as a field error on points.
 type pointsAdjustmentRequest struct {
-	Points json.RawMessage `json:"points"`
+	Points json.RawMessage `json:"points" contract:"required"`
 	Reason string          `json:"reason"`
 }
 

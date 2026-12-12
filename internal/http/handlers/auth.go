@@ -42,28 +42,28 @@ func NewAuthHandler(authSvc authServicer, trustedProxyCount int) *AuthHandler {
 
 // registerRequest is the POST /auth/register body.
 type registerRequest struct {
-	Email       string `json:"email"`
-	Password    string `json:"password"`
-	DisplayName string `json:"display_name"`
+	Email       string `json:"email" contract:"required"`
+	Password    string `json:"password" contract:"required"`
+	DisplayName string `json:"display_name" contract:"required"`
 	Timezone    string `json:"timezone"`
 }
 
 // loginRequest is the POST /auth/login body.
 type loginRequest struct {
-	Email      string `json:"email"`
-	Password   string `json:"password"`
+	Email      string `json:"email" contract:"required"`
+	Password   string `json:"password" contract:"required"`
 	DeviceName string `json:"device_name"`
 }
 
 // refreshRequest is the POST /auth/refresh body.
 type refreshRequest struct {
-	RefreshToken string `json:"refresh_token"`
+	RefreshToken string `json:"refresh_token" contract:"required"`
 	DeviceName   string `json:"device_name"`
 }
 
 // verifyEmailRequest is the POST /auth/verify-email body.
 type verifyEmailRequest struct {
-	Token      string `json:"token"`
+	Token      string `json:"token" contract:"required"`
 	DeviceName string `json:"device_name"`
 }
 
@@ -74,8 +74,8 @@ type forgotPasswordRequest struct {
 
 // resetPasswordRequest is the POST /auth/reset-password body.
 type resetPasswordRequest struct {
-	Token    string `json:"token"`
-	Password string `json:"password"`
+	Token    string `json:"token" contract:"required"`
+	Password string `json:"password" contract:"required"`
 }
 
 // messageResponse is the 202 body of register, forgot-password and

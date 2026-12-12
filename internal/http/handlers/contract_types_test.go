@@ -48,12 +48,16 @@ type wireEncoder struct {
 	// A raw field with no entry fails: the encoder never publishes an
 	// untyped field.
 	raw map[string]string
+	// required is each struct's keys marked contract:"required", sorted. A
+	// struct with none has no entry.
+	required map[string][]string
 }
 
 func newWireEncoder() *wireEncoder {
 	return &wireEncoder{
-		structs: make(map[string]wireStruct),
-		raw:     rawFieldTypes,
+		structs:  make(map[string]wireStruct),
+		raw:      rawFieldTypes,
+		required: make(map[string][]string),
 	}
 }
 
@@ -150,6 +154,7 @@ func (e *wireEncoder) namedStruct(t reflect.Type) (string, error) {
 	e.structs[name] = fields // before the fields, so a recursive type terminates
 	if err := e.collectFields(t, name, fields); err != nil {
 		delete(e.structs, name)
+		delete(e.required, name)
 		return "", err
 	}
 	return ref, nil
@@ -160,34 +165,81 @@ func (e *wireEncoder) namedStruct(t reflect.Type) (string, error) {
 // into its parent, where a field of the parent with the same JSON name wins
 // over the embedded one. An embedded pointer, or an embedded type that is not
 // a struct, has no rule and fails.
+//
+// A field tagged contract:"required" is recorded in e.required under owner.
+// The marker is its own tag, never a json option, so the repo's json tag lint
+// still reads every json option. Only the value "required" is a marker, and
+// it fails where it cannot hold: on a field json leaves optional (omitempty
+// or omitzero) and on a field json never writes.
 func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct) error {
+	marks, err := e.collect(t, owner, out)
+	if err != nil {
+		return err
+	}
+	if len(marks) > 0 {
+		e.required[owner] = slices.Sorted(maps.Keys(marks))
+	}
+	return nil
+}
+
+// contractRequired is the one value of the contract struct tag.
+const contractRequired = "required"
+
+// contractMark reads field's contract tag: whether it marks the field
+// required, and an error for a value that is not exactly "required".
+func contractMark(field reflect.StructField, where string) (bool, error) {
+	value, ok := field.Tag.Lookup("contract")
+	if !ok {
+		return false, nil
+	}
+	if value != contractRequired {
+		return false, fmt.Errorf("%s: contract tag %q is not %q, the only marker there is", where, value, contractRequired)
+	}
+	return true, nil
+}
+
+// collect is collectFields' walk. It returns the wire names marked required;
+// an embedded struct's marks are flattened with its fields.
+func (e *wireEncoder) collect(t reflect.Type, owner string, out wireStruct) (map[string]bool, error) {
 	own := wireStruct{}
 	embeddedFields := wireStruct{}
+	ownMarks := map[string]bool{}
+	embeddedMarks := map[string]bool{}
 	for field := range t.Fields() {
 		tag, tagged := field.Tag.Lookup("json")
 		if tag == "-" {
+			if _, marked := field.Tag.Lookup("contract"); marked {
+				return nil, fmt.Errorf("%s.%s: a contract tag on a field json never writes", owner, field.Name)
+			}
 			continue
 		}
 		name, opts, _ := strings.Cut(tag, ",")
 		if field.Anonymous && field.Type.Kind() == reflect.Pointer && name != "" {
 			// A named tag keeps the embedded pointer as one nullable field;
 			// the encoder has no rule for an embedded pointer either way.
-			return fmt.Errorf("%s.%s: embedded %s with json name %q has no rule", owner, field.Name, field.Type, name)
+			return nil, fmt.Errorf("%s.%s: embedded %s with json name %q has no rule", owner, field.Name, field.Type, name)
 		}
 		if field.Anonymous && name == "" {
 			if field.Type.Kind() != reflect.Struct {
 				if !field.IsExported() && field.Type.Kind() != reflect.Pointer {
 					continue
 				}
-				return fmt.Errorf("%s.%s: embedded %s has no json name", owner, field.Name, field.Type)
+				return nil, fmt.Errorf("%s.%s: embedded %s has no json name", owner, field.Name, field.Type)
+			}
+			if _, marked := field.Tag.Lookup("contract"); marked {
+				return nil, fmt.Errorf("%s.%s: a contract tag on an embedded struct; mark the fields of %s", owner, field.Name, field.Type)
 			}
 			inner := wireStruct{}
-			if err := e.collectFields(field.Type, owner, inner); err != nil {
-				return err
+			innerMarks, err := e.collect(field.Type, owner, inner)
+			if err != nil {
+				return nil, err
+			}
+			for key := range innerMarks {
+				embeddedMarks[key] = true
 			}
 			for key, kind := range inner {
 				if _, dup := embeddedFields[key]; dup {
-					return fmt.Errorf("%s.%s: wire name %q is used twice", owner, field.Name, key)
+					return nil, fmt.Errorf("%s.%s: wire name %q is used twice", owner, field.Name, key)
 				}
 				embeddedFields[key] = kind
 			}
@@ -196,14 +248,17 @@ func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct
 		// encoding/json keeps a tagged embedded struct as a field even when its
 		// type is unexported.
 		if !field.IsExported() && (!field.Anonymous || field.Type.Kind() != reflect.Struct) {
+			if _, marked := field.Tag.Lookup("contract"); marked {
+				return nil, fmt.Errorf("%s.%s: a contract tag on an unexported field json never writes", owner, field.Name)
+			}
 			continue
 		}
 		where := owner + "." + field.Name
 		if name == "" {
 			if tagged {
-				return fmt.Errorf("%s: json tag %q names no field", where, tag)
+				return nil, fmt.Errorf("%s: json tag %q names no field", where, tag)
 			}
-			return fmt.Errorf("%s: no json tag; the wire name would be the Go name", where)
+			return nil, fmt.Errorf("%s: no json tag; the wire name would be the Go name", where)
 		}
 		var kind string
 		var err error
@@ -213,7 +268,11 @@ func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct
 			kind, err = e.value(field.Type, where)
 		}
 		if err != nil {
-			return err
+			return nil, err
+		}
+		marked, err := contractMark(field, where)
+		if err != nil {
+			return nil, err
 		}
 		optional := false
 		for _, opt := range strings.Split(opts, ",") {
@@ -225,14 +284,20 @@ func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct
 				// ,string quotes a number or bool, and any other option is one
 				// the encoder has no rule for: fail rather than publish the
 				// field's Go type as its wire type.
-				return fmt.Errorf("%s (%s): json option %q changes the wire encoding, which the encoder has no rule for", where, field.Type, opt)
+				return nil, fmt.Errorf("%s (%s): json option %q changes the wire encoding, which the encoder has no rule for", where, field.Type, opt)
 			}
+		}
+		if marked && optional {
+			return nil, fmt.Errorf("%s: contract:\"required\" on a field json may leave out (omitempty or omitzero)", where)
+		}
+		if marked {
+			ownMarks[name] = true
 		}
 		if optional {
 			name += "?"
 		}
 		if _, dup := own[name]; dup {
-			return fmt.Errorf("%s: wire name %q is used twice", where, name)
+			return nil, fmt.Errorf("%s: wire name %q is used twice", where, name)
 		}
 		own[name] = kind
 	}
@@ -241,9 +306,12 @@ func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct
 			continue
 		}
 		own[key] = kind
+		if embeddedMarks[key] {
+			ownMarks[key] = true
+		}
 	}
 	maps.Copy(out, own)
-	return nil
+	return ownMarks, nil
 }
 
 // ownHasName reports whether fields has a field of key's JSON name, with or
@@ -274,6 +342,10 @@ func fixtureRawTypes() map[string]string {
 }
 
 type wireFixtureEmpty struct{}
+
+type wireFixtureOptionalMarked struct {
+	Name string `json:"name,omitempty" contract:"required"`
+}
 
 type wireDupEmbedded struct {
 	A string `json:"same"`
@@ -410,6 +482,53 @@ func TestWireTypeEmbeddedStructFlattens(t *testing.T) {
 	}
 }
 
+// A contract:"required" field is recorded under the struct that owns it,
+// sorted; an embedded struct's marked field is the parent's; a parent's
+// unmarked field of the same name hides the embedded mark.
+func TestWireTypeRecordsRequiredKeys(t *testing.T) {
+	type marked struct {
+		Zed   string  `json:"zed" contract:"required"`
+		Alpha *string `json:"alpha" contract:"required"`
+		Free  string  `json:"free"`
+		Opt   string  `json:"opt,omitempty"`
+	}
+	type embedding struct {
+		marked
+		Own int `json:"own" contract:"required"`
+	}
+	type shadowed struct {
+		marked
+		Zed string `json:"zed"`
+	}
+	type unmarked struct {
+		Free string `json:"free"`
+	}
+	for _, tc := range []struct {
+		label string
+		typ   reflect.Type
+		owner string
+		want  []string
+	}{
+		{"own fields, sorted", reflect.TypeFor[marked](), "marked", []string{"alpha", "zed"}},
+		{"embedded fields join the parent", reflect.TypeFor[embedding](), "embedding", []string{"alpha", "own", "zed"}},
+		{"a parent's unmarked field shadows the mark", reflect.TypeFor[shadowed](), "shadowed", []string{"alpha"}},
+		{"no mark, no entry", reflect.TypeFor[unmarked](), "unmarked", nil},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			enc := newWireEncoder()
+			if _, err := enc.ref(tc.typ); err != nil {
+				t.Fatal(err)
+			}
+			if got := enc.required[tc.owner]; !slices.Equal(got, tc.want) {
+				t.Fatalf("required = %v, want %v", got, tc.want)
+			}
+			if len(enc.required) > 1 || (len(enc.required) == 1 && tc.want == nil) {
+				t.Fatalf("required recorded under another struct: %v", enc.required)
+			}
+		})
+	}
+}
+
 func TestWireTypeRecursiveStructTerminates(t *testing.T) {
 	enc := newWireEncoder()
 	if _, err := enc.ref(reflect.TypeFor[recursiveWire]()); err != nil {
@@ -505,6 +624,33 @@ func TestWireTypeRejectsUnmappable(t *testing.T) {
 	type unknownOption struct {
 		Name string `json:"name,inline"`
 	}
+	type requiredOmitempty struct {
+		Name string `json:"name,omitempty" contract:"required"`
+	}
+	type requiredOmitzero struct {
+		Name string `json:"name,omitzero" contract:"required"`
+	}
+	type requiredHidden struct {
+		Name string `json:"-" contract:"required"`
+	}
+	type requiredUnexported struct {
+		name string `contract:"required"` //nolint:unused // proves a marker on an unexported field is refused
+	}
+	type mandatory struct {
+		Name string `json:"name" contract:"mandatory"`
+	}
+	type emptyMarker struct {
+		Name string `json:"name" contract:""`
+	}
+	type wrongCase struct {
+		Name string `json:"name" contract:"Required"`
+	}
+	type requiredEmbedded struct {
+		wireFixtureInner `contract:"required"`
+	}
+	type requiredNestedOmitempty struct {
+		wireFixtureOptionalMarked
+	}
 	for _, tc := range []struct {
 		label string
 		typ   reflect.Type
@@ -533,6 +679,15 @@ func TestWireTypeRejectsUnmappable(t *testing.T) {
 		{"quoted number", reflect.TypeFor[quotedNumber](), `quotedNumber.NextOffset (*int): json option "string"`},
 		{"quoted bool", reflect.TypeFor[quotedBool](), `quotedBool.Flag (bool): json option "string"`},
 		{"unknown option", reflect.TypeFor[unknownOption](), `unknownOption.Name (string): json option "inline"`},
+		{"required with omitempty", reflect.TypeFor[requiredOmitempty](), `requiredOmitempty.Name: contract:"required" on a field json may leave out`},
+		{"required with omitzero", reflect.TypeFor[requiredOmitzero](), `requiredOmitzero.Name: contract:"required" on a field json may leave out`},
+		{"required on a hidden field", reflect.TypeFor[requiredHidden](), "requiredHidden.Name: a contract tag on a field json never writes"},
+		{"required on an unexported field", reflect.TypeFor[requiredUnexported](), "requiredUnexported.name: a contract tag on an unexported field"},
+		{"contract tag other than required", reflect.TypeFor[mandatory](), `mandatory.Name: contract tag "mandatory" is not "required"`},
+		{"empty contract tag", reflect.TypeFor[emptyMarker](), `emptyMarker.Name: contract tag "" is not "required"`},
+		{"contract tag in another case", reflect.TypeFor[wrongCase](), `wrongCase.Name: contract tag "Required" is not "required"`},
+		{"required on an embedded struct", reflect.TypeFor[requiredEmbedded](), "requiredEmbedded.wireFixtureInner: a contract tag on an embedded struct"},
+		{"embedded struct's required omitempty field", reflect.TypeFor[requiredNestedOmitempty](), "requiredNestedOmitempty.Name: contract:\"required\" on a field json may leave out"},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
 			enc := newWireEncoder()

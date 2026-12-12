@@ -79,7 +79,7 @@ calls, not general JavaScript data-flow analysis or a test of authentication.
 
 ## API route table
 
-`contract.gen.js` also exports `API_ROUTES` and `API_TYPES`, generated last
+`contract.gen.js` also exports `API_ROUTES`, `API_TYPES` and `API_REQUIRED`, generated last
 (after `API_FIELDS`, `LIMITS` and the avatar lists) from the Go route table
 `handlers.APIRoutes` (`internal/http/handlers/route_table.go`), the one owner
 of each route's request and response wire types. `API_ROUTES` maps each
@@ -93,6 +93,12 @@ fails generation. Regenerate with the command under "API field spellings".
 `go test ./web -run '^TestBrowserContractExportOrder|^TestBrowserAPITypeKeys'`
 pins the export order and that every `API_TYPES` key is an `API_FIELDS`
 spelling.
+
+`API_REQUIRED` is the last export. For every struct a route request reaches it
+lists the keys the Go struct marks `contract:"required"` (an empty list when it
+has none). The marker is its own struct tag, never a json option, so the repo's
+json tag lint is unaffected. The generator refuses it beside omitempty or
+omitzero, with any value but `required`, and on a struct no request reaches.
 
 ## Form limits
 
