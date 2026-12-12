@@ -42,13 +42,16 @@ type RouterConfig struct {
 	Secure            bool // true in production
 	TrustedProxyCount int
 	PINRateLimit      int // requests per 10min window (0 = default 120)
+
+	// routeTable is the table the API routes are checked against; nil = handlers.APIRoutes. Tests set it.
+	routeTable []handlers.RouteTypes
 }
 
 // NewRouter builds and returns the main http.Handler with all routes and middleware.
 // ctx controls the lifetime of background goroutines (rate-limiter sweepers); it
 // should be cancelled during application shutdown after the HTTP server drains.
 func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
-	api := http.NewServeMux()
+	api := newRouteRegistry()
 
 	// ── Handlers ──────────────────────────────────────────────────────────────
 	authH := handlers.NewAuthHandler(cfg.AuthSvc, cfg.TrustedProxyCount)
@@ -276,6 +279,13 @@ func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
 	api.Handle("DELETE /api/v1/households/{householdID}/calendar", verified(familyH.Clear))
 	api.Handle("GET /api/v1/households/{householdID}/events", verified(familyH.Events))
 	api.Handle("PUT /api/v1/households/{householdID}/calendar/entries/{eventID}/tags", verified(familyH.SetTags))
+
+	// The routes registered above must be exactly the table's rows.
+	table := cfg.routeTable
+	if table == nil {
+		table = handlers.APIRoutes
+	}
+	api.mustMatch(table)
 
 	// Unknown API paths get a JSON 404 rather than falling through to the web client.
 	api.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {

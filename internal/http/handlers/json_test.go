@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -211,4 +212,55 @@ func TestWriteError_AgeRestricted(t *testing.T) {
 	if body.Error.Message != "This quest is outside that member's age range." {
 		t.Errorf("message: got %q", body.Error.Message)
 	}
+}
+
+// parseJSON records the type it decoded a body into when the request carries
+// a Trace, nothing for a body it rejected, and nothing without a Trace.
+func TestParseJSONRecordsDecodedType(t *testing.T) {
+	t.Parallel()
+	type payload struct {
+		Name string `json:"name"`
+	}
+	for _, tc := range []struct {
+		name, contentType, body string
+		wantRecorded            bool
+	}{
+		{"decoded", "application/json", `{"name":"a"}`, true},
+		{"wrong content type", "text/plain", `{"name":"a"}`, false},
+		{"unknown field", "application/json", `{"name":"a","x":1}`, false},
+		{"malformed", "application/json", `{"name":`, false},
+		{"trailing data", "application/json", `{"name":"a"}{"name":"b"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trace := &respond.Trace{}
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", tc.contentType)
+			req = req.WithContext(respond.WithTrace(req.Context(), trace))
+			var p payload
+			fail := parseJSON(req, &p)
+			if (fail == nil) != tc.wantRecorded {
+				t.Fatalf("parseJSON accepted = %v, want %v", fail == nil, tc.wantRecorded)
+			}
+			var want []reflect.Type
+			if tc.wantRecorded {
+				want = []reflect.Type{reflect.TypeFor[payload]()}
+			}
+			if got := trace.Decoded(); !reflect.DeepEqual(got, want) {
+				t.Errorf("decoded types %v, want %v", got, want)
+			}
+			if len(trace.Wrote()) != 0 {
+				t.Errorf("wrote types %v, want none", trace.Wrote())
+			}
+		})
+	}
+	t.Run("no trace", func(t *testing.T) {
+		t.Parallel()
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"name":"a"}`))
+		req.Header.Set("Content-Type", "application/json")
+		var p payload
+		if fail := parseJSON(req, &p); fail != nil || p.Name != "a" {
+			t.Fatalf("parseJSON without a trace: failed=%v name=%q", fail != nil, p.Name)
+		}
+	})
 }
