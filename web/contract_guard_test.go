@@ -132,6 +132,11 @@ func apiTypeKeys(src string) (map[string][]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return apiTypeKeysOf(decoded), nil
+}
+
+// apiTypeKeysOf lists each type's field keys from its field kinds.
+func apiTypeKeysOf(decoded map[string]map[string]string) map[string][]string {
 	types := make(map[string][]string, len(decoded))
 	for name, fields := range decoded {
 		types[name] = make([]string, 0, len(fields)) // an empty type is still declared
@@ -139,7 +144,7 @@ func apiTypeKeys(src string) (map[string][]string, error) {
 			types[name] = append(types[name], key)
 		}
 	}
-	return types, nil
+	return types
 }
 
 // apiRoute is one API_ROUTES row: the request and response type names, with
@@ -176,6 +181,35 @@ func apiExportEntry(export, line string) (key, value string, err error) {
 		return "", "", fmt.Errorf("%s line %q is not one entry", export, line)
 	}
 	return key, value, nil
+}
+
+// browserAPITypes reads API_TYPES: one `"Name": {"key":"kind",...},` line per
+// type, the field kinds keyed by spelling with an optional ? cut. The body,
+// field-spelling and required-key checks all read types through it.
+func browserAPITypes(src string) (map[string]map[string]string, error) {
+	lines, err := apiExportBody(src, "API_TYPES")
+	if err != nil {
+		return nil, err
+	}
+	types := make(map[string]map[string]string, len(lines))
+	for _, line := range lines {
+		name, value, err := apiExportEntry("API_TYPES", line)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := types[name]; dup {
+			return nil, fmt.Errorf("API_TYPES lists %q twice", name)
+		}
+		var fields map[string]string
+		if err := json.Unmarshal([]byte(value), &fields); err != nil {
+			return nil, fmt.Errorf("API_TYPES %s: %w", name, err)
+		}
+		types[name] = make(map[string]string, len(fields))
+		for field, kind := range fields {
+			types[name][strings.TrimSuffix(field, "?")] = kind
+		}
+	}
+	return types, nil
 }
 
 // apiRoutes reads the module's API_ROUTES export, as the generator writes it:
@@ -262,12 +296,14 @@ func apiRequired(src string, types map[string][]string) (map[string][]string, er
 
 // apiContract is the generated module's per-endpoint facts, cross-checked:
 // every route's request type is declared in API_TYPES and has an
-// API_REQUIRED entry.
+// API_REQUIRED entry. It is the one reader the body guard and the contract
+// tests share.
 type apiContract struct {
 	// routes is keyed by METHOD + the path with every {wildcard} spelled {id},
 	// the shape a browser call's path resolves to.
 	routes   map[string]apiRoute
 	types    map[string][]string
+	kinds    map[string]map[string]string // type -> field (no ?) -> wire kind
 	required map[string][]string
 }
 
@@ -283,10 +319,11 @@ func apiRouteShape(key string) string {
 }
 
 func loadAPIContract(src string) (apiContract, error) {
-	types, err := apiTypeKeys(src)
+	kinds, err := browserAPITypes(src)
 	if err != nil {
 		return apiContract{}, err
 	}
+	types := apiTypeKeysOf(kinds)
 	raw, err := apiRoutes(src)
 	if err != nil {
 		return apiContract{}, err
@@ -295,7 +332,7 @@ func loadAPIContract(src string) (apiContract, error) {
 	if err != nil {
 		return apiContract{}, err
 	}
-	contract := apiContract{routes: make(map[string]apiRoute, len(raw)), types: types, required: required}
+	contract := apiContract{routes: make(map[string]apiRoute, len(raw)), types: types, kinds: kinds, required: required}
 	for key, route := range raw {
 		shape := apiRouteShape(key)
 		if _, dup := contract.routes[shape]; dup {
