@@ -234,7 +234,7 @@ export const API_REQUIRED = {
   "pointsAdjustmentRequest": ["points"],
   "questActionRequest": ["member_id"],
   "questRequest": ["name"],
-  "questScheduleRequest": ["date"],
+  "questScheduleRequest": ["date","member_id","quest_id"],
   "refreshRequest": ["refresh_token"],
   "registerRequest": ["display_name","email","password"],
   "renameMemberRequest": ["name"],
