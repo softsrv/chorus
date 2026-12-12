@@ -43,13 +43,13 @@ func (h *MeHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 // updateProfileRequest is the PUT /me body.
 type updateProfileRequest struct {
-	DisplayName string `json:"display_name"`
+	DisplayName string `json:"display_name" contract:"required"`
 }
 
 // changePasswordRequest is the POST /me/password body.
 type changePasswordRequest struct {
-	CurrentPassword string `json:"current_password"`
-	NewPassword     string `json:"new_password"`
+	CurrentPassword string `json:"current_password" contract:"required"`
+	NewPassword     string `json:"new_password" contract:"required"`
 }
 
 // deleteAccountRequest is the DELETE /me body.

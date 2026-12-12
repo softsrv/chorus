@@ -180,6 +180,13 @@ func renderAPIContract(fields []string) ([]byte, error) {
 const apiErrorTypesExport = "export const API_ERROR_TYPES = "
 
 func renderAPIErrorTypes() ([]byte, error) {
+	return renderErrorTypes(reflect.TypeFor[respond.ErrorBody]())
+}
+
+// renderErrorTypes publishes the error schema rooted at root. The error
+// schema is response-only, so no request reaches any struct in it and a
+// contract:"required" marker there is refused.
+func renderErrorTypes(root reflect.Type) ([]byte, error) {
 	enc := newWireEncoder()
 	enc.fieldKind = func(owner reflect.Type, field reflect.StructField) string {
 		if owner == reflect.TypeFor[respond.ErrorDetail]() && field.Name == "Fields" &&
@@ -188,7 +195,10 @@ func renderAPIErrorTypes() ([]byte, error) {
 		}
 		return ""
 	}
-	if _, err := enc.ref(reflect.TypeFor[respond.ErrorBody]()); err != nil {
+	if _, err := enc.ref(root); err != nil {
+		return nil, fmt.Errorf("encode API_ERROR_TYPES: %w", err)
+	}
+	if err := unreachedMarks(enc.required, nil); err != nil {
 		return nil, fmt.Errorf("encode API_ERROR_TYPES: %w", err)
 	}
 	data, err := json.MarshalIndent(enc.structs, "", "  ")
@@ -241,6 +251,47 @@ func TestAPIContractErrorVerification(t *testing.T) {
 				t.Fatalf("stale API_ERROR_TYPES: got %v, want %s is stale", err, path)
 			}
 		})
+	}
+}
+
+// Error-schema fixtures: the error renderer reaches only response shapes,
+// so a valid contract:"required" marker anywhere in them must be refused.
+type errorFixtureDetail struct {
+	Code    string `json:"code" contract:"required"`
+	Message string `json:"message"`
+}
+
+type errorFixtureMarkedBody struct {
+	Error errorFixtureDetail `json:"error"`
+}
+
+type errorFixtureTopMarked struct {
+	Error string `json:"error" contract:"required"`
+}
+
+type errorFixtureCleanDetail struct {
+	Code string `json:"code"`
+}
+
+type errorFixtureCleanBody struct {
+	Error errorFixtureCleanDetail `json:"error"`
+}
+
+func TestRenderErrorTypesRefusesRequiredMarker(t *testing.T) {
+	for label, root := range map[string]reflect.Type{
+		"marker on the nested detail": reflect.TypeFor[errorFixtureMarkedBody](),
+		"marker on the root body":     reflect.TypeFor[errorFixtureTopMarked](),
+	} {
+		out, err := renderErrorTypes(root)
+		if err == nil || !strings.Contains(err.Error(), "no route request reaches it") {
+			t.Errorf("%s: rendered %q, err %v; want a refusal naming the unreached marker", label, out, err)
+		}
+	}
+	if _, err := renderErrorTypes(reflect.TypeFor[errorFixtureCleanBody]()); err != nil {
+		t.Errorf("clean error schema: %v", err)
+	}
+	if _, err := renderAPIErrorTypes(); err != nil {
+		t.Errorf("real error schema: %v", err)
 	}
 }
 

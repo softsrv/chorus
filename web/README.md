@@ -61,7 +61,10 @@ UPDATE_CONTRACT=1 go test ./internal/http/handlers -run '^TestAPIContractFresh$'
 `go test ./web -run '^TestBrowserRoutes'` compares direct `api`, `publicApi`,
 `admin`, `ctx.admin`, `adminRequest`, and `request` calls in both browser
 clients with `NewRouter`'s API mux registrations and its outer `/api/` mount,
-including both refresh calls and the prefixes used at `fetch`. The check
+including both refresh calls and the prefixes used at `fetch`. A helper is read
+whether called plainly or optionally (`publicApi?.(...)`, `ctx?.admin(...)`);
+a call through `.call`, `.apply` or `.bind` is reported as unresolved, never
+skipped. The check
 reports the source location and rejects unresolved methods and paths. Use
 literal methods and written-out endpoint paths, including inside deferred
 callbacks, rather than computing an endpoint suffix from a button action.
@@ -77,10 +80,61 @@ Literal segments must match literal Go segments: catch-alls, redirects and ID
 wildcards cannot stand in for an endpoint. This is a source check of named
 calls, not general JavaScript data-flow analysis or a test of authentication.
 
+`go test ./web -run '^TestBrowserFetch'` keeps the network out of every other
+file: outside each client's own `js/api.js`, no file the family app (`app`) or
+the dev client (`static`) serves as JavaScript, at any depth and `.mjs`
+included, may contain an identifier `fetch`, `XMLHttpRequest` or `sendBeacon`
+(a call, a `window`/`globalThis`/`self` property, a reference), a quoted string
+that is exactly one of those names (`globalThis['fetch']`), or a backtick
+template with no substitution that is exactly one (``globalThis[`fetch`]``).
+Each `api.js` must still hold exactly one `fetch` call, so a renamed file or a
+removed call fails instead of leaving a dead exemption. This is a token check,
+not a parser: escaped spellings, keys built at run time, `eval`, `new Function`
+and dynamic `import()` are not decided, and a regex the tokenizer mistakes for
+division can hide a later name. The route reader above only sees the
+named helpers' calls in `app/js` and `static/js`; this guard is what keeps the
+`fetch` they end in confined to `api.js`.
+
+## Request bodies
+
+`go test ./web -run '^TestBrowserPayload'` is the one source check of request
+bodies, for both clients: the family app (`app/js`) and the dev client
+(`static/js`), every file each serves as JavaScript, nested folders and `.mjs`
+included, calls no JS test runs among them. It reads each `api`, `publicApi`,
+`admin`, `ctx.admin`, `adminRequest` and `request` call with the route guard's
+call reader and checks the body against its route's request type in the app's
+`contract.gen.js` (`API_ROUTES`, `API_TYPES`, `API_REQUIRED`, read by
+`loadAPIContract` in `contract_guard_test.go`):
+
+- a body may send only keys its type declares, and a literal value must be of
+  the declared kind (nested values are not checked);
+- on every branch of a conditional, the body must carry all of the type's
+  required keys (an absent or `undefined` body is an empty one, and a key whose
+  value is a literal `undefined` is not sent: `JSON.stringify` drops it, so it
+  neither supplies a required key nor counts as an extra one);
+- a route with no request type takes no body (an absent argument, `undefined`
+  or `{}`; `null` is a body);
+- a body sent to a route missing from `API_ROUTES`, or by a call whose method
+  or path cannot be resolved, fails.
+
+Only an object literal's top-level keys count, and the route's `?query` is
+ignored. The reader resolves object literals, conditionals of them, spreads of
+those, and a local `const toBody = (v) => ({ ... })`; it does no other data
+flow.
+
+A body it cannot fully read (a local variable, a helper call, a spread of one)
+passes only through `browserPayloadUnresolvedBodies` in
+`payload_contract_test.go`, one table for both clients. Each entry names the
+file, the exact call text and a reason, and must match exactly one live call
+site: an entry with no site is stale, one that matches several is ambiguous
+(give each of identical calls its `nth`), an unlisted unreadable call fails, a
+blank reason fails, and the number of matched sites per client is pinned. The
+readable keys of a listed body are still checked.
+
 ## API route table
 
-The app's `contract.gen.js` exports `API_ROUTES` and `API_TYPES` after
-`API_FIELDS`, `LIMITS` and the avatar lists. Both route exports are generated
+The app's `contract.gen.js` exports `API_ROUTES`, `API_TYPES` and `API_REQUIRED` after
+`API_FIELDS`, `LIMITS` and the avatar lists. All three are generated
 from the Go route table `handlers.APIRoutes`
 (`internal/http/handlers/route_table.go`), which owns each route's request and
 response wire types. `API_ROUTES` maps each
@@ -91,6 +145,12 @@ omitempty or omitzero. A `json.RawMessage` field takes its type from the
 declared table `rawFieldTypes`
 (`internal/http/handlers/contract_raw_test.go`), and an undeclared raw field
 fails generation.
+
+`API_REQUIRED` follows `API_TYPES`. For every struct a route request reaches it
+lists the keys the Go struct marks `contract:"required"` (an empty list when it
+has none). The marker is its own struct tag, never a json option, so the repo's
+json tag lint is unaffected. The generator refuses it beside omitempty or
+omitzero, with any value but `required`, and on a struct no request reaches.
 
 The app module's last export, `API_ERROR_TYPES`, is generated from
 `respond.ErrorBody` and `respond.ErrorDetail`. It uses the same named type
@@ -121,24 +181,6 @@ Dev-client inputs intentionally sent as typed are listed in
 `web/jstest/wire-allowances.json`. A deliberately malformed reply is tagged at
 its fixture with a reason; the exception applies only to that fixture object.
 These runtime checks do not cover calls that the opted-in tests do not exercise.
-
-## Dev-client request bodies in source
-
-`go test ./web -run '^TestBrowserPayload'` scans served JavaScript recursively
-under `web/static/js`, including calls no JS test runs. It uses the same call
-reader as the method/path guard and checks each readable request body against
-its endpoint's generated `API_ROUTES` and `API_TYPES` entry. It rejects keys
-from other endpoints and incompatible literal kinds. It does not infer computed
-values, check nested values, or require omitted keys; the runtime checker above
-validates actual payloads and replies in opted-in suites.
-
-Unreadable body expressions and spreads must be named in
-`browserPayloadUnresolvedBodies` in `web/payload_contract_test.go`. Each entry
-records the file, route, expression, reason, and exact occurrence count. Both
-unlisted occurrences and stale entries fail. An allowed spread does not exempt
-its surrounding fields. On routes that take no body, an omitted or explicitly
-`undefined` argument is fine, but `null` is a body. The family app is not scanned
-by this source check; the existing method/path guard still covers both clients.
 
 ## Form limits
 

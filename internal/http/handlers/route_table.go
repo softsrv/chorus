@@ -20,7 +20,8 @@ func typeFor[T any]() reflect.Type { return reflect.TypeFor[T]() }
 // APIRoutes is the one owner of each /api/v1 route and the wire types it
 // reads and writes. NewRouter panics at startup unless the routes it
 // registers are exactly these (HEAD aliases of GET routes are not listed),
-// the contract generator publishes it as API_ROUTES and API_TYPES, and the
+// the contract generator publishes it as API_ROUTES, API_TYPES and
+// API_REQUIRED (the request keys marked contract:"required"), and the
 // integration tests compare each route's observed request and response
 // types with it.
 var APIRoutes = []RouteTypes{

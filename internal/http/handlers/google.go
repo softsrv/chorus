@@ -53,7 +53,7 @@ type authConfigJSON struct {
 
 // googleSignInRequest is the POST /auth/google body.
 type googleSignInRequest struct {
-	IDToken    string `json:"id_token"`
+	IDToken    string `json:"id_token" contract:"required"`
 	DeviceName string `json:"device_name"`
 	Timezone   string `json:"timezone"`
 }

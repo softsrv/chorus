@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 const (
@@ -461,18 +462,27 @@ func (js browserRouteSource) householdPrefix() (string, error) {
 	return "", fmt.Errorf("%s: cannot resolve hpath definition", js.file)
 }
 
-// browserAPICall is one direct API call site: where it is, its split
-// arguments and, when the method and path resolve, the route it names.
+// browserAPICall is one direct API call site: where it is, its source text,
+// its split arguments and, when the method and path resolve, the route it
+// names.
 type browserAPICall struct {
 	site             int // index of the callee token
 	where            string
+	text             string // the call's source, from its receiver (ctx.admin) to its closing paren
 	args             [][]catchToken
 	resolved         bool
+	indirect         bool   // called through .call/.apply/.bind: never resolved, always reported
 	method, pathname string // pathname has no query and no /api/v1 prefix
 }
 
 // calls lists the direct API calls of the source, skipping the forwarders
 // (their callers are listed instead). The route and payload guards share it.
+//
+// A helper is read when it is called, plainly or optionally: helper(...),
+// helper?.(...), recv.helper(...) and recv?.helper(...) (the receiver, as in
+// ctx.admin, is part of the call's text). A call through .call, .apply or
+// .bind shifts or hides the arguments, so it is listed as an indirect call
+// that never resolves: both guards report it rather than skip it.
 func (js browserRouteSource) calls(household string) []browserAPICall {
 	var calls []browserAPICall
 	for i, tok := range js.tokens {
@@ -481,11 +491,34 @@ func (js browserRouteSource) calls(household string) []browserAPICall {
 		default:
 			continue
 		}
-		if i+1 >= len(js.tokens) || js.tokens[i+1].kind != "(" || i > 0 && js.tokens[i-1].kind == "function" {
+		if i > 0 && js.tokens[i-1].kind == "function" {
+			continue
+		}
+		open, indirect := js.callOpen(i)
+		if open < 0 {
 			continue
 		}
 		line, col := browserCatchLocation(js.src[:tok.start])
-		call := browserAPICall{site: i, where: fmt.Sprintf("%s:%d:%d: %s", js.file, line, col, tok.kind), args: js.args(i + 1)}
+		call := browserAPICall{site: i, where: fmt.Sprintf("%s:%d:%d: %s", js.file, line, col, tok.kind)}
+		first := i
+		switch {
+		case i >= 2 && js.tokens[i-1].kind == "." && browserAPISelector.MatchString(js.tokens[i-2].kind):
+			first = i - 2 // ctx.admin(...)
+		case i >= 3 && js.tokens[i-1].kind == "." && js.tokens[i-2].kind == "?" && browserAPISelector.MatchString(js.tokens[i-3].kind):
+			first = i - 3 // ctx?.admin(...)
+		}
+		if end := catchGroupEnd(js.tokens, open); end > i {
+			call.text = js.src[js.tokens[first].start:js.tokens[end].end]
+		} else {
+			call.text = js.src[js.tokens[first].start:]
+		}
+		if indirect {
+			call.indirect = true
+			call.where += fmt.Sprintf(" (indirect call %s)", call.text)
+			calls = append(calls, call)
+			continue
+		}
+		call.args = js.args(open)
 		if len(call.args) >= 2 {
 			if js.forwards(i, tok.kind, call.args) {
 				continue
@@ -502,6 +535,47 @@ func (js browserRouteSource) calls(household string) []browserAPICall {
 		calls = append(calls, call)
 	}
 	return calls
+}
+
+// callOpen finds the ( that calls the helper token at i: right after it, or
+// after ?. for an optional call. indirect is true for helper.call(,
+// helper.apply( and helper.bind( (and their optional forms), whose ( opens
+// arguments that are not the helper's own. It returns -1 when the token is
+// not called (an import, a shorthand property, a reference).
+func (js browserRouteSource) callOpen(i int) (open int, indirect bool) {
+	kind := func(j int) string {
+		if j < len(js.tokens) {
+			return js.tokens[j].kind
+		}
+		return ""
+	}
+	j := i + 1
+	member := false
+	switch {
+	case kind(j) == "?" && kind(j+1) == ".":
+		j += 2 // helper?.( or helper?.call(
+		member = kind(j) != "("
+	case kind(j) == ".":
+		j++
+		member = true
+	}
+	if !member {
+		if kind(j) == "(" {
+			return j, false
+		}
+		return -1, false
+	}
+	switch kind(j) {
+	case "call", "apply", "bind":
+		k := j + 1
+		if kind(k) == "?" && kind(k+1) == "." {
+			k += 2
+		}
+		if kind(k) == "(" {
+			return k, true
+		}
+	}
+	return -1, false
 }
 
 func (js browserRouteSource) violations(routes map[string]bool, prefix, household string) []string {
@@ -584,6 +658,20 @@ func NewRouter() {
 		{"expression after query", "api('GET', `/households/${hid}/quests/pending?limit=100` + `/extra`)", "", "cannot resolve"},
 		{"query in alias", "const base = `/households/${hid}/quests/pending?limit=100`; api('GET', `${base}/extra`)", "", ""},
 		{"literal placeholder", "api('GET', '/households/{id}/quests/{id}')", "", "cannot resolve"},
+		// Optional and indirect calls of the helpers are read or reported, never skipped.
+		{"optional call", "api?.('GET', `/households/${hid}/quests/pending`)", "", ""},
+		{"optional call drift", "api?.('PUT', `/households/${hid}/quests/pending`)", "", "does not serve PUT"},
+		{"optional publicApi drift", "publicApi?.('POST', '/auth/refersh', {})", "", "does not serve POST"},
+		{"optional request drift", "request?.('POST', '/auth/refersh', {}, {})", "", "does not serve POST"},
+		{"optional adminRequest drift", "adminRequest?.('PUT', `/households/${h.id}/quests/pending`)", "", "does not serve PUT"},
+		{"optional admin drift", "admin?.('PUT', `/households/${hid}/quests/pending`)", "", "does not serve PUT"},
+		{"optional ctx.admin drift", "ctx.admin?.('PUT', ctx.hpath('/quests/pending'))", "", "does not serve PUT"},
+		{"optional receiver drift", "ctx?.admin('PUT', ctx.hpath('/quests/pending'))", "", "does not serve PUT"},
+		{"call through .call", "api.call(null, 'GET', `/households/${hid}/quests/pending`)", "", "cannot resolve"},
+		{"call through optional .call", "publicApi?.call(null, 'POST', '/auth/refresh')", "", "cannot resolve"},
+		{"call through .apply", "admin.apply(null, args)", "", "cannot resolve"},
+		{"call through .bind", "api.bind(null, 'GET')(`/households/${hid}/quests/pending`)", "", "cannot resolve"},
+		{"uncalled reference", "const send = api; const helpers = { admin, request };", "", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -658,17 +746,54 @@ func TestBrowserRoutesMatchNewRouter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = fs.WalkDir(os.DirFS("."), root, func(file string, d fs.DirEntry, err error) error {
-				if err == nil && !d.IsDir() && path.Ext(file) == ".js" {
-					for _, violation := range read(file).violations(routes, prefix, household) {
-						t.Error(violation)
-					}
-				}
-				return err
-			})
+			problems, err := browserRouteViolationsInFS(os.DirFS("."), root, routes, prefix, household)
 			if err != nil {
 				t.Fatal(err)
 			}
+			for _, violation := range problems {
+				t.Error(violation)
+			}
 		})
+	}
+}
+
+// browserRouteViolationsInFS reads every file under root that is served as
+// JavaScript (nested folders and .mjs included) and returns the API calls whose
+// method and path the router does not serve, each under its path from fsys.
+func browserRouteViolationsInFS(fsys fs.FS, root string, routes map[string]bool, prefix, household string) ([]string, error) {
+	files, err := servedJSFiles(fsys, root)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var out []string
+	for _, name := range names {
+		out = append(out, newBrowserRouteSource(name, files[name]).violations(routes, prefix, household)...)
+	}
+	return out, nil
+}
+
+func TestBrowserRouteViolationsServedAsJS(t *testing.T) {
+	routes := map[string]bool{"GET /api/v1/ping": true}
+	fsys := fstest.MapFS{
+		"app/js/ok.js":            {Data: []byte("api('GET', '/ping');")},
+		"app/js/deep/er/bad.mjs":  {Data: []byte("api('GET', '/nowhere');")},
+		"app/js/deep/er/bad.txt":  {Data: []byte("api('GET', '/nowhere');")},
+		"app/js/deep/er/bad.json": {Data: []byte("api('GET', '/nowhere');")},
+		// The generated contract is read like any module (claim 3.6).
+		"app/js/contract.gen.js": {Data: []byte("api('GET', '/gen-nowhere');")},
+	}
+	got, err := browserRouteViolationsInFS(fsys, "app/js", routes, "/api/v1", "/households/{id}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 ||
+		!strings.Contains(got[0], "app/js/contract.gen.js") || !strings.Contains(got[0], "gen-nowhere") ||
+		!strings.Contains(got[1], "app/js/deep/er/bad.mjs") {
+		t.Errorf("violations = %v, want one naming app/js/contract.gen.js and one naming app/js/deep/er/bad.mjs", got)
 	}
 }

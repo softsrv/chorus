@@ -51,7 +51,7 @@ type calendarStatusResponse struct {
 
 // calendarConnectRequest is the POST /me/google-calendar/connect body.
 type calendarConnectRequest struct {
-	Code     string `json:"code"`
+	Code     string `json:"code" contract:"required"`
 	Platform string `json:"platform"`
 }
 
