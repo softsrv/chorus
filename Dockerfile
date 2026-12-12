@@ -19,7 +19,7 @@ RUN apk add --no-cache curl libstdc++ && \
         TW_ARCH="x64-musl"; \
         TW_HASH="d861210e7c772e3b8a8b302d51bd4c8e2ab2e6f5dcb7545b16da6e9676c99079"; \
     fi && \
-    curl -fsSL "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.0/tailwindcss-linux-${TW_ARCH}" \
+    curl -q -g --max-time 120 --connect-timeout 10 -fsSL "https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.0/tailwindcss-linux-${TW_ARCH}" \
          -o /usr/local/bin/tailwindcss && \
     echo "${TW_HASH}  /usr/local/bin/tailwindcss" | sha256sum -c && \
     chmod +x /usr/local/bin/tailwindcss

@@ -335,6 +335,7 @@ function assertWorkflow(workflow) {
   const job = workflow.jobs[guard];
   assert.deepEqual(job, {
     'runs-on': 'ubuntu-26.04',
+    'timeout-minutes': 2,
     steps: [
       { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { 'persist-credentials': false } },
       { uses: 'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce', with: { 'node-version-file': '.nvmrc' } },
