@@ -106,13 +106,16 @@ pins both modules' export order and checks that every `API_TYPES` key is an
 ## Runtime checks for API fixtures
 
 `make test-js` checks routed API calls exercised by opted-in family-app and
-dev-client tests. Both clients use the same checker in `web/jstest/wire-check.mjs`
-with the app module's generated route, body and error schemas. It rejects
-undeclared request keys, unexpected request bodies and wrong wire types, but
-request keys are not required. Success and error fixtures must include their
-non-optional fields. A violation fails the owning test at teardown, even if the
-client catches an error. Unmatched stubs keep their default 404, and the checker
-doesn't wait for abandoned deferred fixtures.
+dev-client tests. `installFamilyFetch(t, routes)` and `installTypedFetch(t, routes)`
+use the same checker in `web/jstest/wire-check.mjs` with the app module's
+route, body and error schemas. The checker rejects undeclared request keys,
+unexpected request bodies and wrong wire types; omitting a request key is not
+itself a violation. Success and error fixtures must include their non-optional
+fields. Use `typedRoutes(t, initial)` when a test adds or replaces handlers
+after installation. Teardown restores fetch and fails the owning test on any
+violation, even if the client catches an error. Bodyless 204s and unmatched-stub
+404s retain their usual behavior, and the checker does not wait for deferred
+fixtures abandoned on abort.
 
 Dev-client inputs intentionally sent as typed are listed in
 `web/jstest/wire-allowances.json`. A deliberately malformed reply is tagged at

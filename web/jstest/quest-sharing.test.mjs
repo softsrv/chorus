@@ -391,7 +391,7 @@ test('sharing CLM-10: a shared completion is one approval item naming every memb
   srv.pending = () => [200, { items }];
   srv.extra[`POST ${HP}/quest-completions/c1/approve`] = () => {
     items = [];
-    return [200, approval({ completion: { id: 'c1', status: 'approved', done_at: '2025-01-03T00:00:00Z', member_ids: ['m-a', 'm-b'] }, member: approvedMember(srv.members[0]), combo_bonuses: [{ combo_id: 'k1', name: 'Tidy', bonus_points: 5 }] })];
+    return [200, approval({ completion: { id: 'c1', quest_id: 'q1', member_id: null, status: 'approved', done_at: '2025-01-03T00:00:00Z', member_ids: ['m-a', 'm-b'] }, member: approvedMember(srv.members[0]), combo_bonuses: [{ combo_id: 'k1', name: 'Tidy', bonus_points: 5 }] })];
   };
   await loadApp();
   await unlockAdmin('9999');

@@ -42,6 +42,10 @@ for (const [name, api, contract] of [['family', familyApi, FAMILY], ['dev', devA
       'GET /auth/config': () => [200, reply],
       'POST /auth/login': () => [401, { error: { message: 'Invalid.', fields: { email: 5 } } }],
     });
+    // The family and vacation suites wrap fetch to defer selected replies.
+    // Cleanup must restore the original even if the wrapper is still installed.
+    const routedFetch = globalThis.fetch;
+    globalThis.fetch = async (...args) => routedFetch(...args);
     await api('GET', '/auth/config');
     reply = badConfig;
     await api('GET', '/auth/config');
