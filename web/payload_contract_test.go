@@ -22,8 +22,10 @@ import (
 //   - every top-level key must be a field of that type, and a literal value
 //     must be of that field's kind;
 //   - on every conditional branch, the body must carry all of the type's
-//     required keys (an absent or undefined body is an empty one, and a key
-//     whose value is a literal undefined is not sent: JSON omits it);
+//     required keys (an absent or undefined body is an empty one). Each shape
+//     is composed from its writes in source order, spreads included: the last
+//     write of a key wins, and a key whose final value is a literal undefined
+//     is not sent (JSON omits it), whatever it held before;
 //   - a route with no request type takes no body (absent, undefined or {});
 //   - a body sent to a route missing from API_ROUTES, or by a call whose route
 //     cannot be resolved, fails.
@@ -34,11 +36,13 @@ import (
 
 var browserBodyKey = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
 
-// browserBodyField is one `key: value` of a body, value empty for shorthand.
+// browserBodyField is one `key: value` write of a body, value empty for
+// shorthand; undef marks a value that is literally undefined.
 type browserBodyField struct {
 	tok   catchToken
 	name  string
 	value []catchToken
+	undef bool
 }
 
 func wholeGroup(ts []catchToken, open string) bool {
@@ -62,6 +66,9 @@ func (js browserRouteSource) bodyAlternatives(site int, ts []catchToken) (alts [
 	ts = unwrapCatchParens(ts)
 	if obj, ok := js.bodyObject(site, ts); ok {
 		alts, gaps = js.objectAlternatives(obj)
+		for i := range alts {
+			alts[i] = composeWrites(alts[i])
+		}
 		return alts, gaps, ""
 	}
 	if question, colon := js.ternary(ts); question >= 0 {
@@ -107,17 +114,9 @@ func (js browserRouteSource) objectAlternatives(obj []catchToken) (alts [][]brow
 			}
 			alts = next
 		case len(piece) == 1 && browserBodyKey.MatchString(piece[0].kind):
-			if piece[0].kind == "undefined" {
-				continue // { undefined } is a key whose value JSON omits
-			}
-			alts = withField(alts, browserBodyField{tok: piece[0], name: piece[0].kind})
+			// { undefined } writes the key "undefined" with an undefined value.
+			alts = withField(alts, browserBodyField{tok: piece[0], name: piece[0].kind, undef: piece[0].kind == "undefined"})
 		case len(piece) >= 3 && piece[1].kind == ":":
-			if value := unwrapCatchParens(piece[2:]); len(value) == 1 && value[0].kind == "undefined" {
-				// JSON.stringify (api.js) drops a key whose value is undefined:
-				// it is neither sent nor present, so it neither counts as an
-				// extra key nor supplies a required one.
-				continue
-			}
 			name := piece[0].kind
 			if literal, ok := routeQuoted(js.text(piece[:1])); ok && piece[0].kind == "literal" {
 				name = literal
@@ -125,12 +124,38 @@ func (js browserRouteSource) objectAlternatives(obj []catchToken) (alts [][]brow
 				gaps = append(gaps, bodyGap{"member", piece})
 				continue
 			}
-			alts = withField(alts, browserBodyField{tok: piece[0], name: name, value: piece[2:]})
+			alts = withField(alts, browserBodyField{tok: piece[0], name: name, value: piece[2:], undef: undefinedValue(piece[2:])})
 		default:
 			gaps = append(gaps, bodyGap{"member", piece})
 		}
 	}
 	return alts, gaps
+}
+
+// undefinedValue reports whether a property value is literally undefined:
+// `undefined` or `void x` of one operand, parenthesised or not.
+func undefinedValue(v []catchToken) bool {
+	v = unwrapCatchParens(v)
+	return len(v) == 1 && v[0].kind == "undefined" || len(v) == 2 && v[0].kind == "void"
+}
+
+// composeWrites turns one shape's ordered writes (its own properties and
+// those of the spreads it reads, in source order) into the keys the object
+// holds: the last write of a key wins, and only then is a key whose final
+// value is undefined dropped, as JSON.stringify (api.js) omits it. Keys keep
+// the order of their first write, as a JS object does.
+func composeWrites(writes []browserBodyField) []browserBodyField {
+	at := map[string]int{}
+	out := []browserBodyField{}
+	for _, w := range writes {
+		if i, ok := at[w.name]; ok {
+			out[i] = w
+			continue
+		}
+		at[w.name] = len(out)
+		out = append(out, w)
+	}
+	return slices.DeleteFunc(out, func(f browserBodyField) bool { return f.undef })
 }
 
 func withField(alts [][]browserBodyField, field browserBodyField) [][]browserBodyField {
@@ -331,7 +356,7 @@ func (js browserRouteSource) payloadProblems(c apiContract, prefix, household st
 		var body []catchToken
 		if len(call.args) >= 3 {
 			body = unwrapCatchParens(call.args[2])
-			if len(body) == 1 && body[0].kind == "undefined" {
+			if undefinedValue(body) {
 				body = nil // only undefined omits the body; null is one
 			}
 		}
@@ -865,6 +890,20 @@ func TestBrowserPayloadRejectsDrift(t *testing.T) {
 		{"unknown key given as undefined is not sent", post + "{ name: n, size: 1, extra: undefined })", ""},
 		{"undefined shorthand is not sent", post + "{ name: n, size: 1, undefined })", ""},
 		{"only undefined keys to a route with no request type", "admin('POST', hpath('/bare'), { x: undefined })", ""},
+		// Last write wins; only the final undefined write removes a key.
+		{"conditional spread overwrites a required key with undefined", post + "{ name: n, size: 1, ...(c ? { size: undefined } : {}) })", `missing required "size"`},
+		{"login-shaped conditional spread drops the password", post + "{ name: n, size: s, ...(clearSaved ? { name: undefined } : {}) })", `missing required "name"`},
+		{"later explicit undefined overwrites a required key", post + "{ name: n, size: 1, size: undefined })", `missing required "size"`},
+		{"later void overwrites a required key", post + "{ name: n, size: 1, name: void 0 })", `missing required "name"`},
+		{"later quoted undefined overwrites a required key", post + "{ name: n, size: 1, 'size': (undefined) })", `missing required "size"`},
+		{"spread undefined overwrites an earlier spread value", post + "{ ...{ name: n }, size: 1, ...{ name: undefined } })", `missing required "name"`},
+		{"undefined shorthand overwrites an earlier undefined key", "admin('POST', hpath('/bare'), { undefined: 1, undefined })", ""},
+		{"undefined write then a real value passes", post + "{ name: undefined, size: 1, name: n })", ""},
+		{"spread undefined then a real value passes", post + "{ ...(c ? { size: undefined } : {}), name: n, size: 1 })", ""},
+		{"real value spread after undefined passes", post + "{ name: n, size: undefined, ...(c ? { size: 1 } : { size: 2 }) })", ""},
+		{"undefined on one spread branch only after a real value", post + "{ name: n, size: undefined, ...(c ? { size: 1 } : {}) })", `missing required "size"`},
+		{"sole undefined write still fails", post + "{ name: n, size: undefined })", `missing required "size"`},
+		{"overwritten extra key is still reported when sent", post + "{ name: n, size: 1, extra: undefined, extra: 1 })", `body key "extra" is not a field`},
 		{"required key missing on one ternary branch", post + "p ? { name: n, size: 1 } : { name: n })", `missing required "size"`},
 		{"extra key on the else branch", post + "p ? { name: n, size: 1 } : { name: n, size: 1, extra: 1 })", `body key "extra" is not a field`},
 		{"extra key past a nested ternary", post + "p ? q ? { name: n, size: 1 } : { name: n, size: 1, extra: 1 } : { name: n, size: 1 })", `body key "extra" is not a field`},
