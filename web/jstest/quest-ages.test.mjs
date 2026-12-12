@@ -9,8 +9,9 @@ import {
   MIN_ABOVE_MAX, RANGE_422, ageQuest,
 } from './fixtures/age_range.mjs';
 import { readFileSync } from 'node:fs';
+import { redemption, time } from './fixtures/dev-wire.mjs';
 import {
-  setup, env, srv, calls, signedOut, H, HP, REFRESH_KEY, quest, err, routes, text, backToAdmin,
+  setup, env, srv, calls, signedOut, H, HP, REFRESH_KEY, quest, stored, err, routes, text, backToAdmin,
   ageHousehold, become, field, noInlineStyle, openTab, unlockAdmin,
 } from './quests-fixture.mjs';
 
@@ -28,7 +29,7 @@ const birthdayCalls = () => calls.filter((c) => /birthday/.test(c.path));
 const leftOutNotes = () => walk(env.$app).filter((n) => n.tagName === 'P' && /is not listed for/.test(n.textContent)).map((n) => n.textContent);
 
 test('CLM-19: the Ages fieldset offers All ages / Age range; the age fields and helper show only under Age range; the body sends null for All ages and for a blank side', async () => {
-  srv.extra[`POST ${HP}/quests`] = (r) => [201, quest({ id: 'q9', ...r.body })];
+  srv.extra[`POST ${HP}/quests`] = (r) => [201, quest({ id: 'q9', ...stored(r.body) })];
   await loadApp();
   const addForm = () => buttons(env.$app, 'Add quest')[0].parentNode;
   const $ages = fieldsetOf(addForm());
@@ -359,19 +360,20 @@ test('CLM-17: approvals card lists pending reward requests with member name, des
     { completion_id: 'c1', quest_id: 'q1', name: 'Empty the dishwasher', points: 10, member_id: 'm-a', member_name: 'Alex', done_at: '2025-01-03T00:00:00Z' },
   ];
   let redemptions = [
-    { id: 'red-1', household_id: H, member_id: 'm-sam', member_name: 'Sam', reward_id: 'r-movie', description: 'Movie night', cost: 100, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
+    { id: 'red-1', member_id: 'm-sam', member_name: 'Sam', reward_id: 'r-movie', description: 'Movie night', cost: 100, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
   ];
   srv.pending = () => [200, { items: completions }];
   srv.pendingRewards = () => [200, { items: redemptions }];
 
-  srv.extra[`POST ${HP}/reward-redemptions/red-1/approve`] = () => {
-    redemptions = redemptions.filter((r) => r.id !== 'red-1');
-    return [200, { redemption: { id: 'red-1', status: 'approved' } }];
+  const decide = (status) => {
+    const [{ member_name, ...row }] = redemptions;
+    redemptions = [];
+    return redemption({ ...row, status, decided_at: time });
   };
-  srv.extra[`POST ${HP}/reward-redemptions/red-1/reject`] = () => {
-    redemptions = redemptions.filter((r) => r.id !== 'red-1');
-    return [200, { redemption: { id: 'red-1', status: 'rejected' } }];
-  };
+  srv.extra[`POST ${HP}/reward-redemptions/red-1/approve`] = () => [200, {
+    redemption: decide('approved'), member: { id: 'm-sam', name: 'Sam', points: 0, has_pin: true },
+  }];
+  srv.extra[`POST ${HP}/reward-redemptions/red-1/reject`] = () => [200, { redemption: decide('rejected') }];
 
   await loadApp();
   await unlockAdmin('9999');
@@ -408,7 +410,7 @@ test('CLM-17: approvals card lists pending reward requests with member name, des
 
   // Test reject path with a fresh redemption
   redemptions = [
-    { id: 'red-1', household_id: H, member_id: 'm-sam', member_name: 'Sam', reward_id: 'r-movie', description: 'Movie night', cost: 100, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
+    { id: 'red-1', member_id: 'm-sam', member_name: 'Sam', reward_id: 'r-movie', description: 'Movie night', cost: 100, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
   ];
   await click(walk(env.$app).find((n) => n.tagName === 'A' && n.textContent === 'Quests'));
   const rewardRow2 = lis()[1];
@@ -426,7 +428,7 @@ test('CLM-18: a 422 answer to reward approve shows message inline and keeps the 
   srv.pending = () => [200, { items: [] }];
   srv.pendingRewards = () => [200, {
     items: [
-      { id: 'red-pizza', household_id: H, member_id: 'm-alex', member_name: 'Alex', reward_id: 'r-pizza', description: 'Pizza night', cost: 150, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
+      { id: 'red-pizza', member_id: 'm-alex', member_name: 'Alex', reward_id: 'r-pizza', description: 'Pizza night', cost: 150, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
     ],
   }];
   const msg = "Can't approve Pizza night for Alex: Alex has 90 points and it costs 150. Nothing was taken.";
@@ -453,7 +455,7 @@ test('CLM-18: a 422 on reward approve shows the reason from fields.points, not a
   srv.pending = () => [200, { items: [] }];
   srv.pendingRewards = () => [200, {
     items: [
-      { id: 'red-pizza', household_id: H, member_id: 'm-alex', member_name: 'Alex', reward_id: 'r-pizza', description: 'Pizza night', cost: 150, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
+      { id: 'red-pizza', member_id: 'm-alex', member_name: 'Alex', reward_id: 'r-pizza', description: 'Pizza night', cost: 150, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
     ],
   }];
   const msg = "Can't approve Pizza night for Alex: Alex has 90 points and it costs 150. Nothing was taken.";
@@ -474,7 +476,7 @@ test('CLM-19: a 403 wrong_pin on reward approve/reject invokes wrongAdminPin and
   srv.pending = () => [200, { items: [] }];
   srv.pendingRewards = () => [200, {
     items: [
-      { id: 'red-1', household_id: H, member_id: 'm-sam', member_name: 'Sam', reward_id: 'r-movie', description: 'Movie night', cost: 100, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
+      { id: 'red-1', member_id: 'm-sam', member_name: 'Sam', reward_id: 'r-movie', description: 'Movie night', cost: 100, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
     ],
   }];
   srv.extra[`POST ${HP}/reward-redemptions/red-1/approve`] = () => err(403, 'wrong_pin', 'Wrong PIN.');
@@ -509,7 +511,7 @@ test('CLM-20: approvals card empty state accounts for both quest and redemption 
   // With only a redemption pending, the empty text is absent
   srv.pendingRewards = () => [200, {
     items: [
-      { id: 'red-1', household_id: H, member_id: 'm-sam', member_name: 'Sam', reward_id: 'r-movie', description: 'Movie night', cost: 100, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
+      { id: 'red-1', member_id: 'm-sam', member_name: 'Sam', reward_id: 'r-movie', description: 'Movie night', cost: 100, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
     ],
   }];
   await click(walk(env.$app).find((n) => n.tagName === 'A' && n.textContent === 'Quests'));
@@ -556,7 +558,7 @@ test('1.1/8: a 404 on reward approve or reject (already decided or cancelled) re
     srv.adminPinSet = true;
     srv.pending = () => [200, { items: [] }];
     let redemptions = [
-      { id: 'red-1', household_id: H, member_id: 'm-sam', member_name: 'Sam', reward_id: 'r-movie', description: 'Movie night', cost: 100, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
+      { id: 'red-1', member_id: 'm-sam', member_name: 'Sam', reward_id: 'r-movie', description: 'Movie night', cost: 100, status: 'pending', requested_at: '2025-01-03T12:00:00Z' },
     ];
     srv.pendingRewards = () => [200, { items: redemptions }];
     srv.extra[`POST ${HP}/reward-redemptions/red-1/${verb}`] = () => {

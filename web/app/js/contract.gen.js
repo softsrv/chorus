@@ -218,3 +218,13 @@ export const API_TYPES = {
   "wordOfTheDayJSON": {"enabled":"bool","member_ids":"[uuid]","points":"integer","streak_bonus":"integer"},
   "wordOfTheDayRequest": {"enabled":"bool","member_ids":"[uuid]","points":"integer|null","streak_bonus":"integer|null"},
 };
+export const API_ERROR_TYPES = {
+  "ErrorBody": {
+    "error": "@ErrorDetail"
+  },
+  "ErrorDetail": {
+    "code": "string",
+    "fields?": "{string}",
+    "message": "string"
+  }
+};

@@ -79,20 +79,66 @@ calls, not general JavaScript data-flow analysis or a test of authentication.
 
 ## API route table
 
-`contract.gen.js` also exports `API_ROUTES` and `API_TYPES`, generated last
-(after `API_FIELDS`, `LIMITS` and the avatar lists) from the Go route table
-`handlers.APIRoutes` (`internal/http/handlers/route_table.go`), the one owner
-of each route's request and response wire types. `API_ROUTES` maps each
+The app's `contract.gen.js` exports `API_ROUTES` and `API_TYPES` after
+`API_FIELDS`, `LIMITS` and the avatar lists. Both route exports are generated
+from the Go route table `handlers.APIRoutes`
+(`internal/http/handlers/route_table.go`), which owns each route's request and
+response wire types. `API_ROUTES` maps each
 `"METHOD /api/v1/..."` pattern, with the router's wildcard names, to the
 request and response types of that route (`null` for no body); `API_TYPES`
 spells each named type's fields. A field key ends in `?` when it is tagged
 omitempty or omitzero. A `json.RawMessage` field takes its type from the
 declared table `rawFieldTypes`
 (`internal/http/handlers/contract_raw_test.go`), and an undeclared raw field
-fails generation. Regenerate with the command under "API field spellings".
+fails generation.
+
+The app module's last export, `API_ERROR_TYPES`, is generated from
+`respond.ErrorBody` and `respond.ErrorDetail`. It uses the same named type
+references and optional-field notation; `{string}` denotes the optional
+`fields` object's string-valued entries. The dev module still exports only
+`LIMITS`.
+
+Regenerate with the command under "API field spellings".
 `go test ./web -run '^TestBrowserContractExportOrder|^TestBrowserAPITypeKeys'`
-pins the export order and that every `API_TYPES` key is an `API_FIELDS`
-spelling.
+pins both modules' export order and checks that every `API_TYPES` key is an
+`API_FIELDS` spelling.
+
+## Runtime checks for API fixtures
+
+`make test-js` checks routed API calls exercised by opted-in family-app and
+dev-client tests. `installFamilyFetch(t, routes)` and `installTypedFetch(t, routes)`
+use the same checker in `web/jstest/wire-check.mjs` with the app module's
+route, body and error schemas. The checker rejects undeclared request keys,
+unexpected request bodies and wrong wire types; omitting a request key is not
+itself a violation. Success and error fixtures must include their non-optional
+fields. Use `typedRoutes(t, initial)` when a test adds or replaces handlers
+after installation. Teardown restores fetch and fails the owning test on any
+violation, even if the client catches an error. Bodyless 204s and unmatched-stub
+404s retain their usual behavior, and the checker does not wait for deferred
+fixtures abandoned on abort.
+
+Dev-client inputs intentionally sent as typed are listed in
+`web/jstest/wire-allowances.json`. A deliberately malformed reply is tagged at
+its fixture with a reason; the exception applies only to that fixture object.
+These runtime checks do not cover calls that the opted-in tests do not exercise.
+
+## Dev-client request bodies in source
+
+`go test ./web -run '^TestBrowserPayload'` scans served JavaScript recursively
+under `web/static/js`, including calls no JS test runs. It uses the same call
+reader as the method/path guard and checks each readable request body against
+its endpoint's generated `API_ROUTES` and `API_TYPES` entry. It rejects keys
+from other endpoints and incompatible literal kinds. It does not infer computed
+values, check nested values, or require omitted keys; the runtime checker above
+validates actual payloads and replies in opted-in suites.
+
+Unreadable body expressions and spreads must be named in
+`browserPayloadUnresolvedBodies` in `web/payload_contract_test.go`. Each entry
+records the file, route, expression, reason, and exact occurrence count. Both
+unlisted occurrences and stale entries fail. An allowed spread does not exempt
+its surrounding fields. On routes that take no body, an omitted or explicitly
+`undefined` argument is fine, but `null` is a body. The family app is not scanned
+by this source check; the existing method/path guard still covers both clients.
 
 ## Form limits
 

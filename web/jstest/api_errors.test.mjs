@@ -1,15 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { api, ApiError, clearTokens, publicApi, refresh, session, setLogger, setTokens } from '../static/js/api.js';
-import { installBrowser, installFetch, unavailableStorage } from './harness.mjs';
+import { installBrowser, unavailableStorage } from './harness.mjs';
+import { installTypedFetch } from './typed-fetch.mjs';
+import { time } from './fixtures/dev-wire.mjs';
 
-test('blocked session storage keeps the in-memory session usable and logs only the failed operation', async () => {
+test('blocked session storage keeps the in-memory session usable and logs only the failed operation', async (t) => {
   installBrowser();
   globalThis.sessionStorage = unavailableStorage('private storage exception text');
   const logs = [];
   setLogger((entry) => logs.push(entry));
-  const user = { id: 'u1' };
-  const calls = installFetch({ 'GET /me': () => [200, user] });
+  const user = { id: 'u1', email: 'person@example.test', display_name: 'Pat', email_verified: true, has_password: true, created_at: time };
+  const calls = installTypedFetch(t, { 'GET /me': () => [200, user] });
 
   setTokens({ user, access_token: 'fixture-access', refresh_token: 'fixture-refresh' });
   assert.equal(session.user, user);

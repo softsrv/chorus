@@ -8,7 +8,7 @@ export const members = [
 
 export const pointsHistory = {
   'm-maya': [
-    { id: 'pa2', kind: 'quest', reason: 'Quest: Feed the cat', points: 5, earned_at: '2025-01-02T12:00:00Z', created_at: '2025-01-02T12:00:00Z' },
-    { id: 'pa1', kind: 'combo', reason: 'Combo bonus', points: 3, earned_at: '2025-01-01T12:00:00Z', created_at: '2025-01-01T12:00:00Z' },
+    { id: 'pa2', kind: 'quest', reason: 'Quest: Feed the cat', points: 5, earned_at: '2025-01-02T12:00:00Z' },
+    { id: 'pa1', kind: 'combo', reason: 'Combo bonus', points: 3, earned_at: '2025-01-01T12:00:00Z' },
   ],
 };
