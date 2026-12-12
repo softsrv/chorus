@@ -23,6 +23,7 @@ jobs:
   # Report drift separately; this job is not part of the merge or shipping gate.
   main-review-policy:
     runs-on: ubuntu-26.04
+    timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,6 +39,7 @@ jobs:
   # Static checks. Full history only for the gitleaks history scan.
   lint:
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,6 +90,7 @@ jobs:
 
   unit:
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -102,6 +105,7 @@ jobs:
 
   integration:
     runs-on: ubuntu-26.04
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:18.7-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
@@ -130,6 +134,7 @@ jobs:
 
   systest:
     runs-on: ubuntu-26.04
+    timeout-minutes: 7
     services:
       postgres:
         image: postgres:18.7-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
@@ -167,6 +172,7 @@ jobs:
     if: always()
     needs: [lint, go-lint, unit, integration, systest]
     runs-on: ubuntu-26.04
+    timeout-minutes: 2
     steps:
       - name: All check jobs passed
         env:
@@ -216,6 +222,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: docker-build-push
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     environment: production
     # One deploy at a time, in order; a newer merge waits instead of cancelling
     # a deploy that's mid-rollout.
