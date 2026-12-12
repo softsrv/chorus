@@ -604,6 +604,33 @@ func NewRouter() {
 	}
 }
 
+func TestBrowserRoutesWrapperForwarding(t *testing.T) {
+	routes := map[string]bool{"POST /api/v1/auth/refresh": true}
+	for _, tc := range []struct{ file, wrapper, inner string }{
+		{"app/js/api.js", "api", "request"},
+		{"app/js/api.js", "publicApi", "request"},
+		{"app/js/grownups.js", "admin", "api"},
+		{"static/js/api.js", "api", "request"},
+		{"static/js/api.js", "publicApi", "request"},
+		{"static/js/household.js", "adminRequest", "api"},
+	} {
+		t.Run(tc.file+"/"+tc.wrapper, func(t *testing.T) {
+			forward := fmt.Sprintf("function %s(method, path, body) { return %s(method, path, body); }\n", tc.wrapper, tc.inner)
+			for _, c := range []struct{ args, want string }{
+				{"'POST', '/auth/refresh', body", ""},
+				{"'PUT', '/auth/refresh', body", "NewRouter does not serve PUT /api/v1/auth/refresh"},
+				{"'POST', path, body", "cannot resolve API method/path"},
+			} {
+				src := newBrowserRouteSource(tc.file, forward+tc.wrapper+"("+c.args+");")
+				got := src.violations(routes, "/api/v1", "")
+				if c.want == "" && len(got) != 0 || c.want != "" && (len(got) != 1 || !strings.Contains(got[0], c.want)) {
+					t.Errorf("%s(%s): got %v, want %q", tc.wrapper, c.args, got, c.want)
+				}
+			}
+		})
+	}
+}
+
 func TestBrowserRoutesMatchNewRouter(t *testing.T) {
 	src, err := os.ReadFile("../internal/http/router.go")
 	if err != nil {
