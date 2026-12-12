@@ -194,6 +194,8 @@ func TestCITimeLimitsCompose(t *testing.T) {
 		{"legacy Compose in Docker exec", "tool.sh", "docker exec worker docker-compose up --wait", "unclassified Compose"},
 		{"unknown Docker plugin", "tool.sh", "docker wrapper compose up --wait", "unclassified Compose"},
 		{"adjacent Compose wait", "tool.sh", "docker run --rm worker worker --wait && " + up, "one literal --wait-timeout"},
+		{"bounded Compose after RUN mount", "tools/dev.Dockerfile", "RUN --mount=type=cache,target=/tmp/cache " + up + " --wait-timeout=60", ""},
+		{"unbounded Compose after RUN mount", "tools/dev.Dockerfile", "RUN --mount=type=cache,target=/tmp/cache " + up, "one literal --wait-timeout"},
 		{"Docker exec form", "tools/dev.Dockerfile", `RUN ["docker", "compose", "up", "--wait"]`, "unclassified Compose"},
 		{"composite run", "tools/action.yml", "runs:\n  using: composite\n  steps:\n    - run: " + up, "one literal --wait-timeout"},
 	} {

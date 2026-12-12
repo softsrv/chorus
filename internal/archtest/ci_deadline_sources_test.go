@@ -155,11 +155,28 @@ func deadlineDockerSource(path, text string) error {
 	return nil
 }
 
+// A RUN option has a literal name and an optional value in the same token.
+// Quoted pieces may include spaces; an unquoted shell operator is not an
+// option value. Leave unsupported option spellings to the existing checks.
+var deadlineDockerRunOption = regexp.MustCompile(`^--[A-Za-z0-9][A-Za-z0-9-]*(?:=(?:[^ \t\r\n'";&|<>()\\]|'[^']*'|"[^"\\]*")*)?(?:[ \t\r\n]+|$)`)
+
 func deadlineDockerInstruction(path string, start int, text string) error {
 	text = strings.TrimSpace(text)
-	op := strings.Fields(text)[0]
-	args := strings.TrimSpace(text[len(op):])
-	switch strings.ToUpper(op) {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return nil
+	}
+	op := strings.ToUpper(fields[0])
+	args := strings.TrimSpace(text[len(fields[0]):])
+	if op == "RUN" {
+		for option := deadlineDockerRunOption.FindString(args); option != ""; option = deadlineDockerRunOption.FindString(args) {
+			if err := deadlineBinding(path, start, option); err != nil {
+				return err
+			}
+			args = args[len(option):]
+		}
+	}
+	switch op {
 	case "RUN", "CMD", "ENTRYPOINT":
 		if !strings.HasPrefix(args, "[") {
 			return deadlineShell(path, start, args, deadlineDocker)
