@@ -5,6 +5,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadApp, walk, buttons, buttonStarting, click, submit, section } from './harness.mjs';
 import { SAM, AVA, LEO, MOW_LAWN, READ_CHAPTER, WATER_PLANTS } from './fixtures/age_range.mjs';
+import { approval, member } from './fixtures/dev-wire.mjs';
 import {
   setup, env, srv, calls, signedOut, H, HP, approvedMember, quest, stored, err, text, becomeAnn, becomeBen, backToAdmin,
   ageHousehold, alerts, become, field, noInlineStyle, unlockAdmin,
@@ -74,7 +75,7 @@ const sharedQuest = () => quest({
 });
 
 async function becomeCat() {
-  srv.extra[`POST ${HP}/family-members/m-c/verify`] = () => [204, null];
+  srv.extra[`POST ${HP}/family-members/m-c/verify`] = () => [200, member(srv.members.find((m) => m.id === 'm-c'))];
   await click(buttons(env.$app, 'Switch member')[0]);
   await click(buttonStarting(env.$app, 'Cat'));
 }
@@ -390,7 +391,7 @@ test('sharing CLM-10: a shared completion is one approval item naming every memb
   srv.pending = () => [200, { items }];
   srv.extra[`POST ${HP}/quest-completions/c1/approve`] = () => {
     items = [];
-    return [200, { completion: { id: 'c1', status: 'approved' }, member: approvedMember(srv.members[0]), combo_bonuses: [{ combo_id: 'k1', name: 'Tidy', bonus_points: 5 }] }];
+    return [200, approval({ completion: { id: 'c1', status: 'approved', done_at: '2025-01-03T00:00:00Z', member_ids: ['m-a', 'm-b'] }, member: approvedMember(srv.members[0]), combo_bonuses: [{ combo_id: 'k1', name: 'Tidy', bonus_points: 5 }] })];
   };
   await loadApp();
   await unlockAdmin('9999');

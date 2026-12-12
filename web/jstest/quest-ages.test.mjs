@@ -9,6 +9,7 @@ import {
   MIN_ABOVE_MAX, RANGE_422, ageQuest,
 } from './fixtures/age_range.mjs';
 import { readFileSync } from 'node:fs';
+import { redemption, time } from './fixtures/dev-wire.mjs';
 import {
   setup, env, srv, calls, signedOut, H, HP, REFRESH_KEY, quest, stored, err, routes, text, backToAdmin,
   ageHousehold, become, field, noInlineStyle, openTab, unlockAdmin,
@@ -364,14 +365,15 @@ test('CLM-17: approvals card lists pending reward requests with member name, des
   srv.pending = () => [200, { items: completions }];
   srv.pendingRewards = () => [200, { items: redemptions }];
 
-  srv.extra[`POST ${HP}/reward-redemptions/red-1/approve`] = () => {
-    redemptions = redemptions.filter((r) => r.id !== 'red-1');
-    return [200, { redemption: { id: 'red-1', status: 'approved' } }];
+  const decide = (status) => {
+    const [{ member_name, ...row }] = redemptions;
+    redemptions = [];
+    return redemption({ ...row, status, decided_at: time });
   };
-  srv.extra[`POST ${HP}/reward-redemptions/red-1/reject`] = () => {
-    redemptions = redemptions.filter((r) => r.id !== 'red-1');
-    return [200, { redemption: { id: 'red-1', status: 'rejected' } }];
-  };
+  srv.extra[`POST ${HP}/reward-redemptions/red-1/approve`] = () => [200, {
+    redemption: decide('approved'), member: { id: 'm-sam', name: 'Sam', points: 0, has_pin: true },
+  }];
+  srv.extra[`POST ${HP}/reward-redemptions/red-1/reject`] = () => [200, { redemption: decide('rejected') }];
 
   await loadApp();
   await unlockAdmin('9999');

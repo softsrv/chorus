@@ -11,7 +11,10 @@ export const questFields = {
   claim_expires_at: null, for_member_id: null, event_start_date: null, event_end_date: null, event_state: 'none',
   event_done: false, member_stars: [], streak_bonus: 0, word: null, word_of_the_day: false,
 };
-export const pending = (over) => ({ members: [], teamwork_bonus: 0, word: null, ...over });
+export const pending = (over) => ({
+  teamwork_bonus: 0, word: null, ...over,
+  members: (over.members ?? []).map((m) => ({ teamwork_bonus: over.teamwork_bonus ?? 0, ...m })),
+});
 export const completion = (over) => ({ quest_id: 'q1', member_id: 'm-a', done_at: time, ...over });
 export const approval = (over) => ({ members: [], streak_bonus: 0, streak_count: 0, combo_bonuses: [], ...over, completion: completion(over.completion) });
 export const redemption = (over) => ({ reward_id: null, requested_at: time, decided_at: null, ...over });

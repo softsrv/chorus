@@ -10,7 +10,8 @@ import {
   installBrowser, loadApp, settle, walk, buttons, click, submit,
 } from './harness.mjs';
 import { installTypedFetch, typedRoutes } from './typed-fetch.mjs';
-import { household, member, tokens } from './fixtures/dev-wire.mjs';
+import { household, member, time, tokens } from './fixtures/dev-wire.mjs';
+import { quest } from './quests-fixture.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -271,10 +272,10 @@ for (const code of ['wrong_pin', 'admin_pin_required']) {
       const HB = 'h2';
       const BP = `/households/${HB}`;
       const real = routes['GET /households'];
-      routes['GET /households'] = () => [200, { items: [...real()[1].items, { id: HB, name: 'Work', timezone: 'UTC', role: 'admin' }] }];
+      routes['GET /households'] = () => [200, { items: [...real()[1].items, household({ id: HB, name: 'Work', timezone: 'UTC', role: 'admin' })] }];
       routes[`GET ${BP}/admin-pin`] = () => [200, { set: bHasPin }];
       routes[`POST ${BP}/admin-pin/verify`] = (q) => (q.body.pin === '9999' ? [200, {}] : err(403, 'wrong_pin', 'Wrong PIN.'));
-      routes[`GET ${BP}/family-members`] = () => [200, { items: [{ id: 'm-bo', household_id: HB, name: 'Bo', has_pin: false, points: 0 }] }];
+      routes[`GET ${BP}/family-members`] = () => [200, { items: [member({ id: 'm-bo', household_id: HB, name: 'Bo', has_pin: false, points: 0 })] }];
       routes[`GET ${BP}/family-members/birthdays`] = () => [200, { items: [] }];
       routes[`GET ${BP}/vacations`] = () => [200, { items: [] }];
       routes[`POST ${BP}/vacations`] = (q) => [201, vacation('vb', q.body.start_date, q.body.end_date, q.body.member_ids)];
@@ -338,14 +339,15 @@ const memberWrites = {
 for (const [name, write] of Object.entries(memberWrites)) {
   test(`vacations 2.4: a member ${name} succeeding after a vacations refusal locked the tab leaves the unlock form`, async () => {
     await openUnlockedFamily();
-    routes[`GET ${HP}/quests`] = () => [200, { items: [{ id: 'q1', name: 'Dishes' }], next_offset: null }];
-    routes[`GET ${HP}/quest-schedules`] = () => [200, { items: [{ id: 's1', quest_id: 'q1', quest_name: 'Dishes', member_id: 'm-maya', start_date: '2026-12-01', repeat: false }] }];
+    const schedule = { id: 's1', quest_id: 'q1', quest_name: 'Dishes', member_id: 'm-maya', member_name: 'Maya', start_date: '2026-12-01', repeat: false, created_at: time };
+    routes[`GET ${HP}/quests`] = () => [200, { items: [quest({ name: 'Dishes' })], next_offset: null }];
+    routes[`GET ${HP}/quest-schedules`] = () => [200, { items: [schedule] }];
     for (const leaf of ['points-history', 'reward-history', 'upcoming-quests']) {
       routes[`GET ${HP}/family-members/m-maya/${leaf}`] = () => [200, { items: [] }];
     }
-    routes[`POST ${HP}/quest-schedules`] = () => [201, {}];
+    routes[`POST ${HP}/quest-schedules`] = ({ body }) => [201, { ...schedule, id: 's-new', start_date: body.date, repeat: body.repeat }];
     routes[`DELETE ${HP}/quest-schedules/s1`] = () => [204, null];
-    routes[`POST ${HP}/family-members/m-maya/points-adjustments`] = () => [200, { ...MEMBERS[0], points: 5 }];
+    routes[`POST ${HP}/family-members/m-maya/points-adjustments`] = () => [200, member({ ...MEMBERS[0], points: 5 })];
 
     const get = holdRequest('GET', `${HP}/vacations`);
     await addVacation(); // the post-Add vacations read is in flight, held

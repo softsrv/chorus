@@ -7,7 +7,7 @@ import {
   installBrowser, settle, walk, buttons, buttonStarting, click, submit,
 } from './harness.mjs';
 import { installTypedFetch, typedRoutes } from './typed-fetch.mjs';
-import { household, member, pending, questFields, tokens } from './fixtures/dev-wire.mjs';
+import { household, member, pending, questFields, redemption, tokens } from './fixtures/dev-wire.mjs';
 import { MEMBERS } from './fixtures/age_range.mjs';
 
 export const H = 'h1';
@@ -60,7 +60,10 @@ export function routes() {
       const [status, body] = srv.pending(r);
       return [status, status === 200 ? { items: body.items.map(pending) } : body];
     },
-    [`GET ${HP}/reward-redemptions/pending`]: (r) => (srv.pendingRewards ? srv.pendingRewards(r) : [200, { items: [] }]),
+    [`GET ${HP}/reward-redemptions/pending`]: (r) => {
+      const [status, body] = srv.pendingRewards ? srv.pendingRewards(r) : [200, { items: [] }];
+      return [status, status === 200 ? { items: body.items.map(redemption) } : body];
+    },
     // Any member's history reads, unless a test registers its own.
     [`GET ${HP}/family-members/{memberID}/points-history`]: (req) => (srv.pointsHistory ? srv.pointsHistory(req) : [200, { items: srv.history || [] }]),
     [`GET ${HP}/family-members/{memberID}/reward-history`]: (req) => (srv.rewardHistory ? srv.rewardHistory(req) : [200, { items: [] }]),

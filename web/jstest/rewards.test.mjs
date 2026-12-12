@@ -47,7 +47,7 @@ function routes() {
     })],
     'GET /households': () => [200, { items: [household({ id: H, name: 'Home', timezone: 'UTC', role: 'admin' })] }],
     [`GET ${HP}/admin-pin`]: () => [200, { set: srv.adminPinSet }],
-    [`POST ${HP}/admin-pin/verify`]: (r) => (r.body.pin === srv.adminPin ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.')),
+    [`POST ${HP}/admin-pin/verify`]: (r) => (r.body.pin === srv.adminPin ? [200, {}] : err(403, 'wrong_pin', 'Wrong PIN.')),
     [`GET ${HP}/quests`]: () => [200, { items: [], next_offset: null }],
     'GET /quest-library': () => [200, { items: [] }],
     [`GET ${HP}/family-members`]: () => [200, { items: srv.members.map(member) }],
@@ -55,7 +55,7 @@ function routes() {
     [`POST ${HP}/family-members/m-sam/verify`]: (r) => (r.body.pin === '1234' ? [200, member(srv.members.find((m) => m.id === 'm-sam'))] : err(403, 'wrong_pin', 'Wrong PIN.')),
     [`GET ${HP}/quests/pending`]: () => [200, { items: [] }],
     [`GET ${HP}/reward-redemptions/pending`]: (r) => (srv.pendingRewards ? srv.pendingRewards(r) : [200, { items: [] }]),
-    [`GET ${HP}/rewards`]: () => [200, { items: srv.rewards }],
+    [`GET ${HP}/rewards`]: () => [200, { items: srv.rewards.map(reward) }],
     'GET /reward-library': () => [200, { items: LIBRARY }],
     [`POST ${HP}/rewards`]: (r) => {
       const created = reward({ id: `r${srv.rewards.length + 1}`, ...r.body });
@@ -76,7 +76,11 @@ function routes() {
     },
     // Any member's pending redemptions and any reward's redeem, unless a test registers its own.
     [`GET ${HP}/family-members/{memberID}/reward-redemptions/pending`]: (req) => (srv.memberPendingRewards ? srv.memberPendingRewards(req) : [200, { items: srv.pendingRedemptions || [] }]),
-    [`POST ${HP}/rewards/{rewardID}/redeem`]: (req) => (srv.redeem ? srv.redeem(req) : [201, { id: 'red-1', reward_id: req.path.split('/')[4], status: 'pending' }]),
+    [`POST ${HP}/rewards/{rewardID}/redeem`]: (req) => {
+      const item = srv.rewards.find((r) => r.id === req.path.split('/').at(-2));
+      return item ? [201, redemption({ id: 'red-1', reward_id: item.id, member_id: req.body.member_id, description: item.description, cost: item.cost, status: 'pending' })]
+        : err(404, 'not_found', 'Not found.');
+    },
   };
 }
 
