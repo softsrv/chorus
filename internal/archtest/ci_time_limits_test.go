@@ -230,6 +230,13 @@ func TestCITimeLimits(t *testing.T) {
 	if err := deadlineCheckSources(root, paths, docs); err != nil {
 		t.Fatal(err)
 	}
+	makefile, err := os.ReadFile(filepath.Join(root, "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deadlineServicesUp("Makefile", string(makefile)); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestCITimeLimitsBudget(t *testing.T) {

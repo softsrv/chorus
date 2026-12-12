@@ -36,6 +36,7 @@ Deploying untested images or pushing container images prior to test completion r
    - The budget counts the longest dependency chain of declared job limits through `ci`, including reusable callees. It does not count runner queues, approvals, or post-gate image publication and deployment.
    - Each runnable workflow job declares a timeout of 1–25 minutes. A local reusable-workflow caller has no timeout of its own; its callee jobs supply the limits.
    - Curl downloads declare a literal total timeout of 1–120 seconds and a literal connect timeout of 1–10 seconds, no greater than the total. The source guard accounts for literal curl, wget, and `YQ_CURL` occurrences in workflows and tracked action manifests, Dockerfiles, Makefiles, and shell scripts. Wget and unclassified occurrences are rejected, including in bindings.
+   - `make services-up` sets a 60-second readiness timeout. In covered sources, Compose `up --wait` must set one literal `--wait-timeout` of 1–60 seconds on the same command.
    - The source guard excludes Docker Compose service healthchecks and Air's live-reload command. It does not resolve command names assembled at runtime, `PATH` resolution, ambient overrides, or generated code.
 
 ## Consequences
@@ -48,8 +49,7 @@ For undoing a deployed release, see [Rolling back](../../README.md#rolling-back)
 
 ## Enforced by
 
-- `internal/archtest/ci_time_limits_test.go`: `TestCITimeLimits` checks workflow job limits, reusable callees, and the required gate's dependency-chain budget.
-
+- `internal/archtest/ci_time_limits_test.go`: `TestCITimeLimits` checks workflow job limits, reusable callees, the required gate's dependency-chain budget, downloader deadlines, and Compose readiness waits.
 - `internal/archtest/rollback_doc_test.go`: `TestRollbackDocDeclared` checks the rollback procedure against the production deploy declarations and approved command forms.
 - `.github/workflows/ci.yml`: check jobs `lint`, `go-lint` (`Go lint` step, with a 10-minute timeout), `unit`, `integration`, `systest`; the `ci` gate job (required status check, passes only if every check job succeeds); `docker-build-push` (needs `ci`); `docker-build-only`
 - `.github/workflows/ci.yml`: report-only job `main-review-policy` runs `.github/scripts/main-review-policy.mjs` to compare the documented approval count, code-owner review requirement, and whether required reviewers are configured with the active pull-request rules returned by GitHub's branch-rules API for `main`. It reports drift or an inability to verify those rules. It does not verify classic branch protection or required status checks, and its result does not gate merges or shipping.

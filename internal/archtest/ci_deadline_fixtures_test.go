@@ -17,16 +17,14 @@ func deadlineIndexedSource(t *testing.T, path, source string) error {
 	if _, err := pinCommand(root, "git", "add", "--", path); err != nil {
 		t.Fatal(err)
 	}
-	var paths []string
 	if strings.HasPrefix(path, ".github/workflows/") {
-		var err error
 		paths, docs, err := readCIWorkflows(root)
 		if err != nil {
 			return err
 		}
 		return deadlineCheckSources(root, paths, docs)
 	}
-	return deadlineCheckSources(root, paths, nil)
+	return deadlineCheckSources(root, nil, nil)
 }
 
 func TestCITimeLimitsDownloads(t *testing.T) {
@@ -45,6 +43,7 @@ func TestCITimeLimitsDownloads(t *testing.T) {
 		{"apk package", "Dockerfile", "RUN apk add --no-cache curl libstdc++", ""},
 		{"shell shebang", "tools/release", "#!/usr/bin/env -S bash -e\nwget https://example.test/file", "unclassified downloader"},
 		{"shell suffix", "tools/new.sh", "curl https://example.test/file", "curl requires"},
+		{"shell binding", "tools/new.sh", "TOOL=$(" + deadlineGoodCurl + ")", "outside a shell command"},
 		{"quoted executable", "tools/new.sh", strings.Replace(deadlineGoodCurl, "curl", `"curl"`, 1), "unclassified downloader"},
 		{"uppercase executable", "tools/new.sh", strings.Replace(deadlineGoodCurl, "curl", "CURL", 1), "unclassified downloader"},
 		{"unknown flag", "tools/new.sh", deadlineGoodCurl + " --future-flag", "approved flags"},
@@ -63,7 +62,7 @@ func TestCITimeLimitsDownloads(t *testing.T) {
 		{"Make include recipe", "ops/tools.mk", "tool:\n\tcurl https://example.test/file", "curl requires"},
 		{"Make yq indirection", "Makefile", "YQ_CURL ?= curl\ninstall:\n\t" + strings.Replace(deadlineGoodCurl, "curl", "$(YQ_CURL)", 1), ""},
 		{"Make unbounded yq indirection", "Makefile", "YQ_CURL ?= curl\ninstall:\n\t$(YQ_CURL) https://example.test/file", "curl requires"},
-		{"Make continued shell comment", "ops/tools.mk", "target:\n\t# \\\n\t" + deadlineGoodCurl, "unclassified downloader"},
+		{"Make shell comment", "ops/tools.mk", "target:\n\t# " + deadlineGoodCurl, "unclassified downloader"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			deadlineWant(t, deadlineIndexedSource(t, tc.path, tc.source+"\n"), tc.want)

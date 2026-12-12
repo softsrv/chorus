@@ -75,6 +75,9 @@ func deadlineBinding(path string, line int, text string) error {
 	if hit := deadlineDownloader.FindString(text); hit != "" {
 		return fmt.Errorf("%s:%d: unclassified downloader occurrence %q outside a shell command", path, line, hit)
 	}
+	if deadlineComposeText.MatchString(text) && deadlineComposeWaitText.MatchString(text) {
+		return fmt.Errorf("%s:%d: unclassified Compose readiness wait outside a shell command", path, line)
+	}
 	return nil
 }
 
@@ -187,11 +190,11 @@ func deadlineMakeSource(path, text string) error {
 			defines--
 		}
 		if defines == 0 && strings.HasPrefix(line, "\t") {
-			recipe := strings.TrimLeft(strings.TrimSpace(line), "@+-")
+			recipe := strings.TrimLeft(strings.TrimLeft(line, "\t "), "@+-")
 			if err := deadlineShell(path, start, recipe, deadlineMake); err != nil {
 				return err
 			}
-		} else if !(path == "Makefile" && trimmed == "YQ_CURL ?= curl") {
+		} else if path != "Makefile" || trimmed != "YQ_CURL ?= curl" {
 			if err := deadlineBinding(path, start, line); err != nil {
 				return err
 			}
@@ -212,7 +215,7 @@ const (
 var deadlineActionsExpr = regexp.MustCompile(`\$\{\{[^\n]*?\}\}`)
 
 func deadlineCandidate(source string) bool {
-	return deadlineDownloader.MatchString(source)
+	return deadlineDownloader.MatchString(source) || deadlineComposeText.MatchString(source) || deadlineComposeWaitText.MatchString(source)
 }
 
 func deadlineShell(path string, line int, source string, dialect deadlineDialect) error {
@@ -244,10 +247,24 @@ func deadlineShell(path string, line int, source string, dialect deadlineDialect
 	var callErr error
 	syntax.Walk(program, func(node syntax.Node) bool {
 		call, ok := node.(*syntax.CallExpr)
-		if !ok || len(call.Args) == 0 || callErr != nil {
+		if !ok || callErr != nil {
 			return callErr == nil
 		}
+		for _, binding := range call.Assigns {
+			text := source[binding.Pos().Offset():binding.End().Offset()]
+			if err := deadlineBinding(path, line+int(binding.Pos().Line())-1, text); err != nil {
+				callErr = err
+				return false
+			}
+		}
+		if len(call.Args) == 0 {
+			return true
+		}
 		head := deadlineRawWord(source, call.Args[0])
+		if err := deadlineCompose(source, call); err != nil {
+			callErr = fmt.Errorf("%s:%d: %w", path, line+int(call.Pos().Line())-1, err)
+			return false
+		}
 		switch {
 		case head == "curl" || (dialect == deadlineMake && path == "Makefile" && head == "$(YQ_CURL)"):
 			if !deadlineCurl(source, call) {

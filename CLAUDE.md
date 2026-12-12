@@ -56,7 +56,7 @@ Local stack (`docker-compose.yml`): the app runs in the `app` container (dev ima
 
 ## CI deadlines
 
-`TestCITimeLimits` checks workflow job deadlines and the required `ci` dependency-chain budget owned by [ADR 0004](docs/adr/0004-ci-and-image-pipeline.md#decision). It also checks literal downloader occurrences in workflows and tracked action manifests, Dockerfiles, Makefiles, and shell scripts. The source check does not resolve generated commands, executable selection through `PATH`, or ambient overrides; Docker Compose service healthchecks and Air's live-reload command are outside its scope.
+`TestCITimeLimits` checks workflow job deadlines and the required `ci` dependency-chain budget owned by [ADR 0004](docs/adr/0004-ci-and-image-pipeline.md#decision). It also checks literal downloader occurrences and Compose `up --wait` timeouts in workflows and tracked action manifests, Dockerfiles, Makefiles, and shell scripts. `make services-up` uses a 60-second readiness timeout. The source check does not resolve generated commands, executable selection through `PATH`, or ambient overrides; Docker Compose service healthchecks and Air's live-reload command are outside its scope.
 
 ## Go loop budgets
 

@@ -26,7 +26,7 @@ dev: services-up migrate-up tailwind
 
 # Postgres + smtp4dev only (the app container is started by dev/run).
 services-up:
-	docker compose up -d --wait postgres smtp4dev
+	docker compose up -d --wait --wait-timeout 60 postgres smtp4dev
 
 services-down:
 	docker compose down
