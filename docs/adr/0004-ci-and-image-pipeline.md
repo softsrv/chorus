@@ -31,6 +31,11 @@ Deploying untested images or pushing container images prior to test completion r
    - GitHub review policy for `main`: 0 required approving reviews; code-owner review not required; no configured required reviewers.
    - QB's review and final check, and the person's decision to merge, are project process, not GitHub approval gates.
 
+5. **Deadlines:**
+   - Required `ci` gate budget: 30 minutes.
+   - The budget counts the longest dependency chain of declared job limits through `ci`, including reusable callees. It does not count runner queues, approvals, or post-gate image publication and deployment.
+   - Each runnable workflow job declares a timeout of 1–25 minutes. A local reusable-workflow caller has no timeout of its own; its callee jobs supply the limits.
+
 ## Consequences
 
 - Defective container images cannot be pushed to the registry.
@@ -40,6 +45,8 @@ Deploying untested images or pushing container images prior to test completion r
 For undoing a deployed release, see [Rolling back](../../README.md#rolling-back).
 
 ## Enforced by
+
+- `internal/archtest/ci_time_limits_test.go`: `TestCITimeLimits` checks workflow job limits, reusable callees, and the required gate's dependency-chain budget.
 
 - `internal/archtest/rollback_doc_test.go`: `TestRollbackDocDeclared` checks the rollback procedure against the production deploy declarations and approved command forms.
 - `.github/workflows/ci.yml`: check jobs `lint`, `go-lint` (`Go lint` step, with a 10-minute timeout), `unit`, `integration`, `systest`; the `ci` gate job (required status check, passes only if every check job succeeds); `docker-build-push` (needs `ci`); `docker-build-only`
