@@ -3,11 +3,15 @@ package http
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/softsrv/chorus/internal/http/handlers"
+	"github.com/softsrv/chorus/internal/http/respond"
 )
 
 // newRouterPanic builds the router with table and returns what it panicked
@@ -104,5 +108,33 @@ func TestCheckRoutes(t *testing.T) {
 				t.Errorf("checkRoutes = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A RouteHook sees each API route request once, with the pattern it was
+// registered under, the status it answered and the types the handler decoded
+// and wrote; the /api/ fallback is not a route and is not observed.
+func TestRouteHookObservesTypes(t *testing.T) {
+	t.Parallel()
+	var seen []RouteObservation
+	reg := newRouteRegistry(func(o RouteObservation) { seen = append(seen, o) })
+	reg.HandleFunc("POST /api/v1/x", func(w http.ResponseWriter, r *http.Request) {
+		respond.TraceDecoded(r.Context(), &struct{ A int }{})
+		respond.JSON(r.Context(), w, http.StatusAccepted, map[string]string{"a": "b"})
+	})
+	reg.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })
+
+	for _, target := range []string{"/api/v1/x", "/api/v1/nope"} {
+		method := http.MethodPost
+		reg.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(method, target, nil))
+	}
+	if len(seen) != 1 {
+		t.Fatalf("observations = %+v, want exactly the one route request", seen)
+	}
+	got := seen[0]
+	if got.Pattern != "POST /api/v1/x" || got.Status != http.StatusAccepted ||
+		len(got.Decoded) != 1 || got.Decoded[0] != reflect.TypeFor[struct{ A int }]() ||
+		len(got.Wrote) != 1 || got.Wrote[0] != reflect.TypeFor[map[string]string]() {
+		t.Errorf("observation = %+v, want POST /api/v1/x, 202, decoded struct{A int}, wrote map[string]string", got)
 	}
 }

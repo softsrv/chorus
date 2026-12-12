@@ -43,6 +43,10 @@ type RouterConfig struct {
 	TrustedProxyCount int
 	PINRateLimit      int // requests per 10min window (0 = default 120)
 
+	// RouteHook, when set, is called once per API route request, after the
+	// handler returns, with the types it decoded and wrote. Tests set it.
+	RouteHook func(RouteObservation)
+
 	// routeTable is the table the API routes are checked against; nil = handlers.APIRoutes. Tests set it.
 	routeTable []handlers.RouteTypes
 }
@@ -51,7 +55,7 @@ type RouterConfig struct {
 // ctx controls the lifetime of background goroutines (rate-limiter sweepers); it
 // should be cancelled during application shutdown after the HTTP server drains.
 func NewRouter(ctx context.Context, cfg RouterConfig) http.Handler {
-	api := newRouteRegistry()
+	api := newRouteRegistry(cfg.RouteHook)
 
 	// ── Handlers ──────────────────────────────────────────────────────────────
 	authH := handlers.NewAuthHandler(cfg.AuthSvc, cfg.TrustedProxyCount)

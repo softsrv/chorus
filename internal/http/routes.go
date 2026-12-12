@@ -3,11 +3,49 @@ package http
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/softsrv/chorus/internal/http/handlers"
+	"github.com/softsrv/chorus/internal/http/respond"
 )
+
+// RouteObservation is what RouterConfig.RouteHook sees of one API request:
+// the route's registered pattern (the key of its handlers.APIRoutes row), the
+// status it answered, and the wire types it decoded and wrote (success
+// bodies only).
+type RouteObservation struct {
+	Pattern string
+	Status  int
+	Decoded []reflect.Type
+	Wrote   []reflect.Type
+}
+
+// statusRecorder remembers the status a handler wrote.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+// Unwrap lets http.ResponseController reach the real writer.
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// observed serves next with a respond.Trace on the request and reports what
+// it recorded to hook once next returns.
+func observed(pattern string, hook func(RouteObservation), next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		trace := &respond.Trace{}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r.WithContext(respond.WithTrace(r.Context(), trace)))
+		hook(RouteObservation{Pattern: pattern, Status: rec.status, Decoded: trace.Decoded(), Wrote: trace.Wrote()})
+	})
+}
 
 // apiMount is the methodless fallback the API mux registers; it is not a route.
 const apiMount = "/api/"
@@ -18,14 +56,18 @@ const apiMount = "/api/"
 type routeRegistry struct {
 	mux      *http.ServeMux
 	patterns []string
+	hook     func(RouteObservation) // nil = routes are not observed
 }
 
-func newRouteRegistry() *routeRegistry {
-	return &routeRegistry{mux: http.NewServeMux()}
+func newRouteRegistry(hook func(RouteObservation)) *routeRegistry {
+	return &routeRegistry{mux: http.NewServeMux(), hook: hook}
 }
 
 // Handle registers h for pattern, as ServeMux.Handle does.
 func (r *routeRegistry) Handle(pattern string, h http.Handler) {
+	if r.hook != nil && pattern != apiMount {
+		h = observed(pattern, r.hook, h)
+	}
 	r.mux.Handle(pattern, h)
 	r.patterns = append(r.patterns, pattern)
 }
