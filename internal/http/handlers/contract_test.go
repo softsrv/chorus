@@ -166,7 +166,12 @@ func renderAPIContract(fields []string) ([]byte, error) {
 		}
 		module = fmt.Appendf(module, "export const %s = %s;\n", export.name, value)
 	}
-	return module, nil
+	// Last, so the exports above stay where and as they were.
+	routes, err := renderAPIRoutes(APIRoutes)
+	if err != nil {
+		return nil, err
+	}
+	return append(module, routes...), nil
 }
 
 func appendLimitsExport(module []byte, values map[string]int) ([]byte, error) {

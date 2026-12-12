@@ -51,6 +51,13 @@ type authConfigJSON struct {
 	PasswordMinBytes int    `json:"password_min_bytes"`
 }
 
+// googleSignInRequest is the POST /auth/google body.
+type googleSignInRequest struct {
+	IDToken    string `json:"id_token"`
+	DeviceName string `json:"device_name"`
+	Timezone   string `json:"timezone"`
+}
+
 // AuthConfig publishes the password minimum and optional Google features
 // before anyone is signed in.
 func (h *GoogleHandler) AuthConfig(w http.ResponseWriter, r *http.Request) {
@@ -73,11 +80,7 @@ func (h *GoogleHandler) GoogleSignIn(w http.ResponseWriter, r *http.Request) {
 		notFound(w, r)
 		return
 	}
-	var req struct {
-		IDToken    string `json:"id_token"`
-		DeviceName string `json:"device_name"`
-		Timezone   string `json:"timezone"`
-	}
+	var req googleSignInRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}

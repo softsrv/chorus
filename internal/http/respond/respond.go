@@ -29,6 +29,7 @@ type ErrorDetail struct {
 
 // JSON writes v as a JSON response with the given status code.
 func JSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
+	wrote(ctx, status, v)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {

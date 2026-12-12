@@ -35,7 +35,9 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 // parseJSON is decodeJSON without the response: it returns nil when the body
 // was decoded into dst, else the function that writes the error response. A
 // handler that must authorize the caller before it reveals anything about the
-// body holds the function until the gate has passed.
+// body holds the function until the gate has passed. A body decoded into dst
+// is recorded in the request's respond.Trace, if it has one; a rejected body
+// records nothing.
 func parseJSON(r *http.Request, dst any) func(http.ResponseWriter) {
 	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mt != "application/json" {
@@ -54,6 +56,7 @@ func parseJSON(r *http.Request, dst any) func(http.ResponseWriter) {
 			respond.Error(r.Context(), w, http.StatusBadRequest, "invalid_json", "Request body must contain a single JSON object.")
 		}
 	}
+	respond.TraceDecoded(r.Context(), dst)
 	return nil
 }
 
