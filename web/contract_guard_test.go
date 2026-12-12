@@ -183,6 +183,24 @@ func apiExportEntry(export, line string) (key, value string, err error) {
 	return key, value, nil
 }
 
+// decodeWholeJSON decodes value as exactly one JSON value into v: anything
+// but whitespace after it (an extra ] or }, a second value) is an error.
+// Decoder.More is no such check: it reports false at a closing bracket or
+// brace as well as at the end of the input.
+func decodeWholeJSON(value string, v any, disallowUnknown bool) error {
+	decoder := json.NewDecoder(strings.NewReader(value))
+	if disallowUnknown {
+		decoder.DisallowUnknownFields()
+	}
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	if rest := strings.TrimSpace(value[decoder.InputOffset():]); rest != "" {
+		return fmt.Errorf("unexpected %q after the JSON value", rest)
+	}
+	return nil
+}
+
 // browserAPITypes reads API_TYPES: one `"Name": {"key":"kind",...},` line per
 // type, the field kinds keyed by spelling with an optional ? cut. The body,
 // field-spelling and required-key checks all read types through it.
@@ -233,9 +251,8 @@ func apiRoutes(src string) (map[string]apiRoute, error) {
 			return nil, fmt.Errorf("API_ROUTES lists %q twice", key)
 		}
 		var decoded struct{ Request, Response *string }
-		decoder := json.NewDecoder(strings.NewReader(value))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&decoded); err != nil || decoder.More() || decoded.Request == nil && !strings.Contains(value, `"request":null`) || decoded.Response == nil && !strings.Contains(value, `"response":null`) {
+		err = decodeWholeJSON(value, &decoded, true)
+		if err != nil || decoded.Request == nil && !strings.Contains(value, `"request":null`) || decoded.Response == nil && !strings.Contains(value, `"response":null`) {
 			return nil, fmt.Errorf("API_ROUTES %s: want {\"request\":T,\"response\":T}, got %s (%v)", key, value, err)
 		}
 		route := apiRoute{}
@@ -280,8 +297,7 @@ func apiRequired(src string, types map[string][]string) (map[string][]string, er
 			return nil, fmt.Errorf("API_REQUIRED type %s is not in API_TYPES", name)
 		}
 		var decoded []string
-		decoder := json.NewDecoder(strings.NewReader(value))
-		if err := decoder.Decode(&decoded); err != nil || decoder.More() || decoded == nil {
+		if err := decodeWholeJSON(value, &decoded, false); err != nil || decoded == nil {
 			return nil, fmt.Errorf("API_REQUIRED type %s: want a JSON array of keys, got %s (%v)", name, value, err)
 		}
 		for _, key := range decoded {
@@ -385,6 +401,12 @@ func TestBrowserContractReadersRejectMalformedExports(t *testing.T) {
 		{"required line not an entry", strings.Replace(good, `"T": ["a"]`, `T: ["a"]`, 1), "not one entry"},
 		{"required not an array", strings.Replace(good, `["a"]`, `"a"`, 1), "JSON array"},
 		{"required with trailing text", strings.Replace(good, `["a"],`, `["a"] x,`, 1), "JSON array"},
+		{"required with an extra closing bracket", strings.Replace(good, `["a"],`, `["a"]],`, 1), "JSON array"},
+		{"required with an extra closing brace", strings.Replace(good, `["a"],`, `["a"]},`, 1), "JSON array"},
+		{"required with a second value", strings.Replace(good, `["a"],`, `["a"] [],`, 1), "JSON array"},
+		{"route with an extra closing brace", strings.Replace(good, `"response":null},`, `"response":null}},`, 1), "want"},
+		{"route with an extra closing bracket", strings.Replace(good, `"response":null},`, `"response":null}],`, 1), "want"},
+		{"route with a second value", strings.Replace(good, `"response":null},`, `"response":null} {},`, 1), "want"},
 		{"required null", strings.Replace(good, `["a"]`, `null`, 1), "JSON array"},
 		{"required key not in its type", strings.Replace(good, `["a"]`, `["a","zz"]`, 1), `requires "zz"`},
 		{"required key only an optional spelling", strings.Replace(good, `["a"]`, `["a","b?"]`, 1), `requires "b?"`},
