@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func readStatic(t *testing.T, name string) string {
@@ -20,21 +21,53 @@ func readStatic(t *testing.T, name string) string {
 	return string(data)
 }
 
-// clientJS is every js/*.js file the page can load, by name.
-func clientJS(t *testing.T) map[string]string {
-	t.Helper()
-	names, err := fs.Glob(Static(false), "js/*.js")
-	if err != nil || len(names) == 0 {
-		t.Fatalf("list js/*.js: %v (%d files)", err, len(names))
+// clientJSFiles is every file under fsys's js/ tree that is served as
+// JavaScript (nested folders and .mjs included), keyed js/<path>. It is an
+// error when there are none or js/app.js is missing.
+func clientJSFiles(fsys fs.FS) (map[string]string, error) {
+	out, err := servedJSFiles(fsys, "js")
+	if err != nil {
+		return nil, fmt.Errorf("list js/** served as JavaScript: %w", err)
 	}
-	out := make(map[string]string, len(names))
-	for _, name := range names {
-		out[name] = readStatic(t, name)
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no js/** files served as JavaScript")
 	}
 	if _, ok := out["js/app.js"]; !ok {
-		t.Fatal("js/app.js missing from the client files")
+		return nil, fmt.Errorf("js/app.js missing from the client files")
+	}
+	return out, nil
+}
+
+// clientJS is every file the page can load from js/, by name.
+func clientJS(t *testing.T) map[string]string {
+	t.Helper()
+	out, err := clientJSFiles(Static(false))
+	if err != nil {
+		t.Fatal(err)
 	}
 	return out
+}
+
+func TestClientJSFiles(t *testing.T) {
+	good := fstest.MapFS{
+		"js/app.js":      {Data: []byte("a")},
+		"js/deep/x.mjs":  {Data: []byte("x")},
+		"js/data.json":   {Data: []byte("{}")},
+		"css/outside.js": {Data: []byte("o")},
+	}
+	got, err := clientJSFiles(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got["js/app.js"] != "a" || got["js/deep/x.mjs"] != "x" {
+		t.Errorf("clientJSFiles = %v, want js/app.js and js/deep/x.mjs only", got)
+	}
+	if _, err := clientJSFiles(fstest.MapFS{"js/data.json": {Data: []byte("{}")}}); err == nil {
+		t.Error("expected an error when no file is served as JavaScript")
+	}
+	if _, err := clientJSFiles(fstest.MapFS{"js/other.js": {Data: []byte("o")}}); err == nil {
+		t.Error("expected an error when js/app.js is missing")
+	}
 }
 
 // allClientJS is all client JS concatenated in name order, for checks that
@@ -466,8 +499,16 @@ func TestClientJS_ImportGraph(t *testing.T) {
 			t.Error("expected detector to flag an exported let")
 		}
 	})
+	// The graph is keyed by base name, so it reads the flat top-level modules;
+	// nested files would collide by base name. The export rule reads every module.
 	files := clientJS(t)
-	g := importGraph(files)
+	top := map[string]string{}
+	for name, src := range files {
+		if path.Dir(name) == "js" {
+			top[name] = src
+		}
+	}
+	g := importGraph(top)
 	for _, mod := range []string{"app.js", "state.js", "dom.js", "household.js", "auth.js", "quests.js", "rewards.js", "family.js", "events.js", "account.js"} {
 		if _, ok := g[mod]; !ok {
 			t.Errorf("expected client module js/%s", mod)

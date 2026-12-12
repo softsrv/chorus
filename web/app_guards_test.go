@@ -26,12 +26,13 @@ func readApp(t *testing.T, name string) string {
 	return string(data)
 }
 
-// appJSFiles reads every file under js/ in fsys that the app serves as
-// JavaScript, nested directories included (the router serves all of /js/),
-// keyed by its path from the root.
-func appJSFiles(fsys fs.FS) (map[string]string, error) {
+// servedJSFiles reads every file under root in fsys that the file server
+// would serve as JavaScript (by MIME type, so .mjs counts and .json, .css and
+// .txt do not), at any depth, keyed by its full path from the fs root. It is
+// the one walk every JS guard selects files with.
+func servedJSFiles(fsys fs.FS, root string) (map[string]string, error) {
 	out := map[string]string{}
-	err := fs.WalkDir(fsys, "js", func(name string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, root, func(name string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !servedAsJS(name) {
 			return err
 		}
@@ -48,7 +49,7 @@ func appJSFiles(fsys fs.FS) (map[string]string, error) {
 // appJS is every family-app module under web/app/js, nested ones included.
 func appJS(t *testing.T) map[string]string {
 	t.Helper()
-	out, err := appJSFiles(App(false))
+	out, err := servedJSFiles(App(false), "js")
 	if err != nil || len(out) == 0 {
 		t.Fatalf("list app/js/** served as JavaScript: %v (%d files)", err, len(out))
 	}
@@ -284,9 +285,9 @@ func TestApp_HashRoutesOwnedByNav(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		files, err := appJSFiles(os.DirFS(dir))
+		files, err := servedJSFiles(os.DirFS(dir), "js")
 		if err != nil {
-			t.Fatalf("appJSFiles: %v", err)
+			t.Fatalf("servedJSFiles: %v", err)
 		}
 		got := hashRouteViolations(files)
 		want := []string{"app/js/top.mjs ", "app/js/views/deep/x.js ", "app/js/views/deep/y.mjs ", "app/js/views/nav.js ", "app/js/views/picker.js "}
@@ -519,6 +520,42 @@ func TestShippedJS_NoStarArithmetic(t *testing.T) {
 		sort.Strings(names)
 		for _, name := range names {
 			t.Errorf("%s/%s does star arithmetic %q; stars come from the quest's member_stars", site, name, found[name])
+		}
+	}
+}
+
+// TestServedJSFiles: the shared walk returns every file the server would serve
+// as JavaScript under the given root, at any depth, keyed by its full path.
+func TestServedJSFiles(t *testing.T) {
+	fsys := fstest.MapFS{
+		"js/app.js":           {Data: []byte("a")},
+		"js/deep/er/x.mjs":    {Data: []byte("b")},
+		"js/data.json":        {Data: []byte("{}")},
+		"js/notes.txt":        {Data: []byte("n")},
+		"js/noext":            {Data: []byte("n")},
+		"js/style.css":        {Data: []byte("c")},
+		"css/theme.mjs":       {Data: []byte("t")},
+		"css/nested/more.js":  {Data: []byte("m")},
+		"css/nested/skip.css": {Data: []byte("s")},
+	}
+	for _, tc := range []struct {
+		root string
+		want map[string]string
+	}{
+		{"js", map[string]string{"js/app.js": "a", "js/deep/er/x.mjs": "b"}},
+		{"css", map[string]string{"css/theme.mjs": "t", "css/nested/more.js": "m"}},
+	} {
+		got, err := servedJSFiles(fsys, tc.root)
+		if err != nil {
+			t.Fatalf("servedJSFiles(%q): %v", tc.root, err)
+		}
+		if len(got) != len(tc.want) {
+			t.Errorf("servedJSFiles(%q) = %v, want %v", tc.root, got, tc.want)
+		}
+		for name, src := range tc.want {
+			if got[name] != src {
+				t.Errorf("servedJSFiles(%q)[%q] = %q, want %q", tc.root, name, got[name], src)
+			}
 		}
 	}
 }

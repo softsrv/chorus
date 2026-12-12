@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 const (
@@ -600,17 +601,50 @@ func TestBrowserRoutesMatchNewRouter(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = fs.WalkDir(os.DirFS("."), root, func(file string, d fs.DirEntry, err error) error {
-				if err == nil && !d.IsDir() && path.Ext(file) == ".js" {
-					for _, violation := range read(file).violations(routes, prefix, household) {
-						t.Error(violation)
-					}
-				}
-				return err
-			})
+			problems, err := browserRouteViolationsInFS(os.DirFS("."), root, routes, prefix, household)
 			if err != nil {
 				t.Fatal(err)
 			}
+			for _, violation := range problems {
+				t.Error(violation)
+			}
 		})
+	}
+}
+
+// browserRouteViolationsInFS reads every file under root that is served as
+// JavaScript (nested folders and .mjs included) and returns the API calls whose
+// method and path the router does not serve, each under its path from fsys.
+func browserRouteViolationsInFS(fsys fs.FS, root string, routes map[string]bool, prefix, household string) ([]string, error) {
+	files, err := servedJSFiles(fsys, root)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	var out []string
+	for _, name := range names {
+		out = append(out, newBrowserRouteSource(name, files[name]).violations(routes, prefix, household)...)
+	}
+	return out, nil
+}
+
+func TestBrowserRouteViolationsServedAsJS(t *testing.T) {
+	routes := map[string]bool{"GET /api/v1/ping": true}
+	fsys := fstest.MapFS{
+		"app/js/ok.js":            {Data: []byte("api('GET', '/ping');")},
+		"app/js/deep/er/bad.mjs":  {Data: []byte("api('GET', '/nowhere');")},
+		"app/js/deep/er/bad.txt":  {Data: []byte("api('GET', '/nowhere');")},
+		"app/js/deep/er/bad.json": {Data: []byte("api('GET', '/nowhere');")},
+	}
+	got, err := browserRouteViolationsInFS(fsys, "app/js", routes, "/api/v1", "/households/{id}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !strings.Contains(got[0], "app/js/deep/er/bad.mjs") {
+		t.Errorf("violations = %v, want exactly one naming app/js/deep/er/bad.mjs", got)
 	}
 }

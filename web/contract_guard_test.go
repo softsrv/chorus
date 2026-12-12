@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 const apiFieldModule = "js/contract.gen.js"
@@ -305,6 +306,41 @@ func guardedBrowserAPIField(file, name string, tokens []catchToken, i int) bool 
 	}
 }
 
+// browserAPIFieldProblemsInFS checks every file under root's js/ tree that is
+// served as JavaScript, naming each file name+"/"+path.
+func browserAPIFieldProblemsInFS(name string, root fs.FS, fields map[string]bool) ([]string, error) {
+	files, err := servedJSFiles(root, "js")
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	slices.Sort(paths)
+	var problems []string
+	for _, p := range paths {
+		problems = append(problems, browserAPIFieldProblems(name+"/"+p, files[p], fields)...)
+	}
+	return problems, nil
+}
+
+func TestBrowserAPIFieldsServedAsJS(t *testing.T) {
+	fields := map[string]bool{"user": true}
+	root := fstest.MapFS{
+		"js/planted.mjs": {Data: []byte("x.bad_field_name")},
+		"js/notes.txt":   {Data: []byte("x.bad_field_name")},
+		"js/ok.js":       {Data: []byte("x.user")},
+	}
+	got, err := browserAPIFieldProblemsInFS("app", root, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !strings.HasPrefix(got[0], "app/js/planted.mjs:") {
+		t.Errorf("problems = %v, want exactly one under app/js/planted.mjs", got)
+	}
+}
+
 func TestBrowserAPIFields(t *testing.T) {
 	fields := readBrowserAPIFields(t)
 	if !fields["password_min_bytes"] {
@@ -315,24 +351,12 @@ func TestBrowserAPIFields(t *testing.T) {
 		root fs.FS
 	}{{"app", App(false)}, {"static", Static(false)}} {
 		t.Run(client.name, func(t *testing.T) {
-			err := fs.WalkDir(client.root, "js", func(path string, entry fs.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if entry.IsDir() || !strings.HasSuffix(path, ".js") {
-					return nil
-				}
-				src, err := fs.ReadFile(client.root, path)
-				if err != nil {
-					return err
-				}
-				for _, problem := range browserAPIFieldProblems(client.name+"/"+path, string(src), fields) {
-					t.Error(problem)
-				}
-				return nil
-			})
+			problems, err := browserAPIFieldProblemsInFS(client.name, client.root, fields)
 			if err != nil {
 				t.Fatal(err)
+			}
+			for _, problem := range problems {
+				t.Error(problem)
 			}
 		})
 	}
