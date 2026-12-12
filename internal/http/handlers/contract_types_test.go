@@ -48,6 +48,8 @@ type wireEncoder struct {
 	// A raw field with no entry fails: the encoder never publishes an
 	// untyped field.
 	raw map[string]string
+	// fieldKind optionally supplies an explicit kind for a field; the route encoder leaves it unset.
+	fieldKind func(reflect.Type, reflect.StructField) string
 }
 
 func newWireEncoder() *wireEncoder {
@@ -206,14 +208,19 @@ func (e *wireEncoder) collectFields(t reflect.Type, owner string, out wireStruct
 			return fmt.Errorf("%s: no json tag; the wire name would be the Go name", where)
 		}
 		var kind string
-		var err error
-		if field.Type == rawMessageType {
-			kind, err = e.rawKind(rawOwnerName(t), field.Name, where)
-		} else {
-			kind, err = e.value(field.Type, where)
+		if e.fieldKind != nil {
+			kind = e.fieldKind(t, field)
 		}
-		if err != nil {
-			return err
+		if kind == "" {
+			var err error
+			if field.Type == rawMessageType {
+				kind, err = e.rawKind(rawOwnerName(t), field.Name, where)
+			} else {
+				kind, err = e.value(field.Type, where)
+			}
+			if err != nil {
+				return err
+			}
 		}
 		optional := false
 		for _, opt := range strings.Split(opts, ",") {
