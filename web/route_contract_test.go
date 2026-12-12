@@ -471,7 +471,7 @@ type browserAPICall struct {
 	text             string // the call's source, from its receiver (ctx.admin) to its closing paren
 	args             [][]catchToken
 	resolved         bool
-	indirect         bool // called through .call/.apply/.bind: never resolved, always reported
+	indirect         bool   // called through .call/.apply/.bind: never resolved, always reported
 	method, pathname string // pathname has no query and no /api/v1 prefix
 }
 

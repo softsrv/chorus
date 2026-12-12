@@ -61,7 +61,10 @@ UPDATE_CONTRACT=1 go test ./internal/http/handlers -run '^TestAPIContractFresh$'
 `go test ./web -run '^TestBrowserRoutes'` compares direct `api`, `publicApi`,
 `admin`, `ctx.admin`, `adminRequest`, and `request` calls in both browser
 clients with `NewRouter`'s API mux registrations and its outer `/api/` mount,
-including both refresh calls and the prefixes used at `fetch`. The check
+including both refresh calls and the prefixes used at `fetch`. A helper is read
+whether called plainly or optionally (`publicApi?.(...)`, `ctx?.admin(...)`);
+a call through `.call`, `.apply` or `.bind` is reported as unresolved, never
+skipped. The check
 reports the source location and rejects unresolved methods and paths. Use
 literal methods and written-out endpoint paths, including inside deferred
 callbacks, rather than computing an endpoint suffix from a button action.
@@ -106,7 +109,9 @@ call reader and checks the body against its route's request type in the app's
 - a body may send only keys its type declares, and a literal value must be of
   the declared kind (nested values are not checked);
 - on every branch of a conditional, the body must carry all of the type's
-  required keys (an absent or `undefined` body is an empty one);
+  required keys (an absent or `undefined` body is an empty one, and a key whose
+  value is a literal `undefined` is not sent: `JSON.stringify` drops it, so it
+  neither supplies a required key nor counts as an extra one);
 - a route with no request type takes no body (an absent argument, `undefined`
   or `{}`; `null` is a body);
 - a body sent to a route missing from `API_ROUTES`, or by a call whose method
