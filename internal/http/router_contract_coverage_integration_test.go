@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -68,14 +67,10 @@ func typeName(t reflect.Type) string {
 }
 
 // routeProblems compares every success of every row with the row's types and
-// names each row that was never answered with one. skip names rows this test
-// does not drive, each with its reason.
-func routeProblems(rec *routeRecorder, table []handlers.RouteTypes, skip map[string]string) []string {
+// names each row that was never answered with one. No row is exempt.
+func routeProblems(rec *routeRecorder, table []handlers.RouteTypes) []string {
 	var problems []string
 	for _, row := range table {
-		if _, ok := skip[row.Pattern]; ok {
-			continue
-		}
 		obs := rec.successes(row.Pattern)
 		if len(obs) == 0 {
 			problems = append(problems, fmt.Sprintf("%s: never answered with a success, so its types were not observed", row.Pattern))
@@ -93,37 +88,77 @@ func routeProblems(rec *routeRecorder, table []handlers.RouteTypes, skip map[str
 	return problems
 }
 
-// googleBacked are the rows that need a Google fake (sign-in keys, calendar
-// service, family calendar); this test builds the server without Google.
-var googleBacked = map[string]string{
-	"POST /api/v1/auth/google":                                             "needs the Google sign-in fake",
-	"POST /api/v1/me/google-calendar/connect":                              "needs the Google calendar fake",
-	"DELETE /api/v1/me/google-calendar":                                    "needs the Google calendar fake",
-	"GET /api/v1/me/google-calendar/calendars":                             "needs the Google calendar fake",
-	"GET /api/v1/households/{householdID}/calendar":                        "needs the family calendar fake",
-	"PUT /api/v1/households/{householdID}/calendar":                        "needs the family calendar fake",
-	"DELETE /api/v1/households/{householdID}/calendar":                     "needs the family calendar fake",
-	"GET /api/v1/households/{householdID}/events":                          "needs the family calendar fake",
-	"PUT /api/v1/households/{householdID}/calendar/entries/{eventID}/tags": "needs the family calendar fake",
+// withHook is the configure hook that records every route observation.
+func (r *routeRecorder) withHook() func(*internalhttp.RouterConfig) {
+	return func(cfg *internalhttp.RouterConfig) { cfg.RouteHook = r.hook }
 }
 
+// TestRouteTableMatchesObservedTypes drives every row of handlers.APIRoutes
+// to a success through the real router, the Google-backed rows through the
+// servers that wire Google fakes, all recording into one observation set.
 func TestRouteTableMatchesObservedTypes(t *testing.T) {
 	rec := newRouteRecorder()
-	s := newTestServerWith(t, func(cfg *internalhttp.RouterConfig) { cfg.RouteHook = rec.hook })
-
-	for p := range googleBacked {
-		if !slices.ContainsFunc(handlers.APIRoutes, func(r handlers.RouteTypes) bool { return r.Pattern == p }) {
-			t.Fatalf("googleBacked names %q, which is not a row of handlers.APIRoutes", p)
-		}
-	}
+	s := newTestServerWith(t, rec.withHook())
 
 	driveAccountRoutes(t, s)
 	driveFamilyRoutes(t, s)
+	driveGoogleSignInRoute(t, rec)
+	driveCalendarConnectionRoutes(t, rec)
+	driveFamilyCalendarRoutes(t, rec)
 
-	if problems := routeProblems(rec, handlers.APIRoutes, googleBacked); len(problems) > 0 {
+	if problems := routeProblems(rec, handlers.APIRoutes); len(problems) > 0 {
 		sort.Strings(problems)
 		t.Errorf("routes whose observed types differ from handlers.APIRoutes, or that were never reached:\n%s", strings.Join(problems, "\n"))
 	}
+}
+
+// driveGoogleSignInRoute drives POST /auth/google with a token the fake
+// Google key set signs.
+func driveGoogleSignInRoute(t *testing.T, rec *routeRecorder) {
+	t.Helper()
+	s := newGoogleTestServer(t, googleOpts{keys: newFakeGoogleKeys(t)}, rec.withHook())
+	email := fmt.Sprintf("covergoogle-%s@example.com", uuid.NewString()[:8])
+	s.cleanupEmail(email)
+	status, tok, body := s.googleSignIn(signID(t, idClaims("sub-"+uuid.NewString(), email)), "Cover")
+	if status != http.StatusOK || tok.AccessToken == "" {
+		t.Fatalf("POST /auth/google: status %d, body %q", status, body)
+	}
+}
+
+// driveCalendarConnectionRoutes drives connect and disconnect of a member's
+// Google Calendar against the fake token endpoints.
+func driveCalendarConnectionRoutes(t *testing.T, rec *routeRecorder) {
+	t.Helper()
+	s := newCalendarTestServer(t, newFakeCalendarGoogle(t), rec.withHook())
+	u := s.signUp("covercalconn")
+	if st := s.connectFlow(u.AccessToken); st.Status != "connected" {
+		t.Fatalf("connect = %+v, want connected", st)
+	}
+	s.expect(http.StatusOK, "GET", "/api/v1/me/google-calendar", u.AccessToken, nil, nil)
+	s.expect(http.StatusOK, "DELETE", "/api/v1/me/google-calendar", u.AccessToken, nil, nil)
+}
+
+// driveFamilyCalendarRoutes lists a member's calendars, sets, reads, tags
+// and clears the household's family calendar against the fake Google.
+func driveFamilyCalendarRoutes(t *testing.T, rec *routeRecorder) {
+	t.Helper()
+	fake := newFakeFamilyGoogle(t)
+	s := newFamilyTestServer(t, fake, rec.withHook())
+	mom := s.member(fake, "covermom", calY)
+	hp := s.household(mom)
+	hid, err := uuid.Parse(strings.TrimPrefix(hp, "/api/v1/households/"))
+	if err != nil {
+		t.Fatalf("parse household id: %v", err)
+	}
+	momID := s.addFamilyMember(hid, "Mom")
+	fake.set(func(f *fakeFamilyGoogle) { f.events[calY.ID] = []map[string]any{dentist()} })
+
+	s.expect(http.StatusOK, "GET", "/api/v1/me/google-calendar/calendars", mom.AccessToken, nil, nil)
+	s.expect(http.StatusOK, "GET", hp+"/calendar", mom.AccessToken, nil, nil)
+	s.expect(http.StatusOK, "PUT", hp+"/calendar", mom.AccessToken, map[string]string{"calendar_id": calY.ID}, nil)
+	s.expect(http.StatusOK, "GET", hp+"/events?"+rangeQuery(novFrom, novTo), mom.AccessToken, nil, nil)
+	s.expect(http.StatusOK, "PUT", tagRoute(hp, "E"), mom.AccessToken, map[string]any{"tags": []uuid.UUID{momID}}, nil)
+	s.expect(http.StatusNoContent, "DELETE", hp+"/calendar", mom.AccessToken, nil, nil)
 }
 
 type idOnly struct {
@@ -187,18 +222,22 @@ func driveAccountRoutes(t *testing.T, s *testServer) {
 	s.expect(http.StatusNoContent, "POST", "/api/v1/me/password", a.AccessToken,
 		map[string]string{"current_password": "correct-password-123", "new_password": "another-password-456"}, nil)
 
-	// B: registered, not verified (register).
+	// B: registered, not verified (register). Each mail is awaited before the
+	// next is requested, so nextToken never reads an earlier mail's token.
 	emailB := fmt.Sprintf("coverb-%s@example.com", uuid.NewString()[:8])
 	s.t.Cleanup(func() { _, _ = s.pool.Exec(t.Context(), "DELETE FROM users WHERE email = $1", emailB) })
 	s.expect(http.StatusAccepted, "POST", "/api/v1/auth/register", "",
 		map[string]string{"email": emailB, "password": "correct-password-123", "display_name": "Cover B", "timezone": "UTC"}, nil)
+	s.mail.token(t, emailB)
 	var b tokens
 	s.expect(http.StatusOK, "POST", "/api/v1/auth/login", "",
 		map[string]string{"email": emailB, "password": "correct-password-123", "device_name": "B"}, &b)
+	before := s.mail.snapshot(emailB)
 	s.expect(http.StatusAccepted, "POST", "/api/v1/me/resend-verification", b.AccessToken, nil, nil)
+	s.mail.nextToken(t, emailB, before)
 	s.expect(http.StatusOK, "POST", "/api/v1/auth/refresh", "", map[string]string{"refresh_token": b.RefreshToken}, nil)
 
-	before := s.mail.snapshot(emailB)
+	before = s.mail.snapshot(emailB)
 	s.expect(http.StatusAccepted, "POST", "/api/v1/auth/forgot-password", "", map[string]string{"email": emailB}, nil)
 	s.expect(http.StatusNoContent, "POST", "/api/v1/auth/reset-password", "",
 		map[string]string{"token": s.mail.nextToken(t, emailB, before), "password": "reset-password-789"}, nil)
