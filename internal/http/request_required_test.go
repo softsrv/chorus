@@ -131,9 +131,9 @@ var requiredDecls = slices.Concat([]requiredDecl{
 	d("POST /api/v1/me/google-calendar/connect", "calendar enabled", map[string]expect{
 		"code": rs(400, "google_calendar_failed"), "platform": acc()}),
 	d("POST /api/v1/me/password", "password account", map[string]expect{
-		"current_password": rs(401, "invalid_credentials"), "new_password": r422("new_password")}),
+		"current_password": r422("current_password"), "new_password": r422("new_password")}),
 	d("PUT /api/v1/me", "signed in", map[string]expect{"display_name": r422("display_name")}),
-	d("DELETE /api/v1/me", "password account", map[string]expect{"password": rs(401, "invalid_credentials"), "email": acc()}),
+	d("DELETE /api/v1/me", "password account", map[string]expect{"password": r422("password"), "email": acc()}),
 	d("DELETE /api/v1/me", "Google-only account", map[string]expect{"password": acc(), "email": r422("email")}),
 	d("PUT "+routeBase, "admin", map[string]expect{"name": r422("name"), "timezone": acc()}),
 	d("PUT "+routeBase+"/admin-pin", "no admin pin yet", map[string]expect{"pin": r422("pin")}),
