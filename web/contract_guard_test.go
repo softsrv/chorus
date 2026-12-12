@@ -133,11 +133,234 @@ func apiTypeKeys(src string) (map[string][]string, error) {
 		if err := json.Unmarshal([]byte(fields), &decoded); err != nil {
 			return nil, fmt.Errorf("API_TYPES type %s: %w", name, err)
 		}
+		types[name] = make([]string, 0, len(decoded)) // an empty type is still declared
 		for key := range decoded {
 			types[name] = append(types[name], strings.TrimSuffix(key, "?"))
 		}
 	}
 	return types, nil
+}
+
+// apiRoute is one API_ROUTES row: the request and response type names, with
+// the leading @ cut; an empty name is a route with no body (null).
+type apiRoute struct{ request, response string }
+
+var apiRouteKey = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE) /\S*$`)
+
+// apiExportBody returns the lines between an export's opening line and its
+// closing "};" line, for the generator's one-entry-per-line exports.
+func apiExportBody(src, name string) ([]string, error) {
+	_, body, found := strings.Cut(src, "export const "+name+" = {\n")
+	if !found {
+		return nil, fmt.Errorf("no %s export", name)
+	}
+	body, _, found = strings.Cut(body, "};\n")
+	if !found {
+		return nil, fmt.Errorf("%s is not terminated", name)
+	}
+	if body == "" {
+		return nil, fmt.Errorf("%s lists no entry", name)
+	}
+	return strings.Split(strings.TrimSuffix(body, "\n"), "\n"), nil
+}
+
+// apiExportEntry splits one `"key": value,` line of a generated export.
+func apiExportEntry(export, line string) (key, value string, err error) {
+	line = strings.TrimSuffix(strings.TrimSpace(line), ",")
+	rest, ok := strings.CutPrefix(line, `"`)
+	if ok {
+		key, value, ok = strings.Cut(rest, `": `)
+	}
+	if !ok || key == "" {
+		return "", "", fmt.Errorf("%s line %q is not one entry", export, line)
+	}
+	return key, value, nil
+}
+
+// apiRoutes reads the module's API_ROUTES export, as the generator writes it:
+// one `"METHOD /path": {"request":T,"response":T},` line per route, each T
+// null or an "@Name" string. The map is keyed by the route's own spelling.
+func apiRoutes(src string) (map[string]apiRoute, error) {
+	lines, err := apiExportBody(src, "API_ROUTES")
+	if err != nil {
+		return nil, err
+	}
+	routes := make(map[string]apiRoute, len(lines))
+	for _, line := range lines {
+		key, value, err := apiExportEntry("API_ROUTES", line)
+		if err != nil {
+			return nil, err
+		}
+		if !apiRouteKey.MatchString(key) {
+			return nil, fmt.Errorf("API_ROUTES key %q is not METHOD /path", key)
+		}
+		if _, dup := routes[key]; dup {
+			return nil, fmt.Errorf("API_ROUTES lists %q twice", key)
+		}
+		var decoded struct{ Request, Response *string }
+		decoder := json.NewDecoder(strings.NewReader(value))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&decoded); err != nil || decoder.More() || decoded.Request == nil && !strings.Contains(value, `"request":null`) || decoded.Response == nil && !strings.Contains(value, `"response":null`) {
+			return nil, fmt.Errorf("API_ROUTES %s: want {\"request\":T,\"response\":T}, got %s (%v)", key, value, err)
+		}
+		route := apiRoute{}
+		for i, ref := range []*string{decoded.Request, decoded.Response} {
+			name := ""
+			if ref != nil {
+				var ok bool
+				if name, ok = strings.CutPrefix(*ref, "@"); !ok || name == "" {
+					return nil, fmt.Errorf("API_ROUTES %s: type %q is not null or @Name", key, *ref)
+				}
+			}
+			if i == 0 {
+				route.request = name
+			} else {
+				route.response = name
+			}
+		}
+		routes[key] = route
+	}
+	return routes, nil
+}
+
+// apiRequired reads the module's API_REQUIRED export: one
+// `"Type": ["key",...],` line per request type. Every type must be one of
+// types and every required key one of its keys.
+func apiRequired(src string, types map[string][]string) (map[string][]string, error) {
+	lines, err := apiExportBody(src, "API_REQUIRED")
+	if err != nil {
+		return nil, err
+	}
+	required := make(map[string][]string, len(lines))
+	for _, line := range lines {
+		name, value, err := apiExportEntry("API_REQUIRED", line)
+		if err != nil {
+			return nil, err
+		}
+		if _, dup := required[name]; dup {
+			return nil, fmt.Errorf("API_REQUIRED lists %q twice", name)
+		}
+		keys, known := types[name]
+		if !known {
+			return nil, fmt.Errorf("API_REQUIRED type %s is not in API_TYPES", name)
+		}
+		var decoded []string
+		decoder := json.NewDecoder(strings.NewReader(value))
+		if err := decoder.Decode(&decoded); err != nil || decoder.More() || decoded == nil {
+			return nil, fmt.Errorf("API_REQUIRED type %s: want a JSON array of keys, got %s (%v)", name, value, err)
+		}
+		for _, key := range decoded {
+			if !slices.Contains(keys, key) {
+				return nil, fmt.Errorf("API_REQUIRED type %s requires %q, which the type does not declare", name, key)
+			}
+		}
+		required[name] = decoded
+	}
+	return required, nil
+}
+
+// apiContract is the generated module's per-endpoint facts, cross-checked:
+// every route's request type is declared in API_TYPES and has an
+// API_REQUIRED entry.
+type apiContract struct {
+	// routes is keyed by METHOD + the path with every {wildcard} spelled {id},
+	// the shape a browser call's path resolves to.
+	routes   map[string]apiRoute
+	types    map[string][]string
+	required map[string][]string
+}
+
+func apiRouteShape(key string) string {
+	method, pathname, _ := strings.Cut(key, " ")
+	segments := strings.Split(pathname, "/")
+	for i, segment := range segments {
+		if routeWildcard.MatchString(segment) {
+			segments[i] = routeID
+		}
+	}
+	return method + " " + strings.Join(segments, "/")
+}
+
+func loadAPIContract(src string) (apiContract, error) {
+	types, err := apiTypeKeys(src)
+	if err != nil {
+		return apiContract{}, err
+	}
+	raw, err := apiRoutes(src)
+	if err != nil {
+		return apiContract{}, err
+	}
+	required, err := apiRequired(src, types)
+	if err != nil {
+		return apiContract{}, err
+	}
+	contract := apiContract{routes: make(map[string]apiRoute, len(raw)), types: types, required: required}
+	for key, route := range raw {
+		shape := apiRouteShape(key)
+		if _, dup := contract.routes[shape]; dup {
+			return apiContract{}, fmt.Errorf("API_ROUTES %q has the same shape as another route", key)
+		}
+		contract.routes[shape] = route
+		if route.request == "" {
+			continue
+		}
+		if _, ok := types[route.request]; !ok {
+			return apiContract{}, fmt.Errorf("API_ROUTES %s: request type %s is not in API_TYPES", key, route.request)
+		}
+		if _, ok := required[route.request]; !ok {
+			return apiContract{}, fmt.Errorf("API_ROUTES %s: request type %s has no API_REQUIRED entry", key, route.request)
+		}
+	}
+	return contract, nil
+}
+
+func TestBrowserContractReadersRejectMalformedExports(t *testing.T) {
+	const (
+		types  = "export const API_TYPES = {\n  \"T\": {\"a\":\"string\",\"b?\":\"string\"},\n};\n"
+		routes = "export const API_ROUTES = {\n  \"POST /api/v1/t\": {\"request\":\"@T\",\"response\":null},\n};\n"
+		reqd   = "export const API_REQUIRED = {\n  \"T\": [\"a\"],\n};\n"
+	)
+	good := routes + types + reqd
+	got, err := loadAPIContract(good)
+	if err != nil || got.routes["POST /api/v1/t"].request != "T" || !slices.Equal(got.required["T"], []string{"a"}) {
+		t.Fatalf("loadAPIContract(good) = %+v, %v", got, err)
+	}
+	for _, tc := range []struct{ label, src, want string }{
+		{"routes missing", types + reqd, "no API_ROUTES"},
+		{"routes unterminated", types + reqd + strings.TrimSuffix(routes, "};\n"), "API_ROUTES is not terminated"},
+		{"routes empty", strings.Replace(routes, "  \"POST /api/v1/t\": {\"request\":\"@T\",\"response\":null},\n", "", 1) + types + reqd, "lists no entry"},
+		{"routes line not an entry", strings.Replace(good, `"POST /api/v1/t": {`, `POST /api/v1/t {`, 1), "not one entry"},
+		{"route key without a method", strings.Replace(good, `"POST /api/v1/t"`, `"/api/v1/t"`, 1), "not METHOD /path"},
+		{"route key with an unknown verb", strings.Replace(good, `"POST /api/v1/t"`, `"FETCH /api/v1/t"`, 1), "not METHOD /path"},
+		{"route not json", strings.Replace(good, `{"request":"@T","response":null}`, `{request:"@T"}`, 1), "want"},
+		{"route missing response", strings.Replace(good, `,"response":null`, ``, 1), "want"},
+		{"route missing request", strings.Replace(good, `"request":"@T",`, ``, 1), "want"},
+		{"route with an extra field", strings.Replace(good, `"response":null}`, `"response":null,"x":1}`, 1), "want"},
+		{"route type without @", strings.Replace(good, `"@T"`, `"T"`, 1), "not null or @Name"},
+		{"route type a bare @", strings.Replace(good, `"@T"`, `"@"`, 1), "not null or @Name"},
+		{"route listed twice", strings.Replace(good, "};\nexport const API_TYPES", "  \"POST /api/v1/t\": {\"request\":null,\"response\":null},\n};\nexport const API_TYPES", 1), "twice"},
+		{"two routes one shape", strings.Replace(good, "};\nexport const API_TYPES", "  \"POST /api/v1/{x}\": {\"request\":null,\"response\":null},\n  \"POST /api/v1/{y}\": {\"request\":null,\"response\":null},\n};\nexport const API_TYPES", 1), "same shape"},
+		{"request type not declared", strings.Replace(good, `"@T"`, `"@Missing"`, 1), "not in API_TYPES"},
+		{"required missing", routes + types, "no API_REQUIRED"},
+		{"required unterminated", strings.TrimSuffix(good, "};\n"), "API_REQUIRED is not terminated"},
+		{"required empty", routes + types + "export const API_REQUIRED = {\n};\n", "lists no entry"},
+		{"required line not an entry", strings.Replace(good, `"T": ["a"]`, `T: ["a"]`, 1), "not one entry"},
+		{"required not an array", strings.Replace(good, `["a"]`, `"a"`, 1), "JSON array"},
+		{"required with trailing text", strings.Replace(good, `["a"],`, `["a"] x,`, 1), "JSON array"},
+		{"required null", strings.Replace(good, `["a"]`, `null`, 1), "JSON array"},
+		{"required key not in its type", strings.Replace(good, `["a"]`, `["a","zz"]`, 1), `requires "zz"`},
+		{"required key only an optional spelling", strings.Replace(good, `["a"]`, `["a","b?"]`, 1), `requires "b?"`},
+		{"required type not in API_TYPES", strings.Replace(good, `"T": ["a"]`, `"U": ["a"]`, 1), "not in API_TYPES"},
+		{"required type listed twice", routes + types + "export const API_REQUIRED = {\n  \"T\": [\"a\"],\n  \"T\": [],\n};\n", "twice"},
+		{"request type without a required entry", routes + strings.Replace(types, "};\n", "  \"U\": {\"a\":\"string\"},\n};\n", 1) + strings.Replace(reqd, `"T": ["a"]`, `"U": []`, 1), "request type T has no API_REQUIRED"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			_, err := loadAPIContract(tc.src)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("loadAPIContract error = %v, want one containing %q", err, tc.want)
+			}
+		})
+	}
 }
 
 // TestBrowserAPITypeKeysAreAPIFields: every key an API_TYPES type declares is

@@ -77,6 +77,26 @@ Literal segments must match literal Go segments: catch-alls, redirects and ID
 wildcards cannot stand in for an endpoint. This is a source check of named
 calls, not general JavaScript data-flow analysis or a test of authentication.
 
+## Request bodies
+
+`go test ./web -run '^TestBrowserPayload'` checks every body the family app
+(`app/js`, nested folders and `.mjs` included) sends through `api`, `publicApi`,
+`admin`, `ctx.admin`, `adminRequest` and `request` against the route's request
+type in `contract.gen.js` (`API_ROUTES`, `API_TYPES`, `API_REQUIRED`). A body
+may send only keys its type declares and, on every branch of a conditional,
+all of its required keys; a route with no request type takes an empty body (an
+absent argument, `undefined` or `{}`); a body sent to a route missing from
+`API_ROUTES` fails. Only an object literal's top-level keys count. The route's
+`?query` is ignored.
+
+A body the reader cannot resolve (a local variable, a helper call, a spread)
+passes only through `browserPayloadUnresolvedBodies` in
+`payload_contract_test.go`. Each entry names the file, the exact call text and a
+reason, and must match exactly one live call site: an entry with no site is
+stale, one that matches several is ambiguous (give the second of two identical
+calls `nth`), an unlisted unreadable call fails, and the number of matched
+sites is pinned. The static dev client is not checked here.
+
 ## API route table
 
 `contract.gen.js` also exports `API_ROUTES`, `API_TYPES` and `API_REQUIRED`, generated last

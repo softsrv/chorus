@@ -453,15 +453,72 @@ func (js browserRouteSource) householdPrefix() (string, error) {
 	return "", fmt.Errorf("%s: cannot resolve hpath definition", js.file)
 }
 
+// routeCallee reports whether token i is a call of one of the API helpers
+// (a declaration of the helper is not a call).
+func (js browserRouteSource) routeCallee(i int) bool {
+	switch js.tokens[i].kind {
+	case "api", "publicApi", "admin", "adminRequest", "request":
+	default:
+		return false
+	}
+	return i+1 < len(js.tokens) && js.tokens[i+1].kind == "(" && (i == 0 || js.tokens[i-1].kind != "function")
+}
+
+// browserCall is one API helper call that is not a wrapper's forwarding call.
+type browserCall struct {
+	where  string // file:line:col: callee, for diagnostics
+	text   string // the call's source text, from its receiver (ctx.admin) to its closing paren
+	method string // the quoted method; empty when it is not a literal
+	// pathname is the resolved path with its ?query cut; pathOK is false when
+	// the path cannot be resolved.
+	pathname string
+	pathOK   bool
+	// body is the third argument's tokens; nil when the call sends none
+	// (the argument is absent, empty or a literal undefined).
+	body []catchToken
+}
+
+// calls lists every API helper call with at least a method and a path
+// argument, except a wrapper forwarding its own parameters.
+func (js browserRouteSource) calls(household string) []browserCall {
+	var out []browserCall
+	for i, tok := range js.tokens {
+		if !js.routeCallee(i) {
+			continue
+		}
+		args := js.args(i + 1)
+		if len(args) < 2 || js.forwards(i, tok.kind, args) {
+			continue
+		}
+		line, col := browserCatchLocation(js.src[:tok.start])
+		first := i
+		if i >= 2 && js.tokens[i-1].kind == "." && browserAPISelector.MatchString(js.tokens[i-2].kind) {
+			first = i - 2 // ctx.admin(...)
+		}
+		call := browserCall{
+			where: fmt.Sprintf("%s:%d:%d: %s", js.file, line, col, tok.kind),
+			text:  js.src[js.tokens[first].start:js.tokens[catchGroupEnd(js.tokens, i+1)].end],
+		}
+		call.method, _ = routeQuoted(js.text(args[0]))
+		if pathname, ok := js.pathname(args[1], i, household); ok && strings.HasPrefix(pathname, "/") {
+			call.pathname, _, _ = strings.Cut(pathname, "?")
+			call.pathOK = true
+		}
+		if len(args) >= 3 {
+			body := unwrapCatchParens(args[2])
+			if len(body) > 1 || len(body) == 1 && body[0].kind != "undefined" {
+				call.body = body
+			}
+		}
+		out = append(out, call)
+	}
+	return out
+}
+
 func (js browserRouteSource) violations(routes map[string]bool, prefix, household string) []string {
 	var violations []string
 	for i, tok := range js.tokens {
-		switch tok.kind {
-		case "api", "publicApi", "admin", "adminRequest", "request":
-		default:
-			continue
-		}
-		if i+1 >= len(js.tokens) || js.tokens[i+1].kind != "(" || i > 0 && js.tokens[i-1].kind == "function" {
+		if !js.routeCallee(i) {
 			continue
 		}
 		line, col := browserCatchLocation(js.src[:tok.start])
