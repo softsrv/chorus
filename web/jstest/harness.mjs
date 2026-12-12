@@ -131,7 +131,7 @@ async function abortable(value, signal) {
     signal.removeEventListener('abort', abort);
   }
 }
-export function installFetch(routes, { request, response, resolve = (key) => routes[key] } = {}) {
+export function installFetch(routes, { request, response } = {}) {
   const calls = [];
   globalThis.fetch = async (url, init) => {
     init.signal?.throwIfAborted();
@@ -139,7 +139,7 @@ export function installFetch(routes, { request, response, resolve = (key) => rou
     const path = full.split('?')[0];
     const req = { method: init.method, path, url: full, headers: init.headers, body: init.body === undefined ? undefined : JSON.parse(init.body) };
     calls.push(req);
-    const handler = resolve(`${init.method} ${path}`);
+    const handler = routes[`${init.method} ${path}`];
     if (handler) request?.(req);
     const reply = handler ? handler({ ...req, signal: init.signal }) : [404, { error: { code: 'not_found', message: 'Not found.' } }];
     const [status, body] = Array.isArray(reply) ? reply : await abortable(reply, init.signal);

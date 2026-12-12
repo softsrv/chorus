@@ -1,23 +1,25 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { installFetch, loadApp, settle, walk, buttons, click, submit } from './harness.mjs';
-import { HP, setupFamily } from './family-test-setup.mjs';
+import { loadApp, settle, walk, buttons, click, submit } from './harness.mjs';
+import { installTypedFetch } from './typed-fetch.mjs';
+import { member } from './fixtures/dev-wire.mjs';
+import { H, HP, setupFamily } from './family-test-setup.mjs';
 import { LIMITS } from '../static/js/contract.gen.js';
 
 let env;
 let srv;
 let routes;
 let openFamily;
-beforeEach(() => {
-  ({ env, srv, routes, openFamily } = setupFamily());
+beforeEach((t) => {
+  ({ env, srv, routes, openFamily } = setupFamily(t));
 });
 
-test('dev PIN forms use the generated digit count and keep member creation optional', async () => {
+test('dev PIN forms use the generated digit count and keep member creation optional', async (t) => {
   const path = `${HP}/family-members/${srv.members[0].id}/pin`;
-  const calls = installFetch({
+  const calls = installTypedFetch(t, {
     ...routes(),
-    [`PUT ${path}`]: () => [204, null],
-    [`POST ${HP}/family-members`]: ({ body }) => [201, { ...body, id: 'm-new', has_pin: false, points: 0 }],
+    [`PUT ${path}`]: () => [200, member({ ...srv.members[0], has_pin: true })],
+    [`POST ${HP}/family-members`]: ({ body }) => [201, member({ name: body.name, household_id: H, id: 'm-new', has_pin: Boolean(body.pin), points: 0 })],
   });
   await loadApp();
   await openFamily();

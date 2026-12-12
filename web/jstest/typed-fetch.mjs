@@ -117,7 +117,7 @@ export function typedRoutes(t, initial = {}, contract = REAL) {
 }
 
 // Plain route tables are copied; use a typedRoutes registry for later writes.
-export function installTypedFetch(t, routes, contract, resolve) {
+export function installTypedFetch(t, routes, contract) {
   if (!contracts.has(routes)) {
     routes = typedRoutes(t, Object.freeze(routes), contract);
   }
@@ -138,7 +138,6 @@ export function installTypedFetch(t, routes, contract, resolve) {
     }
   };
   return installFetch(routes, {
-    resolve,
     request: (req) => withRoute(req, 'request', (route) => checkRequest(route, req.body, own.contract)),
     response: (req, status, body) => {
       if (!malformed.has(body)) {
