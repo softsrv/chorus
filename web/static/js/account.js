@@ -2,6 +2,7 @@ import { api, clearTokens, session } from './api.js';
 import { views } from './state.js';
 import { action, alertBox, appRoot, card, el, fmtDate, form, showError, toast } from './dom.js';
 import { getAuthConfig } from './auth.js';
+import { newPasswordPolicy, validateNewPassword } from './form-limits.js';
 
 // The calendar scopes the server asks Google for; it derives read-only or
 // read/write from what Google actually grants.
@@ -11,7 +12,9 @@ const CAL_CONNECT_FAILED = 'Could not connect Google Calendar. Please try again.
 
 export async function accountView() {
   views.renderNav();
-  const cfg = await getAuthConfig();
+  const config = getAuthConfig();
+  let cfg;
+  config.then((value) => { cfg = value; });
 
   const { items: sessions } = await api('GET', '/me/sessions');
   const $sessionsErr = el('div');
@@ -259,9 +262,11 @@ export async function accountView() {
   } catch {
     cal = { status: 'unavailable' };
   }
-  renderCalendarCard(cal);
+  const root = appRoot();
+  config.then(() => { if (root.contains($calCard)) renderCalendarCard(cal); });
+  const policy = hasPassword ? newPasswordPolicy(config) : null;
 
-  appRoot().replaceChildren(el('div', { class: 'max-w-2xl mx-auto space-y-6' },
+  root.replaceChildren(el('div', { class: 'max-w-2xl mx-auto space-y-6' },
     el('button', { class: 'btn btn-ghost btn-sm', text: '← Back', onclick: () => views.homeView().catch((err) => showError(appRoot(), err)) }),
     card('Profile', el('p', { class: 'text-sm opacity-70', text: session.user.email }), form({
       fields: [{ name: 'display_name', label: 'Display name', required: true, value: session.user.display_name }],
@@ -270,13 +275,21 @@ export async function accountView() {
     })),
     $calCard,
     hasPassword
-      ? card('Change password', form({
+      ? card('Change password', policy.hint, form({
           fields: [
             { name: 'current_password', label: 'Current password', type: 'password', required: true, autocomplete: 'current-password' },
             { name: 'new_password', label: 'New password', type: 'password', required: true, autocomplete: 'new-password' },
           ],
           submit: 'Change password',
-          onSubmit: async (v, $form) => { await api('POST', '/me/password', v); $form.reset(); toast('Password changed. Other devices were signed out.', 'success'); await accountView(); },
+          onSubmit: async (v, $form) => {
+            const min = await policy.ready;
+            if (!root.contains($form)) return;
+            validateNewPassword(v.new_password, min, 'new_password');
+            await api('POST', '/me/password', v);
+            $form.reset();
+            toast('Password changed. Other devices were signed out.', 'success');
+            await accountView();
+          },
         }))
       : card('Password', el('p', { class: 'text-sm opacity-70', text: 'You sign in with Google; no password is set.' })),
     card('Signed-in devices', $sessionsErr, el('ul', {}, sessionRows)),

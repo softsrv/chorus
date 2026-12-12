@@ -4,6 +4,7 @@ import { buttons, click, installFetch, submit, walk } from './harness.mjs';
 import { clearTokens } from '../app/js/api.js';
 import { LIMITS } from '../app/js/contract.gen.js';
 import { addDays } from '../app/js/util.js';
+import { pinPad } from '../app/js/ui.js';
 import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_MEMBER, familyRoutes, field, installFamilyBrowser } from './family-app-boot.mjs';
 
 const hp = '/households/h-1';
@@ -57,6 +58,73 @@ for (const c of cases) {
     });
   }
 }
+
+const digits = LIMITS.PIN_DIGITS;
+const exactPin = '7'.repeat(digits);
+const badPins = [exactPin.slice(1), `${exactPin}7`, '７'.repeat(digits)];
+
+for (const member of [true, false]) {
+  test(`${member ? 'Optional member' : 'Grown-up'} PIN uses the generated ASCII digit count`, async () => {
+    const { $app } = installFamilyBrowser();
+    clearTokens();
+    const path = `${hp}/${member ? 'family-members' : 'admin-pin'}`;
+    const method = member ? 'POST' : 'PUT';
+    const calls = installFetch({
+      ...familyRoutes({ members: [] }),
+      [`${method} ${path}`]: () => member ? [201, FAMILY_MEMBER] : [204, null],
+    });
+    await bootFamilyApp(member ? '#/grownups/family' : '#/grownups/settings');
+    async function open() {
+      if (member) {
+        await click(buttons($app, 'Add your first kid')[0]);
+        field(document.body, 'Name').querySelector('input').value = 'Sam';
+      }
+      return field(member ? document.body : $app, member ? 'Secret code (optional)' : 'Grown-up PIN');
+    }
+    if (member) assert.ok($app.textContent.includes(`optional ${digits}-digit secret code`));
+    const wrap = await open();
+    const input = wrap.querySelector('input');
+    assert.equal(input.maxLength, digits);
+    assert.equal(input.pattern, `[0-9]{${digits}}`);
+    assert.equal(input.placeholder, '•'.repeat(digits));
+    if (member) assert.ok(wrap.textContent.includes(`${digits} digits. Kids type it to open their page.`));
+    const writes = () => calls.filter((c) => c.method === method && c.path === path).map((c) => c.body);
+    for (const value of member ? badPins : ['', ...badPins]) {
+      input.value = value;
+      await submit(wrap.parentNode);
+      assert.equal(wrap.querySelector('.field-error').textContent, `Use exactly ${digits} digits.`);
+      assert.deepEqual(writes(), []);
+    }
+    input.value = exactPin;
+    await submit(wrap.parentNode);
+    assert.deepEqual(writes(), [member ? { name: 'Sam', pin: exactPin } : { pin: exactPin }]);
+    if (member) {
+      const optional = await open();
+      optional.querySelector('input').value = '';
+      await submit(optional.parentNode);
+      assert.deepEqual(writes(), [{ name: 'Sam', pin: exactPin }, { name: 'Sam' }]);
+    }
+  });
+}
+
+test('PIN pad displays and waits for the generated digit count', async () => {
+  installFamilyBrowser();
+  const checked = [];
+  const result = pinPad({ title: 'Enter PIN', check: (pin) => { checked.push(pin); return true; } });
+  const dots = document.body.querySelector('.pin-dots');
+  const live = document.body.querySelector('[aria-live=polite]');
+  const seven = buttons(document.body, '7')[0];
+  assert.equal(dots.children.length, digits);
+  for (let i = 0; i < digits; i++) {
+    assert.equal(live.textContent, `${i} of ${digits} digits`);
+    assert.equal([...dots.children].filter((dot) => dot.classList.contains('on')).length, i);
+    assert.deepEqual(checked, []);
+    await click(seven);
+  }
+  assert.equal(live.textContent, `${digits} of ${digits} digits`);
+  assert.deepEqual(checked, [exactPin]);
+  assert.equal(await result, exactPin);
+});
 
 for (const [action, sign] of [['Give stars', 1], ['Take stars', -1]]) {
   test(`${action}: accepts the adjustment cap but blocks larger amounts inline`, async () => {

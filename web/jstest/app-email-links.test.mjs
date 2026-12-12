@@ -65,13 +65,14 @@ test('a reset link sets the new password, signs this device out and goes to sign
   assert.equal(location.hash, '#/signin');
 });
 
-test('a reset with a too-short password shows the field error and keeps the form', async () => {
-  installFetch({ 'POST /auth/reset-password': () => [422, { error: { code: 'validation_failed', message: 'Invalid input.', fields: { password: 'must be at least 8 characters' } } }] });
+test('a reset shows the server field error when its minimum exceeds the fallback and keeps the form', async () => {
+  const calls = installFetch({ 'POST /auth/reset-password': () => [422, { error: { code: 'validation_failed', message: 'Invalid input.', fields: { password: 'must be at least 20 bytes' } } }] });
   await openLink('/reset-password?token=tok-r');
-  passwordInput().value = 'short';
+  passwordInput().value = 'a-new-password';
   await submit(form());
 
-  assert.match(text(), /Must be at least 8 characters\./);
+  assert.ok(calls.some((req) => req.path === '/auth/reset-password'));
+  assert.match(text(), /Must be at least 20 bytes\./);
   assert.ok(form(), 'the form stays up');
 });
 

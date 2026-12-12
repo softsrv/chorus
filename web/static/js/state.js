@@ -5,8 +5,9 @@
 // administrator's view and asks for any PIN again.
 
 const initialState = () => ({
-  // The auth config read, shared by the sign-in and Account views.
+  // The auth config read and last usable settings, shared across auth views.
   authConfigPromise: null,
+  authConfig: null,
   // The focus listener of the rendered Google sign-in button, if any.
   removeButtonFocusListener: null,
   households: [],

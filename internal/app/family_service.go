@@ -282,7 +282,7 @@ func (s *FamilyService) AdjustPoints(ctx context.Context, userID, householdID, m
 }
 
 // Create adds a new family member to the household. Requires admin role and admin PIN if set.
-// Name must be 1-50 characters. PIN is optional; if provided, it must be exactly 4 digits.
+// Name must be 1-50 characters. An optional PIN must contain exactly PINDigits ASCII digits.
 func (s *FamilyService) Create(ctx context.Context, userID, householdID uuid.UUID, in FamilyMemberInput, adminPin string) (Member, error) {
 	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
 	if err != nil {

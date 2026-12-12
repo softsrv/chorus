@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/softsrv/chorus/internal/app"
 	"github.com/softsrv/chorus/internal/http/handlers"
 	"github.com/softsrv/chorus/internal/http/respond"
 )
@@ -25,7 +28,9 @@ func newRouterPanic(t *testing.T, table []handlers.RouteTypes) (msg string) {
 			msg = fmt.Sprint(r)
 		}
 	}()
-	NewRouter(ctx, RouterConfig{routeTable: table})
+	// The router reads the password minimum from the auth service at build time.
+	auth := app.NewAuthService(nil, nil, nil, app.AuthServiceConfig{BCryptCost: bcrypt.MinCost})
+	NewRouter(ctx, RouterConfig{AuthSvc: auth, routeTable: table})
 	return ""
 }
 

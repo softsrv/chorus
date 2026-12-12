@@ -25,7 +25,7 @@ func TestSystem_HouseholdIsolationAndGoogleOff(t *testing.T) {
 	t.Setenv("GOOGLE_CLIENT_SECRET", "systest-fake-google-client-secret")
 	t.Setenv("GOOGLE_TOKEN_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 
-	app := startApp(t, appOpts{})
+	app := startApp(t, appOpts{Env: map[string]string{"PASSWORD_MIN_LENGTH": "15"}})
 
 	// Two sign-ups, well under the app's 5 per hour; reused below.
 	a := app.signUp(t, uniqueEmail(t))
@@ -106,7 +106,10 @@ func TestSystem_HouseholdIsolationAndGoogleOff(t *testing.T) {
 
 		var cfg map[string]any
 		app.do("GET", "/api/v1/auth/config", "", nil).expect(t, "GET /api/v1/auth/config", http.StatusOK).decode(t, &cfg)
-		want := map[string]any{"google_sign_in": false, "google_calendar": false, "google_client_id": ""}
+		want := map[string]any{
+			"google_sign_in": false, "google_calendar": false, "google_client_id": "",
+			"password_min_bytes": float64(15),
+		}
 		if !reflect.DeepEqual(cfg, want) {
 			t.Fatalf("auth config = %v, want %v", cfg, want)
 		}

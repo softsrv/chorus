@@ -1,4 +1,5 @@
 .qb/ai-readiness.mjs linguist-generated
 web/app/js/contract.gen.js linguist-generated
+web/static/js/contract.gen.js linguist-generated
 web/static/css/daisyui.mjs linguist-vendored
 web/static/css/daisyui-theme.mjs linguist-vendored

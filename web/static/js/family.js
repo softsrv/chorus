@@ -1,5 +1,6 @@
 import { api, ApiError } from './api.js';
 import { state } from './state.js';
+import { LIMITS } from './contract.gen.js';
 import { action, alertBox, card, el, fmtDay, form, showError, logClientError } from './dom.js';
 import { adminPinLocked, adminRequest, checkPin, clearAdminPin, confirmClick, isAdminPinError, managementUnlocked, pinFailure, pinForm, unlockAdmin } from './household.js';
 import { pointsHistoryTable, rewardHistoryTable } from './quests.js';
@@ -401,7 +402,7 @@ async function renderFamily(h, $root, run) {
   const addForm = form({
     fields: [
       { name: 'name', label: 'Name', required: true },
-      { name: 'pin', label: 'PIN (optional, 4 digits)', type: 'password', autocomplete: 'off' },
+      { name: 'pin', label: `PIN (optional, ${LIMITS.PIN_DIGITS} digits)`, type: 'password', autocomplete: 'off' },
     ],
     submit: 'Add member', inline: true,
     onSubmit: async (v) => {
