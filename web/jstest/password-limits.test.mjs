@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { click, installBrowser, installFetch, loadApp, settle, submit, walk } from './harness.mjs';
-import { bootFamilyApp, FAMILY_TOKENS, installFamilyBrowser } from './family-app-boot.mjs';
+import { bootFamilyApp, FAMILY_TOKENS, installFamilyBrowser, installFamilyFetch } from './family-app-boot.mjs';
+import { deliberatelyMalformed, installTypedFetch } from './typed-fetch.mjs';
 import { clearTokens as clearFamilyTokens } from '../app/js/api.js';
 import { clearTokens as clearDevTokens, setTokens } from '../static/js/api.js';
 import { LIMITS } from '../app/js/contract.gen.js';
@@ -13,7 +14,9 @@ const accountRoutes = {
   'GET /me/sessions': () => [200, { items: [] }],
   'GET /me/google-calendar': () => [200, { status: 'unavailable' }],
 };
-const config = () => [200, { password_min_bytes: min, google_sign_in: false, google_calendar: false }];
+const configFields = { google_sign_in: false, google_calendar: false, google_client_id: '' };
+const config = () => [200, { ...configFields, password_min_bytes: min }];
+const install = (t, c, routes) => (c.family ? installFamilyFetch : installTypedFetch)(t, routes);
 const selectTab = ($app, label) => click(walk($app).find((n) => n.getAttribute('role') === 'tab' && n.textContent === label));
 const cases = [
   { title: 'app signup', family: true, url: '#/signup', path: '/auth/register' },
@@ -72,10 +75,10 @@ function assertUnconstrained(input) {
 
 for (const c of cases) {
   for (const [boundary, accepted] of [['minimum', ` ${'é'.repeat((min - 1) / 2)}`], ['maximum', '😀'.repeat(max / 4)]]) {
-    test(`${c.title}: applies inclusive UTF-8 bounds and sends the ${boundary} unchanged`, async () => {
+    test(`${c.title}: applies inclusive UTF-8 bounds and sends the ${boundary} unchanged`, async (t) => {
       const $app = browser(c);
       const key = c.key ?? 'password';
-      const calls = installFetch({ ...accountRoutes, 'GET /auth/config': config,
+      const calls = install(t, c, { ...accountRoutes, 'GET /auth/config': config,
         [`POST ${c.path}`]: () => c.path === '/auth/register' ? [202, { message: 'Check your email.' }] : [204, null],
       });
       await open(c, $app);
@@ -110,9 +113,9 @@ const pending = () => new Promise(() => {});
 
 for (const c of cases) {
   for (const [failure, badConfig] of [
-    ['failed request', () => [503, {}]],
-    ['missing minimum', () => [200, {}]],
-    ['invalid minimum', () => [200, { password_min_bytes: String(min) }]],
+    ['failed request', () => [503, { error: { code: 'unavailable', message: 'Service unavailable.' } }]],
+    ['missing minimum', () => [200, deliberatelyMalformed({ ...configFields }, 'exercise fallback when the minimum is missing')]],
+    ['invalid minimum', () => [200, deliberatelyMalformed({ ...configFields, password_min_bytes: String(min) }, 'exercise fallback when the minimum is not an integer')]],
     ['stalled headers', pending],
     ['stalled JSON', () => [200, pending()]],
   ]) {
@@ -132,9 +135,9 @@ for (const c of cases) {
       });
       let recovered = false;
       let signal;
-      const calls = installFetch({ ...accountRoutes,
+      const calls = install(t, c, { ...accountRoutes,
         'GET /auth/config': (req) => { signal = req.signal; return recovered ? config() : badConfig(); },
-        [`POST ${c.path}`]: () => [422, { error: { message: 'Invalid input.', fields: { [c.key ?? 'password']: 'Server-side field error.' } } }],
+        [`POST ${c.path}`]: () => [422, { error: { code: 'invalid_input', message: 'Invalid input.', fields: { [c.key ?? 'password']: 'Server-side field error.' } } }],
       });
       await open(c, $app);
       const key = c.key ?? 'password';

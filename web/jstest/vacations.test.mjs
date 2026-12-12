@@ -7,8 +7,10 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, loadApp, settle, walk, buttons, click, submit,
+  installBrowser, loadApp, settle, walk, buttons, click, submit,
 } from './harness.mjs';
+import { installTypedFetch, typedRoutes } from './typed-fetch.mjs';
+import { household, member, tokens } from './fixtures/dev-wire.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -24,7 +26,7 @@ let srv;
 let calls;
 let routes;
 
-beforeEach(() => {
+beforeEach((t) => {
   env = installBrowser();
   sessionStorage.setItem('chorus.refresh_token', 'rt');
   srv = {
@@ -33,20 +35,22 @@ beforeEach(() => {
     // The next answer to a vacations or birthdays read, as the server gives it.
     refuse: { vacations: false, birthdays: false },
   };
-  routes = {
-    'POST /auth/refresh': () => [200, {
+  // routes is the stub's route registry: a test adds or replaces a route
+  // there, and its key is checked against API_ROUTES the moment it is added.
+  routes = typedRoutes(t, {
+    'POST /auth/refresh': () => [200, tokens({
       access_token: 'at', refresh_token: 'rt',
       user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
-    }],
-    'GET /households': () => [200, { items: [{ id: H, name: 'Home', timezone: 'UTC', role: 'admin' }] }],
+    })],
+    'GET /households': () => [200, { items: [household({ id: H, name: 'Home', timezone: 'UTC', role: 'admin' })] }],
     [`GET ${HP}/admin-pin`]: () => [200, { set: true }],
-    [`POST ${HP}/admin-pin/verify`]: (q) => (q.body.pin === srv.adminPin ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.')),
+    [`POST ${HP}/admin-pin/verify`]: (q) => (q.body.pin === srv.adminPin ? [200, {}] : err(403, 'wrong_pin', 'Wrong PIN.')),
     [`GET ${HP}/quests`]: () => [200, { items: [], next_offset: null }],
     [`GET ${HP}/combos`]: () => [200, { items: [] }],
     'GET /quest-library': () => [200, { items: [] }],
     [`GET ${HP}/quests/pending`]: () => [200, { items: [] }],
     [`GET ${HP}/reward-redemptions/pending`]: () => [200, { items: [] }],
-    [`GET ${HP}/family-members`]: () => [200, { items: MEMBERS }],
+    [`GET ${HP}/family-members`]: () => [200, { items: MEMBERS.map(member) }],
     [`GET ${HP}/family-members/birthdays`]: () => (srv.refuse.birthdays ? err(403, 'wrong_pin', 'Wrong PIN.') : [200, { items: [] }]),
     [`GET ${HP}/vacations`]: () => (srv.refuse.vacations ? err(403, 'wrong_pin', 'Wrong PIN.') : [200, { items: srv.vacations }]),
     [`POST ${HP}/vacations`]: (q) => {
@@ -57,8 +61,8 @@ beforeEach(() => {
     [`GET ${HP}/events`]: () => [200, { status: 'not_configured', items: [], members: [] }],
     [`PUT ${HP}/family-members/m-maya/birthday`]: (q) => [200, { member_id: 'm-maya', birthday: q.body.birthday, age: 5 }],
     [`DELETE ${HP}/vacations/v1`]: () => { srv.vacations = srv.vacations.filter((v) => v.id !== 'v1'); return [204, null]; },
-  };
-  calls = installFetch(routes);
+  });
+  calls = installTypedFetch(t, routes);
 });
 
 const text = () => env.$app.textContent;
@@ -141,10 +145,10 @@ test('vacations 2.4: a refusal for a PIN already replaced by a re-unlock leaves 
   // the tab locks.
   srv.adminPin = '1234';
   const oldRemove = buttons(rows()[0], 'Remove')[0];
-  const real = globalThis.fetch;
-  globalThis.fetch = async (url, init) => (init.method === 'DELETE' ? { ok: false, status: 403, json: async () => err(403, 'wrong_pin', 'Wrong PIN.')[1] } : real(url, init));
+  const remove = routes[`DELETE ${HP}/vacations/v1`];
+  routes[`DELETE ${HP}/vacations/v1`] = () => err(403, 'wrong_pin', 'Wrong PIN.');
   await removeV1(oldRemove);
-  globalThis.fetch = real;
+  routes[`DELETE ${HP}/vacations/v1`] = remove;
   locked();
   await unlock('1234'); // the admin unlocks with the new PIN
   assert.equal(hasVacationsCard(), true);
@@ -161,9 +165,9 @@ test('vacations 2.4: a refusal for a PIN already replaced by a re-unlock leaves 
 
 // holdRequest stalls the next request of method and path until release(reply):
 // it then answers with reply (a refusal), or as the server would when reply is
-// omitted. start() runs a UI action without waiting for it, as it hangs on the
-// held request until released.
-const refusal = (code) => ({ ok: false, status: 403, json: async () => err(403, code, 'Refused.')[1] });
+// omitted. A refusal is answered by the typed stub too (its route's handler is
+// swapped for the one dispatch), so its request body is still checked.
+const refusal = (code) => err(403, code, 'Refused.');
 const holdRequest = (method, path) => {
   const real = globalThis.fetch;
   let release;
@@ -174,7 +178,16 @@ const holdRequest = (method, path) => {
     if (!held && init.method === method && url.replace(/^\/api\/v1/, '').split('?')[0] === path) {
       held = true;
       await gate;
-      if (reply) return reply;
+      if (reply) {
+        // The stub calls the handler synchronously, so the swap covers this
+        // one dispatch only.
+        const key = `${method} ${path}`;
+        const handler = routes[key];
+        routes[key] = () => reply;
+        const answer = real(url, init);
+        routes[key] = handler;
+        return answer;
+      }
     }
     return real(url, init);
   };
@@ -260,7 +273,7 @@ for (const code of ['wrong_pin', 'admin_pin_required']) {
       const real = routes['GET /households'];
       routes['GET /households'] = () => [200, { items: [...real()[1].items, { id: HB, name: 'Work', timezone: 'UTC', role: 'admin' }] }];
       routes[`GET ${BP}/admin-pin`] = () => [200, { set: bHasPin }];
-      routes[`POST ${BP}/admin-pin/verify`] = (q) => (q.body.pin === '9999' ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.'));
+      routes[`POST ${BP}/admin-pin/verify`] = (q) => (q.body.pin === '9999' ? [200, {}] : err(403, 'wrong_pin', 'Wrong PIN.'));
       routes[`GET ${BP}/family-members`] = () => [200, { items: [{ id: 'm-bo', household_id: HB, name: 'Bo', has_pin: false, points: 0 }] }];
       routes[`GET ${BP}/family-members/birthdays`] = () => [200, { items: [] }];
       routes[`GET ${BP}/vacations`] = () => [200, { items: [] }];

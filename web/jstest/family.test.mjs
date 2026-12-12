@@ -11,6 +11,7 @@ import {
   loadApp, settle, walk, buttons, click, submit, sectionNode, captureConsoleErrors,
 } from './harness.mjs';
 import { H, HP, err, setupFamily } from './family-test-setup.mjs';
+import { deliberatelyMalformed } from './typed-fetch.mjs';
 import * as withHistory from './fixtures/family-member-history.fixture.mjs';
 import * as noHistory from './fixtures/family-member-no-history.fixture.mjs';
 import * as adminAdjustment from './fixtures/family-member-admin-adjustment.fixture.mjs';
@@ -21,8 +22,8 @@ let srv;
 let calls;
 let openFamily;
 
-beforeEach(() => {
-  ({ env, srv, calls, openFamily } = setupFamily());
+beforeEach((t) => {
+  ({ env, srv, calls, openFamily } = setupFamily(t));
 });
 
 const use = (fixture) => { srv.fixture = fixture; srv.members = fixture.members; };
@@ -675,7 +676,7 @@ test('successful birthdays load leaves no failure diagnostic', async (t) => {
 });
 
 test('malformed birthday items report the native TypeError and retain the fixed fallback', async (t) => {
-  srv.birthdays = () => [200, { items: { unexpected: 'fixture payload' } }];
+  srv.birthdays = () => [200, deliberatelyMalformed({ items: { unexpected: 'fixture payload' } }, 'birthday items must trigger the native TypeError and fallback')];
   const records = captureConsoleErrors(t);
   await openUnlockedFamily();
   assert.deepEqual(records, [[{ operation: 'birthdays', cause: 'TypeError' }]]);

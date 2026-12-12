@@ -1,4 +1,6 @@
 import { installBrowser, installFetch, settle, walk, click } from './harness.mjs';
+import { installTypedFetch } from './typed-fetch.mjs';
+import { household, member, tokens } from './fixtures/dev-wire.mjs';
 import * as withHistory from './fixtures/family-member-history.fixture.mjs';
 
 export const H = 'h1';
@@ -7,19 +9,19 @@ export const err = (status, code, message = code) => [status, { error: { code, m
 
 function familyRoutes(srv) {
   const r = {
-    'POST /auth/refresh': () => [200, {
+    'POST /auth/refresh': () => [200, tokens({
       access_token: 'at', refresh_token: 'rt',
       user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
-    }],
-    'GET /households': () => [200, { items: [{ id: H, name: 'Home', timezone: 'UTC', role: 'admin' }] }],
+    })],
+    'GET /households': () => [200, { items: [household({ id: H, name: 'Home', timezone: 'UTC', role: 'admin' })] }],
     [`GET ${HP}/admin-pin`]: () => [200, { set: srv.adminPinSet }],
-    [`POST ${HP}/admin-pin/verify`]: (q) => (q.body.pin === srv.adminPin ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.')),
+    [`POST ${HP}/admin-pin/verify`]: (q) => (q.body.pin === srv.adminPin ? [200, {}] : err(403, 'wrong_pin', 'Wrong PIN.')),
     [`GET ${HP}/quests`]: () => [200, { items: srv.quests, next_offset: null }],
     [`GET ${HP}/combos`]: () => [200, { items: [] }],
     'GET /quest-library': () => [200, { items: [] }],
     [`GET ${HP}/quests/pending`]: () => [200, { items: [] }],
     [`GET ${HP}/reward-redemptions/pending`]: () => [200, { items: [] }],
-    [`GET ${HP}/family-members`]: () => [200, { items: srv.members }],
+    [`GET ${HP}/family-members`]: () => [200, { items: srv.members.map(member) }],
     [`GET ${HP}/family-members/birthdays`]: () => srv.birthdays(),
     [`GET ${HP}/quest-schedules`]: (q) => srv.listSchedules(q),
     [`POST ${HP}/quest-schedules`]: (q) => srv.createSchedule(q),
@@ -37,12 +39,12 @@ function familyRoutes(srv) {
     r[`GET ${HP}/family-members/${m.id}/reward-history`] = (q) => srv.rewardHistory(q, m);
     r[`GET ${HP}/family-members/${m.id}/upcoming-quests`] = (q) => srv.upcoming(q, m);
     r[`POST ${HP}/family-members/${m.id}/points-adjustments`] = (q) => srv.adjust(q, m);
-    r[`POST ${HP}/family-members/${m.id}/verify`] = (q) => ((q.body.pin || '') === '' && !m.has_pin ? [204, null] : err(403, 'wrong_pin'));
+    r[`POST ${HP}/family-members/${m.id}/verify`] = (q) => ((q.body.pin || '') === '' && !m.has_pin ? [200, member(m)] : err(403, 'wrong_pin'));
   }
   return r;
 }
 
-export function setupFamily() {
+export function setupFamily(t) {
   const env = installBrowser();
   sessionStorage.setItem('chorus.refresh_token', 'rt');
   const srv = {
@@ -70,7 +72,8 @@ export function setupFamily() {
     deleteVacation: (_, v) => { srv.vacations = srv.vacations.filter((x) => x !== v); return [204, null]; },
   };
   const routes = () => familyRoutes(srv);
-  const calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  const resolve = (key) => routes()[key];
+  const calls = t ? installTypedFetch(t, routes(), undefined, resolve) : installFetch({}, { resolve });
   const openFamily = async () => {
     await click(walk(env.$app).find((n) => n.tagName === 'A' && n.textContent === 'Family'));
     await settle();

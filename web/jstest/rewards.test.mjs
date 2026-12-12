@@ -9,8 +9,10 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import {
-  installBrowser, installFetch, loadApp, walk, buttons, buttonStarting, click, submit, sectionNode,
+  installBrowser, loadApp, walk, buttons, buttonStarting, click, submit, sectionNode,
 } from './harness.mjs';
+import { installTypedFetch, typedRoutes } from './typed-fetch.mjs';
+import { household, member, redemption, tokens } from './fixtures/dev-wire.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -38,19 +40,19 @@ const LIBRARY = [
 const err = (status, code, message = code, fields) => [status, { error: { code, message, ...(fields ? { fields } : {}) } }];
 
 function routes() {
-  const r = {
-    'POST /auth/refresh': () => [200, {
+  return {
+    'POST /auth/refresh': () => [200, tokens({
       access_token: 'at', refresh_token: 'rt',
       user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
-    }],
-    'GET /households': () => [200, { items: [{ id: H, name: 'Home', timezone: 'UTC', role: 'admin' }] }],
+    })],
+    'GET /households': () => [200, { items: [household({ id: H, name: 'Home', timezone: 'UTC', role: 'admin' })] }],
     [`GET ${HP}/admin-pin`]: () => [200, { set: srv.adminPinSet }],
     [`POST ${HP}/admin-pin/verify`]: (r) => (r.body.pin === srv.adminPin ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.')),
     [`GET ${HP}/quests`]: () => [200, { items: [], next_offset: null }],
     'GET /quest-library': () => [200, { items: [] }],
-    [`GET ${HP}/family-members`]: () => [200, { items: srv.members }],
-    [`POST ${HP}/family-members/m-a/verify`]: () => [204, null],
-    [`POST ${HP}/family-members/m-sam/verify`]: (r) => (r.body.pin === '1234' ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.')),
+    [`GET ${HP}/family-members`]: () => [200, { items: srv.members.map(member) }],
+    [`POST ${HP}/family-members/m-a/verify`]: () => [200, member(srv.members.find((m) => m.id === 'm-a'))],
+    [`POST ${HP}/family-members/m-sam/verify`]: (r) => (r.body.pin === '1234' ? [200, member(srv.members.find((m) => m.id === 'm-sam'))] : err(403, 'wrong_pin', 'Wrong PIN.')),
     [`GET ${HP}/quests/pending`]: () => [200, { items: [] }],
     [`GET ${HP}/reward-redemptions/pending`]: (r) => (srv.pendingRewards ? srv.pendingRewards(r) : [200, { items: [] }]),
     [`GET ${HP}/rewards`]: () => [200, { items: srv.rewards }],
@@ -72,25 +74,13 @@ function routes() {
       srv.rewards = [...srv.rewards, copy];
       return [201, copy];
     },
-    ...srv.extra,
+    // Any member's pending redemptions and any reward's redeem, unless a test registers its own.
+    [`GET ${HP}/family-members/{memberID}/reward-redemptions/pending`]: (req) => (srv.memberPendingRewards ? srv.memberPendingRewards(req) : [200, { items: srv.pendingRedemptions || [] }]),
+    [`POST ${HP}/rewards/{rewardID}/redeem`]: (req) => (srv.redeem ? srv.redeem(req) : [201, { id: 'red-1', reward_id: req.path.split('/')[4], status: 'pending' }]),
   };
-  return new Proxy(r, {
-    get(target, prop) {
-      if (prop in target) return target[prop];
-      if (typeof prop === 'string') {
-        if (prop.startsWith(`GET ${HP}/family-members/`) && prop.endsWith('/reward-redemptions/pending')) {
-          return (req) => (srv.memberPendingRewards ? srv.memberPendingRewards(req) : [200, { items: srv.pendingRedemptions || [] }]);
-        }
-        if (prop.startsWith(`POST ${HP}/rewards/`) && prop.endsWith('/redeem')) {
-          return (req) => (srv.redeem ? srv.redeem(req) : [201, { id: 'red-1', reward_id: prop.split('/')[3], status: 'pending' }]);
-        }
-      }
-      return undefined;
-    },
-  });
 }
 
-beforeEach(() => {
+beforeEach((t) => {
   env = installBrowser();
   sessionStorage.setItem(REFRESH_KEY, 'rt');
   signedOut = 0;
@@ -101,9 +91,11 @@ beforeEach(() => {
     rewards: [reward()],
     members: [{ id: 'm-a', household_id: H, name: 'Ann', has_pin: false, points: 0 }],
     pendingRedemptions: [],
-    extra: {},
   };
-  calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  // srv.extra is the stub's route registry: a test adds or replaces a route
+  // there, and its key is checked against API_ROUTES the moment it is added.
+  srv.extra = typedRoutes(t, routes());
+  calls = installTypedFetch(t, srv.extra);
 });
 
 const text = () => env.$app.textContent;

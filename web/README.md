@@ -103,6 +103,22 @@ Regenerate with the command under "API field spellings".
 pins both modules' export order and checks that every `API_TYPES` key is an
 `API_FIELDS` spelling.
 
+## Runtime checks for API fixtures
+
+`make test-js` checks routed API calls exercised by opted-in family-app and
+dev-client tests. Both clients use the same checker in `web/jstest/wire-check.mjs`
+with the app module's generated route, body and error schemas. It rejects
+undeclared request keys, unexpected request bodies and wrong wire types, but
+request keys are not required. Success and error fixtures must include their
+non-optional fields. A violation fails the owning test at teardown, even if the
+client catches an error. Unmatched stubs keep their default 404, and the checker
+doesn't wait for abandoned deferred fixtures.
+
+Dev-client inputs intentionally sent as typed are listed in
+`web/jstest/wire-allowances.json`. A deliberately malformed reply is tagged at
+its fixture with a reason; the exception applies only to that fixture object.
+These runtime checks do not cover calls that the opted-in tests do not exercise.
+
 ## Form limits
 
 The handler-side freshness test also checks `LIMITS`; use the same regeneration
