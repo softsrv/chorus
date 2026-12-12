@@ -120,31 +120,14 @@ func TestBrowserContractExportOrder(t *testing.T) {
 // export, as the generator writes it: one `"Name": {fields},` line per type.
 // A trailing ? (an omitempty field) is not part of the spelling.
 func apiTypeKeys(src string) (map[string][]string, error) {
-	_, body, found := strings.Cut(src, "export const API_TYPES = {\n")
-	if !found {
-		return nil, fmt.Errorf("no API_TYPES export")
+	decoded, err := browserAPITypes(src)
+	if err != nil {
+		return nil, err
 	}
-	body, _, found = strings.Cut(body, "};\n")
-	if !found {
-		return nil, fmt.Errorf("API_TYPES is not terminated")
-	}
-	types := make(map[string][]string)
-	for _, line := range strings.Split(strings.TrimSuffix(body, "\n"), "\n") {
-		line = strings.TrimSuffix(strings.TrimSpace(line), ",")
-		rest, ok := strings.CutPrefix(line, `"`)
-		if !ok {
-			return nil, fmt.Errorf("API_TYPES line %q is not one type", line)
-		}
-		name, fields, ok := strings.Cut(rest, `": `)
-		if !ok {
-			return nil, fmt.Errorf("API_TYPES line %q is not one type", line)
-		}
-		var decoded map[string]string
-		if err := json.Unmarshal([]byte(fields), &decoded); err != nil {
-			return nil, fmt.Errorf("API_TYPES type %s: %w", name, err)
-		}
-		for key := range decoded {
-			types[name] = append(types[name], strings.TrimSuffix(key, "?"))
+	types := make(map[string][]string, len(decoded))
+	for name, fields := range decoded {
+		for key := range fields {
+			types[name] = append(types[name], key)
 		}
 	}
 	return types, nil

@@ -122,6 +122,24 @@ Dev-client inputs intentionally sent as typed are listed in
 its fixture with a reason; the exception applies only to that fixture object.
 These runtime checks do not cover calls that the opted-in tests do not exercise.
 
+## Dev-client request bodies in source
+
+`go test ./web -run '^TestBrowserPayload'` scans served JavaScript recursively
+under `web/static/js`, including calls no JS test runs. It uses the same call
+reader as the method/path guard and checks each readable request body against
+its endpoint's generated `API_ROUTES` and `API_TYPES` entry. It rejects keys
+from other endpoints and incompatible literal kinds. It does not infer computed
+values, check nested values, or require omitted keys; the runtime checker above
+validates actual payloads and replies in opted-in suites.
+
+Unreadable body expressions and spreads must be named in
+`browserPayloadUnresolvedBodies` in `web/payload_contract_test.go`. Each entry
+records the file, route, expression, reason, and exact occurrence count. Both
+unlisted occurrences and stale entries fail. An allowed spread does not exempt
+its surrounding fields. On routes that take no body, an omitted or explicitly
+`undefined` argument is fine, but `null` is a body. The family app is not scanned
+by this source check; the existing method/path guard still covers both clients.
+
 ## Form limits
 
 The handler-side freshness test also checks `LIMITS`; use the same regeneration
