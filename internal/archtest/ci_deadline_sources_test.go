@@ -1,6 +1,7 @@
 package archtest
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,33 +41,40 @@ func deadlineCheckSources(root string, paths []string, docs map[string]*yaml.Nod
 }
 
 func deadlineCheckTracked(root, path string, dockerfile bool) error {
+	name := filepath.Base(path)
+	ext := filepath.Ext(name)
+	makefile := name == "Makefile" || name == "makefile" || name == "GNUmakefile" || ext == ".mk"
+	// A locally deleted workflow is absent from readCIWorkflows, but is
+	// still a known source if it is present in the index.
+	workflow := filepath.Dir(path) == filepath.Join(".github", "workflows") && (ext == ".yml" || ext == ".yaml")
+	action := name == "action.yml" || name == "action.yaml"
+	shell := ext != "" && strings.Contains("|.sh|.bash|.dash|.ash|.ksh|.zsh|.fish|.csh|.tcsh|", "|"+ext+"|")
 	data, err := os.ReadFile(filepath.Join(root, path))
 	if err != nil {
+		if !dockerfile && !makefile && !workflow && !action && !shell && errors.Is(err, os.ErrNotExist) {
+			return nil // An optional shebang probe has no file to inspect.
+		}
 		return err
 	}
 	text := string(data)
-	name := filepath.Base(path)
 	switch {
 	case dockerfile:
 		return deadlineDockerSource(path, text)
-	case name == "Makefile" || name == "makefile" || name == "GNUmakefile" || filepath.Ext(name) == ".mk":
+	case makefile:
 		return deadlineMakeSource(path, text)
-	case name == "action.yml" || name == "action.yaml":
+	case workflow || action:
 		doc, err := pinYAML(path, data)
 		if err != nil {
 			return err
 		}
 		return deadlineYAMLSource(path, doc)
-	case deadlineIsShell(name, text):
+	case shell || deadlineHasShellShebang(text):
 		return deadlineShell(path, 1, text, deadlinePlain)
 	}
 	return nil
 }
 
-func deadlineIsShell(name, text string) bool {
-	if strings.Contains("|.sh|.bash|.dash|.ash|.ksh|.zsh|.fish|.csh|.tcsh|", "|"+filepath.Ext(name)+"|") && filepath.Ext(name) != "" {
-		return true
-	}
+func deadlineHasShellShebang(text string) bool {
 	first, _, _ := strings.Cut(text, "\n")
 	return strings.HasPrefix(first, "#!") && deadlineShellShebang.MatchString(first[2:])
 }

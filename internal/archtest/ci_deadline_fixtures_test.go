@@ -1,6 +1,9 @@
 package archtest
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -9,14 +12,8 @@ const deadlineGoodCurl = `curl -q -g -fsSLo out --max-time 120 --connect-timeout
 
 func deadlineIndexedSource(t *testing.T, path, source string) error {
 	t.Helper()
-	root := t.TempDir()
-	if _, err := pinCommand(root, "git", "init", "-q"); err != nil {
-		t.Fatal(err)
-	}
-	deadlineFixtureFile(t, root, path, source)
-	if _, err := pinCommand(root, "git", "add", "--", path); err != nil {
-		t.Fatal(err)
-	}
+	root := deadlineSourceRepo(t)
+	deadlineStageSource(t, root, path, source)
 	if strings.HasPrefix(path, ".github/workflows/") {
 		paths, docs, err := readCIWorkflows(root)
 		if err != nil {
@@ -25,6 +22,66 @@ func deadlineIndexedSource(t *testing.T, path, source string) error {
 		return deadlineCheckSources(root, paths, docs)
 	}
 	return deadlineCheckSources(root, nil, nil)
+}
+
+func deadlineSourceRepo(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if _, err := pinCommand(root, "git", "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func deadlineStageSource(t *testing.T, root, path, source string) {
+	t.Helper()
+	deadlineFixtureFile(t, root, path, source)
+	if _, err := pinCommand(root, "git", "add", "--", path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCITimeLimitsDeletedSources(t *testing.T) {
+	const liveWorkflow = ".github/workflows/ci.yml"
+	for _, tc := range []struct {
+		path        string
+		wantMissing bool
+	}{
+		{".dockerignore", false},
+		{"ops/local.Dockerfile", true},
+		{"ops/dev.Containerfile", true},
+		{"Makefile", true},
+		{"ops/GNUmakefile", true},
+		{"ops/makefile", true},
+		{"ops/tools.mk", true},
+		{".github/workflows/deleted.yml", true},
+		{".github/workflows/deleted.yaml", true},
+		{"tools/action.yml", true},
+		{"tools/action.yaml", true},
+		{"tools/release.sh", true},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			root := deadlineSourceRepo(t)
+			deadlineStageSource(t, root, liveWorkflow, "jobs: {}\n")
+			deadlineStageSource(t, root, tc.path, "placeholder\n")
+			if err := os.Remove(filepath.Join(root, tc.path)); err != nil {
+				t.Fatal(err)
+			}
+			paths, docs, err := readCIWorkflows(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = deadlineCheckSources(root, paths, docs)
+			if !tc.wantMissing {
+				deadlineWant(t, err, "")
+				return
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("expected missing source error for %s, got %v", tc.path, err)
+			}
+			deadlineWant(t, err, tc.path)
+		})
+	}
 }
 
 func TestCITimeLimitsDownloads(t *testing.T) {
