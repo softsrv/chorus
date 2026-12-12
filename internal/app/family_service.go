@@ -151,20 +151,12 @@ func (s *FamilyService) PointsHistory(ctx context.Context, userID, householdID, 
 		return nil, err
 	}
 
-	if limit <= 0 {
-		limit = 50
-	} else if limit > 100 {
-		limit = 100
-	}
-	if offset < 0 {
-		offset = 0
-	}
-
+	pageLimit, pageOffset := historyServicePage(limit, offset)
 	rows, err := s.q.ListMemberPointsAwards(ctx, db.ListMemberPointsAwardsParams{
 		HouseholdID: householdID,
 		MemberID:    memberID,
-		Limit:       limit,
-		Offset:      offset,
+		Limit:       pageLimit,
+		Offset:      pageOffset,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list member points awards: %w", err)
@@ -282,7 +274,7 @@ func (s *FamilyService) AdjustPoints(ctx context.Context, userID, householdID, m
 }
 
 // Create adds a new family member to the household. Requires admin role and admin PIN if set.
-// Name must be 1-50 characters. An optional PIN must contain exactly PINDigits ASCII digits.
+// Name must be 1-50 characters. PIN is optional; if provided, it must be exactly 4 digits.
 func (s *FamilyService) Create(ctx context.Context, userID, householdID uuid.UUID, in FamilyMemberInput, adminPin string) (Member, error) {
 	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
 	if err != nil {

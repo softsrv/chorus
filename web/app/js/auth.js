@@ -1,23 +1,11 @@
-import { ApiError, DEVICE_NAME, api, authConfig, clearTokens, publicApi, session, setTokens } from './api.js';
+import { ApiError, DEVICE_NAME, api, clearTokens, publicApi, session, setTokens } from './api.js';
+import { authConfig } from './api.js';
 import { busy, emoji, field, h, input, mount } from './dom.js';
 import { brand, errorText, toast } from './ui.js';
 import { ROUTES, go } from './nav.js';
 import { LIMITS } from './contract.gen.js';
 import { textProblem } from './form-limits.js';
-import { passwordGuidance, passwordProblem } from './form-limits.js';
 import { goTrim } from './util.js';
-
-function newPasswordPolicy() {
-  const hint = h('div', { class: 'tiny muted', attrs: { role: 'status' }, text: 'Checking this server’s password minimum…' });
-  const ready = authConfig().then((cfg) => {
-    const min = cfg?.password_min_bytes;
-    return Number.isInteger(min) && min >= LIMITS.PASSWORD_MIN_BYTES_FLOOR ? min : null;
-  }, () => null).then((min) => {
-    hint.textContent = passwordGuidance(min);
-    return min;
-  });
-  return { hint, ready };
-}
 
 // ── Landing ───────────────────────────────────────────────────────────────
 export function landingView(root) {
@@ -42,6 +30,32 @@ export function landingView(root) {
     h('footer', { class: 'footer', text: 'Made with 💜 for busy families · QuestParty' })));
 }
 
+const serverMinimum = 'The server checks the minimum password length.';
+const passwordEncoder = new TextEncoder();
+
+function passwordProblem(value, minimum) {
+  if (!value) return 'Please enter your password.';
+  const bytes = passwordEncoder.encode(value).length;
+  if (bytes > LIMITS.MAX_PASSWORD_BYTES) return `Use at most ${LIMITS.MAX_PASSWORD_BYTES} bytes.`;
+  if (minimum !== undefined && bytes < minimum) return `Use at least ${minimum} bytes.`;
+  return '';
+}
+
+// The field and minimum belong to this mount, not to the navigation root.
+async function loadPasswordMinimum(password) {
+  const hint = password.querySelector('.tiny');
+  try {
+    const minimum = (await authConfig())?.password_min_length;
+    if (Number.isSafeInteger(minimum) && minimum > 0 && minimum <= LIMITS.MAX_PASSWORD_BYTES) {
+      hint.textContent = `At least ${minimum} bytes.`;
+      return minimum;
+    }
+    hint.textContent = serverMinimum;
+  } catch {
+    hint.textContent = serverMinimum;
+  }
+}
+
 // ── Sign in / create account ──────────────────────────────────────────────
 export function authView(root, mode) {
   const isSignup = mode === 'signup';
@@ -50,14 +64,14 @@ export function authView(root, mode) {
 
   const name = field('Your name', input({ name: 'display_name', autocomplete: 'name', placeholder: 'e.g. Alex', required: true }));
   const email = field('Email', input({ name: 'email', type: 'email', autocomplete: 'email', inputMode: 'email', placeholder: 'you@example.com', required: true }));
-  const policy = isSignup ? newPasswordPolicy() : null;
-  const password = field('Password', input({ name: 'password', type: 'password', autocomplete: isSignup ? 'new-password' : 'current-password', required: true }));
+  const password = field('Password', input({ name: 'password', type: 'password', autocomplete: isSignup ? 'new-password' : 'current-password', required: true }), isSignup ? serverMinimum : null);
+  let minimum;
   const fields = { display_name: name, email, password };
   const val = (f) => f.querySelector('input').value;
 
   const submit = h('button', { class: 'btn btn-big btn-block btn-grape', type: 'submit', text: isSignup ? 'Create my family' : 'Sign in' });
   const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(submit, send); } },
-    formError, isSignup && name, email, password, policy?.hint, submit);
+    formError, isSignup && name, email, password, submit);
 
   async function send() {
     showFormError('');
@@ -68,24 +82,19 @@ export function authView(root, mode) {
     const nameMsg = isSignup && textProblem(displayName, LIMITS.MIN_DISPLAY_NAME_RUNES, LIMITS.MAX_DISPLAY_NAME_RUNES, 'Please add your name.');
     let bad = Boolean(nameMsg);
     if (nameMsg) name.setError(nameMsg);
-    const address = val(email).trim();
-    const emailMsg = emailProblem(address);
+    const emailMsg = emailProblem(val(email));
     if (emailMsg) { email.setError(emailMsg); bad = true; }
-    const credential = val(password);
-    if (!credential) { password.setError('Please enter your password.'); bad = true; }
+    const secret = val(password);
+    const passwordMsg = passwordProblem(secret, minimum);
+    if (passwordMsg) { password.setError(passwordMsg); bad = true; }
     if (bad) return;
-    if (policy) {
-      const problem = passwordProblem(credential, await policy.ready);
-      if (!root.contains(form)) return;
-      if (problem) { password.setError(problem); return; }
-    }
     try {
       if (isSignup) {
-        await publicApi('POST', '/auth/register', { email: address, password: credential, display_name: displayName, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '' });
-        if (root.contains(form)) checkInboxView(root, address);
+        await publicApi('POST', '/auth/register', { email: val(email).trim(), password: secret, display_name: displayName, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '' });
+        checkInboxView(root, val(email).trim());
         return;
       }
-      setTokens(await publicApi('POST', '/auth/login', { email: address, password: credential, device_name: DEVICE_NAME }));
+      setTokens(await publicApi('POST', '/auth/login', { email: val(email).trim(), password: secret, device_name: DEVICE_NAME }));
       go(ROUTES.home);
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) {
@@ -113,6 +122,7 @@ export function authView(root, mode) {
         form,
         !isSignup && h('p', { class: 'auth-foot' }, h('a', { href: ROUTES.forgot, text: 'Forgot your password?' }))))));
   (isSignup ? name : email).querySelector('input').focus();
+  if (isSignup) loadPasswordMinimum(password).then((value) => { minimum = value; });
 }
 
 // emailProblem says what is wrong with an email address the user typed, or
@@ -221,19 +231,18 @@ export async function verifyLinkView(root, token) {
 export function resetView(root, token) {
   if (!token) { linkTroubleView(root, 'reset'); return; }
   const formError = h('div', { class: 'form-error hidden', attrs: { role: 'alert' } });
-  const policy = newPasswordPolicy();
-  const password = field('New password', input({ name: 'password', type: 'password', autocomplete: 'new-password', required: true }));
+  const password = field('New password', input({ name: 'password', type: 'password', autocomplete: 'new-password', required: true }), serverMinimum);
+  let minimum;
   const submit = h('button', { class: 'btn btn-big btn-block btn-grape', type: 'submit', text: 'Save my new password' });
-  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => { e.preventDefault(); busy(submit, send); } }, formError, password, policy.hint, submit);
+  const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => { e.preventDefault(); busy(submit, send); } }, formError, password, submit);
   async function send() {
     formError.classList.add('hidden');
     password.setError('');
-    const credential = password.querySelector('input').value;
-    const problem = passwordProblem(credential, await policy.ready);
-    if (!root.contains(form)) return;
-    if (problem) { password.setError(problem); return; }
+    const secret = password.querySelector('input').value;
+    const passwordMsg = passwordProblem(secret, minimum);
+    if (passwordMsg) { password.setError(passwordMsg); return; }
     try {
-      await publicApi('POST', '/auth/reset-password', { token, password: credential });
+      await publicApi('POST', '/auth/reset-password', { token, password: secret });
     } catch (err) {
       if (err instanceof ApiError && err.status === 422) password.setError(sentence(err.fields.password || errorText(err)));
       else if (err instanceof ApiError && err.status === 400) linkTroubleView(root, 'reset', err);
@@ -246,6 +255,7 @@ export function resetView(root, token) {
   }
   mount(root, linkPage('🔑', 'Choose a new password', h('p', { class: 'sub', text: 'Pick something you’ll remember. This signs you out everywhere else.' }), form));
   password.querySelector('input').focus();
+  loadPasswordMinimum(password).then((value) => { minimum = value; });
 }
 
 // linkTroubleView explains a missing, used or expired emailed link. A refused

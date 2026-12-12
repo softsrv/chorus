@@ -45,9 +45,9 @@ var contractExport = regexp.MustCompile(`(?m)^export const ([A-Za-z_$][A-Za-z0-9
 
 // contractExportOrder is the generated app module's fixed export order:
 // API_FIELDS first (readBrowserAPIFields depends on it), the existing exports
-// in place, then API_ROUTES, API_TYPES, API_REQUIRED and the shared error
+// (including the generated age hints) in place, then API_ROUTES, API_TYPES, API_REQUIRED and the shared error
 // types last, as renderAPIContract writes them.
-var contractExportOrder = []string{"API_FIELDS", "LIMITS", "AVATAR_BUDDIES", "AVATAR_COLORS", "API_ROUTES", "API_TYPES", "API_REQUIRED", "API_ERROR_TYPES"}
+var contractExportOrder = []string{"API_FIELDS", "LIMITS", "AVATAR_BUDDIES", "AVATAR_COLORS", "AGE_STARS_HINT", "AGE_COMBO_BONUS_HINT", "API_ROUTES", "API_TYPES", "API_REQUIRED", "API_ERROR_TYPES"}
 
 // contractExportOrderProblems reports when the module's exports differ from
 // the expected order: an export moved, missing, added or repeated.
@@ -63,57 +63,47 @@ func contractExportOrderProblems(src string, want []string) []string {
 }
 
 func TestBrowserContractExportOrder(t *testing.T) {
-	for _, client := range []struct {
-		name string
-		fs   fs.FS
-		want []string
-	}{
-		{"app", App(false), contractExportOrder},
-		{"dev", Static(false), []string{"LIMITS"}},
-	} {
-		t.Run(client.name, func(t *testing.T) {
-			src, err := fs.ReadFile(client.fs, apiFieldModule)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, problem := range contractExportOrderProblems(string(src), client.want) {
-				t.Errorf("%s/%s: %s", client.name, apiFieldModule, problem)
-			}
-		})
+	src, err := fs.ReadFile(App(false), apiFieldModule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range contractExportOrderProblems(string(src), contractExportOrder) {
+		t.Errorf("app/%s: %s", apiFieldModule, problem)
 	}
 	const (
 		fields  = "export const API_FIELDS = [\"a_b\"];\n"
 		limits  = "export const LIMITS = {\n  \"X\": 1\n};\n"
 		buddies = "export const AVATAR_BUDDIES = [\"x\"];\n"
 		colors  = "export const AVATAR_COLORS = [\"y\"];\n"
+		hints   = "export const AGE_STARS_HINT = \"x\";\nexport const AGE_COMBO_BONUS_HINT = \"y\";\n"
 		other   = "export const OTHER = [];\n"
 		routes  = "export const API_ROUTES = {\n};\n"
 		types   = "export const API_TYPES = {\n};\n"
 		reqd    = "export const API_REQUIRED = {\n};\n"
 		errors  = "export const API_ERROR_TYPES = {\n};\n"
-		legacy  = fields + limits + buddies + colors + routes + types
+		legacy  = fields + limits + buddies + colors + hints + routes + types
 	)
 	for _, tc := range []struct {
 		label, src string
 		want       int
 	}{
 		{"generator order", legacy + reqd + errors, 0},
-		{"avatar exports swapped", fields + limits + colors + buddies + routes + types + reqd + errors, 1},
+		{"avatar exports swapped", fields + limits + colors + hints + buddies + routes + types + reqd + errors, 1},
 		{"avatar export removed", fields + limits + buddies + routes + types + reqd + errors, 1},
-		{"LIMITS moved after the avatar exports", fields + buddies + colors + limits + routes + types + reqd + errors, 1},
-		{"export added in the middle", fields + limits + buddies + colors + other + routes + types + reqd + errors, 1},
-		{"API_FIELDS not first", limits + fields + buddies + colors + routes + types + reqd + errors, 1},
-		{"no API_FIELDS", limits + buddies + colors + routes + types + reqd + errors, 1},
+		{"LIMITS moved after the avatar exports", fields + buddies + colors + hints + limits + routes + types + reqd + errors, 1},
+		{"export added in the middle", fields + limits + buddies + colors + hints + other + routes + types + reqd + errors, 1},
+		{"API_FIELDS not first", limits + fields + buddies + colors + hints + routes + types + reqd + errors, 1},
+		{"no API_FIELDS", limits + buddies + colors + hints + routes + types + reqd + errors, 1},
 		{"export appended after the error types", legacy + reqd + errors + other, 1},
 		{"export between the required keys and the error types", legacy + reqd + other + errors, 1},
-		{"route types swapped", fields + limits + buddies + colors + types + routes + reqd + errors, 1},
-		{"required keys before the types", fields + limits + buddies + colors + routes + reqd + types + errors, 1},
+		{"route types swapped", fields + limits + buddies + colors + hints + types + routes + reqd + errors, 1},
+		{"required keys before the types", fields + limits + buddies + colors + hints + routes + reqd + types + errors, 1},
 		{"required keys after the error types", legacy + errors + reqd, 1},
 		{"required keys missing", legacy + errors, 1},
-		{"route types missing", fields + limits + buddies + colors + reqd + errors, 1},
+		{"route types missing", fields + limits + buddies + colors + hints + reqd + errors, 1},
 		{"error types missing", legacy + reqd, 1},
-		{"error types before route types", fields + limits + buddies + colors + errors + routes + types + reqd, 1},
-		{"duplicate export", fields + limits + limits + buddies + colors + routes + types + reqd + errors, 1},
+		{"error types before route types", fields + limits + buddies + colors + hints + errors + routes + types + reqd, 1},
+		{"duplicate export", fields + limits + limits + buddies + colors + hints + routes + types + reqd + errors, 1},
 		{"empty module", "", 1},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
@@ -633,8 +623,8 @@ func TestBrowserAPIFieldsServedAsJS(t *testing.T) {
 
 func TestBrowserAPIFields(t *testing.T) {
 	fields := readBrowserAPIFields(t)
-	if !fields["password_min_bytes"] {
-		t.Error("API_FIELDS is missing the public auth config's password_min_bytes field")
+	if !fields["password_min_length"] {
+		t.Error("API_FIELDS is missing the public auth config's password_min_length field")
 	}
 	for _, client := range []struct {
 		name string

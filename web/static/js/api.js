@@ -97,21 +97,21 @@ export async function api(method, path, body, { headers } = {}) {
 
 export { DEVICE_NAME };
 
-export async function publicApi(method, path, body) {
-  return request(method, path, body, { auth: false });
+export async function publicApi(method, path, body, { signal } = {}) {
+  return request(method, path, body, { auth: false, signal });
 }
 
 export async function authConfig() {
   const controller = new AbortController();
   let timer;
-  const deadline = new Promise((resolve) => {
-    timer = setTimeout(() => { resolve(null); controller.abort(); }, 2000);
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Auth configuration request timed out.'));
+      controller.abort();
+    }, 3000);
   });
   try {
-    return await Promise.race([request('GET', '/auth/config', undefined, { auth: false, signal: controller.signal }), deadline]);
-  } catch (err) {
-    logFallback('auth-config-unavailable', err instanceof ApiError ? err.status : undefined);
-    return null;
+    return await Promise.race([publicApi('GET', '/auth/config', undefined, { signal: controller.signal }), deadline]);
   } finally {
     clearTimeout(timer);
   }
@@ -136,8 +136,8 @@ async function request(method, path, body, { auth, headers: extra = {}, signal }
     res = await fetch(`/api/v1${path}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
       signal,
+      body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (err) {
     onLog({ method, path, status: 0, ms: 0, request: body, response: String(err) });

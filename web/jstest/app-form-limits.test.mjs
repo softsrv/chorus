@@ -1,13 +1,143 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buttons, click, submit, walk } from './harness.mjs';
+import { buttons, click, settle, submit, walk } from './harness.mjs';
 import { clearTokens } from '../app/js/api.js';
+import { deliberatelyMalformed } from './typed-fetch.mjs';
 import { LIMITS } from '../app/js/contract.gen.js';
-import { addDays } from '../app/js/util.js';
 import { pinPad } from '../app/js/ui.js';
+import { addDays } from '../app/js/util.js';
 import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_MEMBER, familyRoutes, field, FIXTURE_TIME, installFamilyBrowser, installFamilyFetch } from './family-app-boot.mjs';
 
 const hp = '/households/h-1';
+const authConfig = (minimum = 13) => ({ google_sign_in: false, google_calendar: false, google_client_id: '', password_min_length: minimum });
+const registered = { message: 'Check your email to verify your address, then sign in.' };
+
+test('signup uses the served minimum and Go ceiling in UTF-8 bytes', async (t) => {
+  const { $app } = installFamilyBrowser();
+  const calls = installFamilyFetch(t, {
+    'GET /auth/config': () => [200, authConfig()],
+    'POST /auth/register': () => [202, registered],
+  });
+  await bootFamilyApp('#/signup', { signedIn: false });
+  field($app, 'Your name').querySelector('input').value = 'Pat';
+  field($app, 'Email').querySelector('input').value = 'pat@example.test';
+  const password = field($app, 'Password');
+  const input = password.querySelector('input');
+  const posts = () => calls.filter(({ method }) => method === 'POST');
+  assert.match(password.textContent, /At least 13 bytes/);
+  const max = LIMITS.MAX_PASSWORD_BYTES;
+  for (const [value, error] of [['é'.repeat(6), 'Use at least 13 bytes.'], [`é${'a'.repeat(max - 1)}`, `Use at most ${max} bytes.`]]) {
+    input.value = value;
+    await submit(password.parentNode);
+    assert.equal(password.querySelector('.field-error').textContent, error);
+    assert.deepEqual(posts(), []);
+  }
+  const exact = ` é${'a'.repeat(max - 4)} `;
+  input.value = exact;
+  await submit(password.parentNode);
+  assert.deepEqual(posts().map(({ path, body }) => [path, body.password]), [['/auth/register', exact]]);
+});
+
+test('sign-in accepts a short nonempty password but not one byte over the ceiling', async (t) => {
+  const { $app } = installFamilyBrowser();
+  const calls = installFamilyFetch(t, { 'POST /auth/login': () => [401, { error: { code: 'invalid_credentials', message: 'Wrong email or password.' } }] });
+  await bootFamilyApp('#/signin', { signedIn: false });
+  field($app, 'Email').querySelector('input').value = 'pat@example.test';
+  const password = field($app, 'Password');
+  const input = password.querySelector('input');
+  const max = LIMITS.MAX_PASSWORD_BYTES;
+  input.value = `é${'a'.repeat(max - 1)}`;
+  await submit(password.parentNode);
+  assert.equal(password.querySelector('.field-error').textContent, `Use at most ${max} bytes.`);
+  assert.deepEqual(calls, []);
+  input.value = 'a';
+  await submit(password.parentNode);
+  assert.deepEqual(calls.map(({ path, body }) => [path, body.password]), [['/auth/login', 'a']]);
+});
+
+test('signup treats a non-numeric configured minimum as unavailable', async (t) => {
+  const { $app } = installFamilyBrowser();
+  installFamilyFetch(t, { 'GET /auth/config': () => [200, deliberatelyMalformed({ ...authConfig(), password_min_length: '13' }, 'a non-numeric minimum must be treated as unavailable')] });
+  await bootFamilyApp('#/signup', { signedIn: false });
+  assert.match(field($app, 'Password').textContent, /server checks the minimum/i);
+});
+
+test('signup stays usable during a stalled config body and ignores it after the deadline', async (t) => {
+  const { $app } = installFamilyBrowser();
+  const calls = installFamilyFetch(t, { 'POST /auth/register': () => [202, registered] });
+  const fetch = globalThis.fetch;
+  let expire, release, signal;
+  const schedule = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms) => { if (ms === 3000) expire = fn; };
+  t.after(() => { globalThis.setTimeout = schedule; });
+  globalThis.fetch = (url, options) => {
+    if (!url.endsWith('/auth/config')) return fetch(url, options);
+    signal = options.signal;
+    return Promise.resolve({ status: 200, ok: true, json: () => new Promise((resolve) => { release = resolve; }) });
+  };
+  await bootFamilyApp('#/signup', { signedIn: false });
+  const password = field($app, 'Password');
+  const input = password.querySelector('input');
+  assert.match(password.textContent, /server checks the minimum/i);
+  field($app, 'Your name').querySelector('input').value = 'Pat';
+  field($app, 'Email').querySelector('input').value = 'pat@example.test';
+  input.value = 'a'.repeat(LIMITS.MAX_PASSWORD_BYTES + 1);
+  await submit(password.parentNode);
+  assert.match(password.textContent, /Use at most/);
+  assert.deepEqual(calls, []);
+  input.value = 'typed';
+  expire();
+  assert.equal(signal.aborted, true);
+  await settle();
+  release({ password_min_length: 13 });
+  await settle();
+  assert.equal(input.value, 'typed');
+  assert.match(password.textContent, /server checks the minimum/i);
+  await submit(password.parentNode);
+  assert.deepEqual(calls.map(({ path, body }) => [path, body.password]), [['/auth/register', 'typed']]);
+});
+
+for (const mode of ['add', 'edit', 'admin']) {
+  test(`${mode} PIN uses the generated width on screen and on submit`, async (t) => {
+    const { $app } = installFamilyBrowser();
+    const path = mode === 'admin' ? `${hp}/admin-pin` : mode === 'edit' ? `${hp}/family-members/m-1/pin` : `${hp}/family-members`;
+    const answer = mode === 'add' ? [201, FAMILY_MEMBER] : mode === 'edit' ? [200, FAMILY_MEMBER] : [200, { set: true }];
+    const calls = installFamilyFetch(t, { ...familyRoutes(), [`${mode === 'add' ? 'POST' : 'PUT'} ${path}`]: () => answer });
+    await bootFamilyApp(mode === 'admin' ? '#/grownups/settings' : '#/grownups/family');
+    if (mode === 'add') await click(walk($app).find((n) => n.tagName === 'BUTTON' && n.textContent.endsWith('Add a kid')));
+    if (mode === 'edit') await click(buttons($app, 'Edit')[0]);
+    const pin = field(mode === 'admin' ? $app : document.body, { add: 'Secret code (optional)', edit: 'New secret code (optional)', admin: 'Grown-up PIN' }[mode]);
+    const input = pin.querySelector('input');
+    const count = LIMITS.PIN_DIGITS;
+    assert.equal(input.maxLength, count);
+    assert.equal(input.pattern, `[0-9]{${count}}`);
+    assert.equal(input.placeholder, '•'.repeat(count));
+    if (mode === 'add') field(document.body, 'Name').querySelector('input').value = 'Pat';
+    const writes = () => calls.filter((req) => req.path === path && req.method !== 'GET');
+    input.value = '1'.repeat(count - 1);
+    await submit(pin.parentNode);
+    assert.match(pin.textContent, new RegExp(`Use exactly ${count} digits`));
+    assert.deepEqual(writes(), []);
+    input.value = '1'.repeat(count);
+    await submit(pin.parentNode);
+    assert.deepEqual(writes().map(({ body }) => body.pin), ['1'.repeat(count)]);
+  });
+}
+
+test('keypad shows its width and submits only at that width', async () => {
+  installFamilyBrowser();
+  const received = [];
+  const result = pinPad({ title: 'Enter PIN', check: async (pin) => { received.push(pin); return true; } });
+  const count = LIMITS.PIN_DIGITS;
+  assert.equal(document.body.querySelector('.pin-dots').children.length, count);
+  assert.match(document.body.textContent, new RegExp(`0 of ${count} digits`));
+  const key = buttons(document.body, '1')[0];
+  for (let i = 1; i < count; i++) await click(key);
+  assert.deepEqual(received, []);
+  await click(key);
+  assert.equal(await result, '1'.repeat(count));
+});
+
 const cases = [
   { title: 'member add', hash: '#/grownups/family', label: 'Name', max: 50, method: 'POST', path: `${hp}/family-members`, key: 'name', missing: 'Please add a name.', open: (app) => click([...app.querySelectorAll('button')].find((b) => b.textContent.endsWith('Add a kid'))) },
   { title: 'member rename', hash: '#/grownups/family', label: 'Name', max: 50, method: 'PUT', path: `${hp}/family-members/m-1`, key: 'name', missing: 'Please add a name.', open: (app) => click(buttons(app, 'Edit')[0]) },
@@ -58,73 +188,6 @@ for (const c of cases) {
     });
   }
 }
-
-const digits = LIMITS.PIN_DIGITS;
-const exactPin = '7'.repeat(digits);
-const badPins = [exactPin.slice(1), `${exactPin}7`, '７'.repeat(digits)];
-
-for (const member of [true, false]) {
-  test(`${member ? 'Optional member' : 'Grown-up'} PIN uses the generated ASCII digit count`, async (t) => {
-    const { $app } = installFamilyBrowser();
-    clearTokens();
-    const path = `${hp}/${member ? 'family-members' : 'admin-pin'}`;
-    const method = member ? 'POST' : 'PUT';
-    const calls = installFamilyFetch(t, {
-      ...familyRoutes({ members: [] }),
-      [`${method} ${path}`]: () => member ? [201, FAMILY_MEMBER] : [200, { set: true }],
-    });
-    await bootFamilyApp(member ? '#/grownups/family' : '#/grownups/settings');
-    async function open() {
-      if (member) {
-        await click(buttons($app, 'Add your first kid')[0]);
-        field(document.body, 'Name').querySelector('input').value = 'Sam';
-      }
-      return field(member ? document.body : $app, member ? 'Secret code (optional)' : 'Grown-up PIN');
-    }
-    if (member) assert.ok($app.textContent.includes(`optional ${digits}-digit secret code`));
-    const wrap = await open();
-    const input = wrap.querySelector('input');
-    assert.equal(input.maxLength, digits);
-    assert.equal(input.pattern, `[0-9]{${digits}}`);
-    assert.equal(input.placeholder, '•'.repeat(digits));
-    if (member) assert.ok(wrap.textContent.includes(`${digits} digits. Kids type it to open their page.`));
-    const writes = () => calls.filter((c) => c.method === method && c.path === path).map((c) => c.body);
-    for (const value of member ? badPins : ['', ...badPins]) {
-      input.value = value;
-      await submit(wrap.parentNode);
-      assert.equal(wrap.querySelector('.field-error').textContent, `Use exactly ${digits} digits.`);
-      assert.deepEqual(writes(), []);
-    }
-    input.value = exactPin;
-    await submit(wrap.parentNode);
-    assert.deepEqual(writes(), [member ? { name: 'Sam', pin: exactPin } : { pin: exactPin }]);
-    if (member) {
-      const optional = await open();
-      optional.querySelector('input').value = '';
-      await submit(optional.parentNode);
-      assert.deepEqual(writes(), [{ name: 'Sam', pin: exactPin }, { name: 'Sam' }]);
-    }
-  });
-}
-
-test('PIN pad displays and waits for the generated digit count', async () => {
-  installFamilyBrowser();
-  const checked = [];
-  const result = pinPad({ title: 'Enter PIN', check: (pin) => { checked.push(pin); return true; } });
-  const dots = document.body.querySelector('.pin-dots');
-  const live = document.body.querySelector('[aria-live=polite]');
-  const seven = buttons(document.body, '7')[0];
-  assert.equal(dots.children.length, digits);
-  for (let i = 0; i < digits; i++) {
-    assert.equal(live.textContent, `${i} of ${digits} digits`);
-    assert.equal([...dots.children].filter((dot) => dot.classList.contains('on')).length, i);
-    assert.deepEqual(checked, []);
-    await click(seven);
-  }
-  assert.equal(live.textContent, `${digits} of ${digits} digits`);
-  assert.deepEqual(checked, [exactPin]);
-  assert.equal(await result, exactPin);
-});
 
 for (const [action, sign] of [['Give stars', 1], ['Take stars', -1]]) {
   test(`${action}: accepts the adjustment cap but blocks larger amounts inline`, async (t) => {

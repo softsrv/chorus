@@ -13,7 +13,7 @@ function owner() {
 }
 
 const error = { error: { code: 'invalid', message: 'Invalid.', fields: { email: 'Invalid email.' } } };
-const config = { google_calendar: false, google_client_id: '', google_sign_in: false, password_min_bytes: 8 };
+const config = { google_calendar: false, google_client_id: '', google_sign_in: false, password_min_length: 8 };
 
 for (const [name, api, contract] of [['family', familyApi, FAMILY], ['dev', devApi, REAL]]) {
   const install = (t, routes) => installTypedFetch(t, routes, contract);

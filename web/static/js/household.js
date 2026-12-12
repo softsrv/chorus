@@ -1,6 +1,5 @@
 import { api, ApiError } from './api.js';
 import { state, views } from './state.js';
-import { LIMITS } from './contract.gen.js';
 import { action, el, form, toast, logClientError } from './dom.js';
 
 // The household view's shared controls: the active member and admin unlock
@@ -109,12 +108,15 @@ export const managementVisible = () => !state.activeMember || !state.adminPinSta
 // managementUnlocked: admin-gated writes can be sent.
 export const managementUnlocked = () => !state.adminPinState.set || state.adminPin !== null;
 
-const PIN_RE = new RegExp(`^[0-9]{${LIMITS.PIN_DIGITS}}$`);
+export const MAX_PAGE_SIZE = 100; // Checked against the generated app contract.
+export const PIN_DIGITS = 4; // Checked against the generated app contract.
+const PIN_RE = new RegExp(`^[0-9]{${PIN_DIGITS}}$`);
 
-// checkPin rejects an invalid PIN before anything is sent, with the error on the field.
+// checkPin rejects an invalid PIN before anything is sent,
+// with the error on the field.
 export function checkPin(pin, field = 'pin') {
   if (!PIN_RE.test(pin)) {
-    throw new ApiError(422, { message: 'Check the highlighted field.', fields: { [field]: `must be exactly ${LIMITS.PIN_DIGITS} digits` } });
+    throw new ApiError(422, { message: 'Check the highlighted field.', fields: { [field]: `must be exactly ${PIN_DIGITS} digits` } });
   }
 }
 
@@ -128,7 +130,7 @@ export function pinFailure(err) {
 // pinForm is a one-field PIN form: validated client side, errors under it.
 export function pinForm({ label = 'PIN', submit, onPin }) {
   return form({
-    fields: [{ name: 'pin', label, type: 'password', required: true, autocomplete: 'off', placeholder: `${LIMITS.PIN_DIGITS} digits` }],
+    fields: [{ name: 'pin', label, type: 'password', required: true, autocomplete: 'off', placeholder: `${PIN_DIGITS} digits` }],
     submit, inline: true,
     onSubmit: async (v) => {
       checkPin(v.pin);

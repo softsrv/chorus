@@ -134,21 +134,13 @@ func (v *validator) birthday(s string, today time.Time) time.Time {
 	return d
 }
 
-// PINDigits is the number of ASCII digits required for a family PIN.
-const PINDigits = 4
+// PinDigits is the required width of member and admin PINs.
+const PinDigits = 4
 
-// pin validates that s is exactly PINDigits ASCII digits.
+// pin validates that s contains exactly PinDigits ASCII digits.
 func (v *validator) pin(s string) string {
-	fail := func() { v.fail("pin", fmt.Sprintf("must be exactly %d digits", PINDigits)) }
-	if len(s) != PINDigits {
-		fail()
-		return s
-	}
-	for i := range len(s) {
-		if s[i] < '0' || s[i] > '9' {
-			fail()
-			return s
-		}
+	if len(s) != PinDigits || strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+		v.fail("pin", fmt.Sprintf("must be exactly %d digits", PinDigits))
 	}
 	return s
 }

@@ -1,0 +1,284 @@
+package web
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"mime"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"testing/iotest"
+	"unicode/utf8"
+)
+
+const browserNumericLedgerPath = "testdata/numeric_sites.jsonl"
+
+type browserNumericKey struct{ client, file, anchor string }
+type browserNumericGroup struct {
+	Client string `json:"client"`
+	File   string `json:"file"`
+	Kind   string `json:"kind"`
+	Reason string `json:"reason"`
+	Sites  []struct {
+		Anchor string `json:"anchor"`
+		Count  int    `json:"count"`
+	} `json:"sites"`
+}
+
+type browserNumericInventory map[browserNumericKey][]int
+
+func browserNumericFile(client, name string) bool {
+	// Only the family app's actual generated output is exempt. Its full
+	// contents are independently checked by TestAPIContractFresh.
+	return fs.ValidPath(name) && strings.HasPrefix(name, "js/") && servedAsJS(name) &&
+		(client != "app" || name != "js/contract.gen.js")
+}
+
+func (inventory browserNumericInventory) scan(client string, files fs.FS) error {
+	return fs.WalkDir(files, "js", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return fmt.Errorf("walk %s/%s: %w", client, name, err)
+		}
+		if entry.IsDir() || !browserNumericFile(client, name) {
+			return nil
+		}
+		data, err := fs.ReadFile(files, name)
+		if err != nil {
+			return fmt.Errorf("read %s/%s: %w", client, name, err)
+		}
+		if !utf8.Valid(data) {
+			return fmt.Errorf("decode %s/%s: invalid UTF-8", client, name)
+		}
+		line := 0
+		for text := range strings.SplitSeq(string(data), "\n") {
+			line++
+			if strings.ContainsAny(text, "0123456789") {
+				key := browserNumericKey{client, name, strings.TrimSpace(text)}
+				inventory[key] = append(inventory[key], line)
+			}
+		}
+		return nil
+	})
+}
+
+func loadBrowserNumericLedger(r io.Reader) (map[browserNumericKey]int, error) {
+	entries := make(map[browserNumericKey]int)
+	scanner := bufio.NewScanner(r)
+	line := 0
+	for scanner.Scan() {
+		line++
+		if !utf8.Valid(scanner.Bytes()) {
+			return nil, fmt.Errorf("%s:%d: decode: invalid UTF-8", browserNumericLedgerPath, line)
+		}
+		var group browserNumericGroup
+		decoder := json.NewDecoder(strings.NewReader(scanner.Text()))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&group); err != nil {
+			return nil, fmt.Errorf("%s:%d: decode: %w", browserNumericLedgerPath, line, err)
+		}
+		var extra json.RawMessage
+		if err := decoder.Decode(&extra); err != io.EOF {
+			return nil, fmt.Errorf("%s:%d: expected exactly one JSON object", browserNumericLedgerPath, line)
+		}
+		if (group.Client != "app" && group.Client != "static") || !browserNumericFile(group.Client, group.File) ||
+			(group.Kind != "owner" && group.Kind != "legacy") || strings.TrimSpace(group.Reason) == "" || len(group.Sites) == 0 {
+			return nil, fmt.Errorf("%s:%d: invalid classification (need scoped client/file, owner or legacy kind, nonblank reason and sites)", browserNumericLedgerPath, line)
+		}
+		for _, site := range group.Sites {
+			key := browserNumericKey{group.Client, group.File, site.Anchor}
+			if site.Count <= 0 || site.Anchor != strings.TrimSpace(site.Anchor) ||
+				strings.Contains(site.Anchor, "\n") || !strings.ContainsAny(site.Anchor, "0123456789") {
+				return nil, fmt.Errorf("%s:%d: invalid site %q (need one trimmed digit-bearing line and positive count)", browserNumericLedgerPath, line, site.Anchor)
+			}
+			if _, ok := entries[key]; ok {
+				return nil, fmt.Errorf("%s:%d: duplicate site %s/%s: %q", browserNumericLedgerPath, line, key.client, key.file, key.anchor)
+			}
+			entries[key] = site.Count
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("%s:%d: read: %w", browserNumericLedgerPath, line+1, err)
+	}
+	return entries, nil
+}
+
+func browserNumericProblems(inventory browserNumericInventory, entries map[browserNumericKey]int) []string {
+	var problems []string
+	for key, lines := range inventory {
+		if count := entries[key]; len(lines) > count {
+			for _, line := range lines[count:] {
+				problems = append(problems, fmt.Sprintf("%s/%s:%d: unclassified numeric site %q", key.client, key.file, line, key.anchor))
+			}
+		}
+	}
+	for key, count := range entries {
+		if got := len(inventory[key]); got < count {
+			problems = append(problems, fmt.Sprintf("%s/%s: stale site %q: ledger count %d, found %d", key.client, key.file, key.anchor, count, got))
+		}
+	}
+	slices.Sort(problems)
+	return problems
+}
+
+func auditBrowserNumericSites(app, static fs.FS, ledger io.Reader) ([]string, error) {
+	inventory := make(browserNumericInventory)
+	if err := inventory.scan("app", app); err != nil {
+		return nil, err
+	}
+	if err := inventory.scan("static", static); err != nil {
+		return nil, err
+	}
+	entries, err := loadBrowserNumericLedger(ledger)
+	if err != nil {
+		return nil, err
+	}
+	return browserNumericProblems(inventory, entries), nil
+}
+
+// TestBrowserNumericSites runs in the default unit gate. Reuse the owner instead
+// of adding a ledger entry for a copy; the ledger is not regenerated by tests.
+func TestBrowserNumericSites(t *testing.T) {
+	data, err := os.ReadFile(browserNumericLedgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems, err := auditBrowserNumericSites(App(false), Static(false), strings.NewReader(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range problems {
+		t.Error(problem)
+	}
+}
+
+type browserNumericBrokenFS struct {
+	fs.FS
+	failAt string
+}
+
+func (f browserNumericBrokenFS) Open(name string) (fs.File, error) {
+	if name == f.failAt {
+		return nil, fs.ErrPermission
+	}
+	return f.FS.Open(name)
+}
+
+func TestBrowserNumericSitesScanErrors(t *testing.T) {
+	app := fstest.MapFS{"js/base.js": {Data: []byte("let offset = 0;")}}
+	dev := fstest.MapFS{"js/nested/test.js": {Data: []byte("export {};")}}
+	for _, tc := range []struct {
+		name string
+		dev  fs.FS
+		want string
+	}{
+		{"missing JS root", fstest.MapFS{}, "walk static/js:"},
+		{"nested walk failure", browserNumericBrokenFS{dev, "js/nested"}, "walk static/js/nested:"},
+		{"source read failure", browserNumericBrokenFS{dev, "js/nested/test.js"}, "read static/js/nested/test.js:"},
+		{"source decode failure", fstest.MapFS{"js/broken.js": {Data: []byte{0xff}}}, "decode static/js/broken.js: invalid UTF-8"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := auditBrowserNumericSites(app, tc.dev, strings.NewReader(browserNumericFixtureLedger)); err == nil || !strings.HasPrefix(err.Error(), tc.want) {
+				t.Fatalf("want error starting with %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestBrowserNumericSitesLedgerErrors(t *testing.T) {
+	valid := browserNumericFixtureLedger
+	for _, tc := range []struct{ name, record, want string }{
+		{"invalid JSON", "{", ":1: decode:"},
+		{"invalid encoding", "\xff", ":1: decode: invalid UTF-8"},
+		{"unknown field", strings.Replace(valid, `"reason"`, `"typo"`, 1), ":1: decode:"},
+		{"trailing object", valid + " {}", ":1: expected exactly one JSON object"},
+		{"wrong client", strings.Replace(valid, `"app"`, `"unknown"`, 1), ":1: invalid classification"},
+		{"outside JS tree", strings.Replace(valid, "js/base.js", "css/base.js", 1), ":1: invalid classification"},
+		{"invalid path", strings.Replace(valid, "js/base.js", "js/../base.js", 1), ":1: invalid classification"},
+		{"not served as JS", strings.Replace(valid, "js/base.js", "js/base.html", 1), ":1: invalid classification"},
+		{"generated output", strings.Replace(valid, "js/base.js", "js/contract.gen.js", 1), ":1: invalid classification"},
+		{"wrong kind", strings.Replace(valid, `"legacy"`, `"skip"`, 1), ":1: invalid classification"},
+		{"blank reason", strings.Replace(valid, `"fixture offset"`, `" \t"`, 1), ":1: invalid classification"},
+		{"empty sites", `{"client":"app","file":"js/base.js","kind":"legacy","reason":"offset","sites":[]}`, ":1: invalid classification"},
+		{"nonpositive count", strings.Replace(valid, `"count":1`, `"count":0`, 1), ":1: invalid site"},
+		{"untrimmed anchor", strings.Replace(valid, `"let offset`, `" let offset`, 1), ":1: invalid site"},
+		{"multiline anchor", strings.Replace(valid, `offset = 0`, `offset\n= 0`, 1), ":1: invalid site"},
+		{"digitless anchor", strings.Replace(valid, "offset = 0", "offset = zero", 1), ":1: invalid site"},
+		{"duplicate site", valid + "\n" + valid, ":2: duplicate site"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := loadBrowserNumericLedger(strings.NewReader(tc.record)); err == nil || !strings.HasPrefix(err.Error(), browserNumericLedgerPath+tc.want) {
+				t.Fatalf("want error starting with %s%s, got %v", browserNumericLedgerPath, tc.want, err)
+			}
+		})
+	}
+	ledger := io.MultiReader(strings.NewReader(valid+"\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if _, err := loadBrowserNumericLedger(ledger); err == nil || !strings.HasPrefix(err.Error(), browserNumericLedgerPath+":2: read:") {
+		t.Fatalf("want read error at %s:2, got %v", browserNumericLedgerPath, err)
+	}
+}
+
+func TestBrowserNumericSitesStaleCount(t *testing.T) {
+	app := fstest.MapFS{"js/base.js": {Data: []byte("let offset = 0;")}}
+	dev := fstest.MapFS{"js/base.js": {Data: []byte("export {};")}}
+	ledger := strings.Replace(browserNumericFixtureLedger, `"count":1`, `"count":2`, 1)
+	got, err := auditBrowserNumericSites(app, dev, strings.NewReader(ledger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{`app/js/base.js: stale site "let offset = 0;": ledger count 2, found 1`}
+	if !slices.Equal(got, want) {
+		t.Fatalf("want %v, got %v", want, got)
+	}
+}
+
+const browserNumericFixtureLedger = `{"client":"app","file":"js/base.js","kind":"legacy","reason":"fixture offset","sites":[{"anchor":"let offset = 0;","count":1}]}`
+
+func TestBrowserNumericSitesCopies(t *testing.T) {
+	if err := mime.AddExtensionType(".numeric-site-fixture", "application/ecmascript"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, client, file, extra, want string }{
+		{"existing module local constant", "app", "js/base.js", "function list() { const cap = 100; }", "app/js/base.js:2: unclassified numeric site"},
+		{"nested PIN regexp", "app", "js/new/pin.mjs", `const pin = /^\d{4}$/;`, "app/js/new/pin.mjs:1: unclassified numeric site"},
+		{"server MIME lookup", "app", "js/new/pin.numeric-site-fixture", `const pin = /^\d{4}$/;`, "app/js/new/pin.numeric-site-fixture:1: unclassified numeric site"},
+		{"dev paging template", "static", "js/new/page.JS", "request(`/quests?limit=100&offset=${offset}`);", "static/js/new/page.JS:1: unclassified numeric site"},
+		{"dev PIN pattern", "static", "js/pin.js", `const attrs = { pattern: '[0-9]{4}' };`, "static/js/pin.js:1: unclassified numeric site"},
+		{"exact app contract", "app", "js/contract.gen.js", "export const LIMIT = 100;", ""},
+		{"nested contract namesake", "app", "js/new/contract.gen.js", "export const LIMIT = 100;", "app/js/new/contract.gen.js:1: unclassified numeric site"},
+		{"dev contract namesake", "static", "js/contract.gen.js", "export const LIMIT = 100;", "static/js/contract.gen.js:1: unclassified numeric site"},
+		{"comment", "static", "js/new.mjs", "// cap at 100", "static/js/new.mjs:1: unclassified numeric site"},
+		{"outside JS tree", "app", "css/plugin.mjs", "const cap = 100;", ""},
+		{"not served as JS", "static", "js/index.html", "<p>100</p>", ""},
+		{"extra identical occurrence", "app", "js/base.js", "  let offset = 0;  ", "app/js/base.js:2: unclassified numeric site"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := fstest.MapFS{"js/base.js": {Data: []byte("let offset = 0;\r\n")}}
+			static := fstest.MapFS{"js/base.js": {Data: []byte("export {};")}}
+			tree := app
+			if tc.client == "static" {
+				tree = static
+			}
+			if file, ok := tree[tc.file]; ok {
+				file.Data = append(file.Data, tc.extra...)
+			} else {
+				tree[tc.file] = &fstest.MapFile{Data: []byte(tc.extra)}
+			}
+			got, err := auditBrowserNumericSites(app, static, strings.NewReader(browserNumericFixtureLedger))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("unexpected diagnostics: %v", got)
+				}
+			} else if len(got) != 1 || !strings.HasPrefix(got[0], tc.want) {
+				t.Fatalf("want one diagnostic starting with %q, got %v", tc.want, got)
+			}
+		})
+	}
+}

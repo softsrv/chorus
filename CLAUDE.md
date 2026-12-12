@@ -62,6 +62,14 @@ A `for` statement needs a fresh `i := 0` counter, `i <` a positive integer liter
 
 The only exception is `RolloverDueHouseholds`' keyset loop: it advances the cursor on full pages and exits on a short page, listing error, or cancellation. The exception is keyed by file, enclosing function and normalized loop fingerprint; an empty reason or anything other than exactly one otherwise-unbudgeted match fails. The guard does not cover `range` (including channel and function ranges), recursion, blocking work, JS or SQL, and does not prove termination or elapsed time.
 
+## Numeric site ratchets
+
+The Go unit step runs `TestGoNumericSites` on production source in `internal/app`, `internal/http`, and `internal/users` across build tags. It inventories numeric literals and decoded digit-bearing strings, except import paths and version-only API route patterns on the router's API mux. `internal/archtest/testdata/numeric_sites.jsonl` records each literal at its exact file, enclosing owner, and source anchor.
+
+`TestBrowserNumericSites` recursively checks server-MIME JavaScript under `js/` in both embedded browser clients. It counts every physical line containing an ASCII digit, even in a comment, string, regex, or template. The only in-scope exclusion is `web/app/js/contract.gen.js`, independently checked by `TestAPIContractFresh`; HTML is outside scope. `web/testdata/numeric_sites.jsonl` keys entries by client, path, and whole trimmed line.
+
+When changing a bound, reuse its owner first. For legitimate numeric sites, classify the exact site with a nonblank reason and the exact occurrence count; edit or remove the record when the source changes. Both tests reject unclassified, extra, or stale occurrences. A ledger entry does not waive the independent form, mirror, or Stars hint checks.
+
 ## Async failure owners
 
 The existing `ci` Go unit step (`go test -race ./...`) runs both source guards. Waiting for work does not itself report a failure; the caller, a rejection handler, or a named observer must do that.

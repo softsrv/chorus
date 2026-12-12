@@ -5,6 +5,7 @@
 // null or a date; notes one text).
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { AGE_STARS_HINT } from '../app/js/contract.gen.js';
 import { click, submit, walk } from './harness.mjs';
 import { bootFamilyApp, check, field, familyRoutes, familyQuest as quest, savedFamilyQuest, installFamilyBrowser, installFamilyFetch, isHidden, toastText } from './family-app-boot.mjs';
 
@@ -53,6 +54,17 @@ async function open(quests, label, extraRoutes = {}) {
   await bootFamilyApp('#/grownups/quests');
   await click(label === 'New' ? buttonEnding($app, 'New quest') : find($app, (n) => n.tagName === 'BUTTON' && n.textContent === 'Edit'));
   return calls;
+}
+
+for (const [mode, quests] of [['New', []], ['Edit', [quest('q-norm', 'Feed the cat')]]]) {
+  test(`${mode} quest shows the generated help under Stars`, async () => {
+    await open(quests, mode);
+    const stars = field(sheetNode(), 'Stars');
+    assert.ok(stars, 'the Stars field is in the sheet');
+    const help = stars.querySelector('.tiny.muted');
+    assert.ok(help && !isHidden(help), 'Stars help is visible');
+    assert.equal(help.textContent, AGE_STARS_HINT);
+  });
 }
 
 // ── 2.2: add, edit and remove rows; one notes text, stars alongside ─────────

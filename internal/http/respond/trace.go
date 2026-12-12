@@ -2,6 +2,7 @@ package respond
 
 import (
 	"context"
+	"net/http"
 	"reflect"
 	"sync"
 )
@@ -54,7 +55,7 @@ func decodeTarget(dst any) reflect.Type {
 // null). Error statuses (400 and above) carry the common envelope and are
 // not recorded.
 func wrote(ctx context.Context, status int, v any) {
-	if status >= 400 {
+	if status >= http.StatusBadRequest {
 		return
 	}
 	if t := traceFrom(ctx); t != nil {

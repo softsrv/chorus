@@ -3,7 +3,9 @@
 // the token out of the address bar and spends it at the API.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { submit, walk } from './harness.mjs';
+import { settle, submit, walk } from './harness.mjs';
+import { LIMITS } from '../app/js/contract.gen.js';
+import { go, ROUTES } from '../app/js/nav.js';
 import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_TOKENS, installFamilyBrowser, installFamilyFetch, REFRESH_KEY } from './family-app-boot.mjs';
 
 let $app;
@@ -14,6 +16,8 @@ beforeEach((t) => {
   ({ $app, replaced } = installFamilyBrowser());
   installFetch = (routes) => installFamilyFetch(t, routes);
 });
+
+const AUTH_CONFIG = { google_sign_in: false, google_calendar: false, google_client_id: '', password_min_length: 13 };
 
 // An emailed link opens the app signed out, at a real path.
 const openLink = (url) => bootFamilyApp(url, { signedIn: false });
@@ -63,15 +67,59 @@ test('a reset link sets the new password, signs this device out and goes to sign
   assert.equal(location.hash, '#/signin');
 });
 
-test('a reset shows the server field error when its minimum exceeds the fallback and keeps the form', async () => {
-  const calls = installFetch({ 'POST /auth/reset-password': () => [422, { error: { code: 'validation_failed', message: 'Invalid input.', fields: { password: 'must be at least 20 bytes' } } }] });
+test('a reset with a too-short password shows the field error and keeps the form', async () => {
+  installFetch({ 'POST /auth/reset-password': () => [422, { error: { code: 'validation_failed', message: 'Invalid input.', fields: { password: 'must be at least 8 bytes' } } }] });
   await openLink('/reset-password?token=tok-r');
-  passwordInput().value = 'a-new-password';
+  passwordInput().value = 'short';
   await submit(form());
 
-  assert.ok(calls.some((req) => req.path === '/auth/reset-password'));
-  assert.match(text(), /Must be at least 20 bytes\./);
+  assert.match(text(), /Must be at least 8 bytes\./);
   assert.ok(form(), 'the form stays up');
+});
+
+test('reset applies configured byte bounds without altering the submitted password', async () => {
+  const calls = installFetch({
+    'GET /auth/config': () => [200, AUTH_CONFIG],
+    'POST /auth/reset-password': () => [204, null],
+  });
+  await openLink('/reset-password?token=tok-r');
+  assert.match(text(), /At least 13 bytes/);
+  const max = LIMITS.MAX_PASSWORD_BYTES;
+  for (const [value, error] of [['é'.repeat(6), /Use at least 13 bytes/], [`é${'a'.repeat(max - 1)}`, /Use at most \d+ bytes/]]) {
+    passwordInput().value = value;
+    await submit(form());
+    assert.match(text(), error);
+    assert.equal(calls.some(({ method }) => method === 'POST'), false);
+  }
+  const exact = ` ${'é'.repeat(5)}a `;
+  passwordInput().value = exact;
+  await submit(form());
+  assert.deepEqual(calls.filter(({ method }) => method === 'POST').map(({ body }) => body), [{ token: 'tok-r', password: exact }]);
+});
+
+test('pending reset configuration cannot replace a newer view', async () => {
+  const calls = installFetch({ 'POST /auth/reset-password': () => [422, { error: { code: 'validation_failed', message: 'Invalid input.', fields: { password: 'minimum checked by server' } } }] });
+  const fetch = globalThis.fetch;
+  let release;
+  globalThis.fetch = (url, options) => url.endsWith('/auth/config')
+    ? new Promise((resolve) => { release = resolve; }) : fetch(url, options);
+  await openLink('/reset-password?token=tok-r');
+  assert.match(text(), /server checks the minimum/i);
+  passwordInput().value = 'short';
+  await submit(form());
+  assert.ok(calls.some(({ path, body }) => path === '/auth/reset-password' && body.password === 'short'));
+  assert.match(text(), /Minimum checked by server\./);
+  go(ROUTES.signin);
+  window.dispatchEvent(new Event('hashchange'));
+  await settle();
+  assert.match(text(), /Welcome back!/);
+  const current = form();
+  passwordInput().value = 'new input';
+  release({ status: 200, ok: true, json: async () => AUTH_CONFIG });
+  await settle();
+  assert.equal(form(), current);
+  assert.equal(passwordInput().value, 'new input');
+  assert.doesNotMatch(text(), /At least 13 bytes/);
 });
 
 test('a refused reset token offers a new link', async () => {

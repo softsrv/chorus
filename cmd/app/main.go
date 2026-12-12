@@ -380,9 +380,9 @@ func loadConfig(getenv func(string) string, logger *slog.Logger) (config, error)
 		cfg.BCryptCost = 12
 	}
 
-	cfg.PasswordMinLen, err = strconv.Atoi(getenv("PASSWORD_MIN_LENGTH"))
-	if err != nil || cfg.PasswordMinLen < app.PasswordMinBytesFloor {
-		cfg.PasswordMinLen = app.PasswordMinBytesFloor
+	cfg.PasswordMinLen, err = strconv.Atoi(getEnvOrDefault("PASSWORD_MIN_LENGTH", "8"))
+	if err != nil || cfg.PasswordMinLen < 8 {
+		cfg.PasswordMinLen = 8
 	}
 
 	return cfg, nil

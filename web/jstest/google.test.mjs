@@ -11,7 +11,6 @@ import assert from 'node:assert/strict';
 import { installBrowser, loadApp, settle, walk, click, submit } from './harness.mjs';
 import { deliberatelyMalformed, installTypedFetch, takeViolations } from './typed-fetch.mjs';
 import { tokens } from './fixtures/dev-wire.mjs';
-import { LIMITS } from '../app/js/contract.gen.js';
 import { REAL } from './wire-check.mjs';
 import { clearTokens } from '../static/js/api.js';
 
@@ -42,7 +41,7 @@ beforeEach((t) => {
   install = (routes, contract) => installTypedFetch(t, routes, contract);
   env = installBrowser();
   installGIS();
-  srv = { config: { google_sign_in: true, google_calendar: false, google_client_id: CLIENT_ID, password_min_bytes: LIMITS.PASSWORD_MIN_BYTES_FLOOR } };
+  srv = { config: { google_sign_in: true, google_calendar: false, google_client_id: CLIENT_ID, password_min_length: 8 } };
   calls = install({
     'GET /auth/config': () => [200, srv.config],
     'POST /auth/google': () => [401, { error: { code: 'invalid_google_token', message: SENTINEL } }],
@@ -70,22 +69,58 @@ test('CLM-1: with google_sign_in on, login and register each render the GIS butt
   assert.ok(gis.initialize.every((o) => o.client_id === CLIENT_ID));
 });
 
-test('a missing password minimum is retried without losing the last Google settings', async () => {
-  let reads = 0;
-  install({ 'GET /auth/config': () => {
-    reads += 1;
-    const { password_min_bytes: _, ...googleOnly } = srv.config;
-    return reads === 1
-      ? [200, deliberatelyMalformed(googleOnly, 'missing password minimum must retain Google settings')]
-      : [503, { error: { code: 'unavailable', message: 'Service unavailable.' } }];
-  } });
+test('dev registration ignores a successful config reply after leaving the tab', async () => {
+  const fetch = globalThis.fetch;
+  let release;
+  globalThis.fetch = (url, options) => url.endsWith('/auth/config')
+    ? new Promise((resolve) => { release = resolve; }) : fetch(url, options);
   await loadApp();
-  assert.equal(buttonSlots().length, 1);
   await click(tab('Register'));
-  assert.equal(reads, 2);
+  assert.match(text(), /server checks the minimum/i);
+  await click(tab('Forgot password'));
+  release({ status: 200, ok: true, json: async () => ({ ...srv.config, password_min_length: 15 }) });
+  await settle();
+  assert.match(text(), /Send reset link/);
+  assert.equal(gis.initialize.length, 0);
+  await click(tab('Register'));
+  assert.match(text(), /At least 15 bytes/);
   assert.equal(buttonSlots().length, 1);
-  assert.equal(gis.initialize[1].client_id, CLIENT_ID);
-  assert.match(text(), /Default minimum: \d+ bytes \(this server may require more\)/);
+});
+
+test('dev registration renders while config is pending, ignores a late reply, and retries a timeout', async (t) => {
+  const setTimeout = globalThis.setTimeout;
+  const clearTimeout = globalThis.clearTimeout;
+  const fetch = globalThis.fetch;
+  let expire, stale, signal, attempts = 0;
+  globalThis.setTimeout = (fn, delay, ...args) => {
+    if (delay !== 3000) return setTimeout(fn, delay, ...args);
+    expire = fn;
+    return undefined;
+  };
+  t.after(() => { globalThis.setTimeout = setTimeout; globalThis.clearTimeout = clearTimeout; });
+  globalThis.fetch = (url, options) => {
+    if (!url.endsWith('/auth/config')) return fetch(url, options);
+    signal = options.signal;
+    if (++attempts === 1) return new Promise((resolve) => { stale = resolve; });
+    return fetch(url, options);
+  };
+  srv.config.password_min_length = 15;
+  await loadApp();
+  await click(tab('Register'));
+  assert.match(text(), /Create account/);
+  assert.match(text(), /server checks the minimum/i);
+  await click(tab('Forgot password'));
+  expire();
+  assert.equal(signal.aborted, true);
+  await settle();
+  stale({ status: 200, ok: true, json: async () => ({ password_min_length: 23, google_sign_in: true }) });
+  await settle();
+  assert.match(text(), /Send reset link/);
+  assert.equal(gis.initialize.length, 0);
+  await click(tab('Register'));
+  assert.match(text(), /At least 15 bytes/);
+  assert.equal(attempts, 2);
+  assert.equal(buttonSlots().length, 1);
 });
 
 test('CLM-1: with google_sign_in off, neither tab has a button container and GIS is never initialised', async () => {
