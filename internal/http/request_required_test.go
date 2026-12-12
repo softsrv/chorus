@@ -30,11 +30,9 @@ type rejection struct {
 }
 
 // expect is what dropping one key must do. A nil rej means the absence is
-// accepted: the route still answers 2xx. with names keys dropped together
-// with the probed one (a start date and its end date).
+// accepted: the route still answers 2xx.
 type expect struct {
-	rej  *rejection
-	with []string
+	rej *rejection
 }
 
 func acc() expect { return expect{} }
