@@ -77,6 +77,21 @@ Literal segments must match literal Go segments: catch-alls, redirects and ID
 wildcards cannot stand in for an endpoint. This is a source check of named
 calls, not general JavaScript data-flow analysis or a test of authentication.
 
+`go test ./web -run '^TestBrowserFetch'` keeps the network out of every other
+file: outside each client's own `js/api.js`, no file the family app (`app`) or
+the dev client (`static`) serves as JavaScript, at any depth and `.mjs`
+included, may contain an identifier `fetch`, `XMLHttpRequest` or `sendBeacon`
+(a call, a `window`/`globalThis`/`self` property, a reference), a quoted string
+that is exactly one of those names (`globalThis['fetch']`), or a backtick
+template with no substitution that is exactly one (``globalThis[`fetch`]``).
+Each `api.js` must still hold exactly one `fetch` call, so a renamed file or a
+removed call fails instead of leaving a dead exemption. This is a token check,
+not a parser: escaped spellings, keys built at run time, `eval`, `new Function`
+and dynamic `import()` are not decided, and a regex the tokenizer mistakes for
+division can hide a later name. The route reader above only sees the
+named helpers' calls in `app/js` and `static/js`; this guard is what keeps the
+`fetch` they end in confined to `api.js`.
+
 ## Request bodies
 
 `go test ./web -run '^TestBrowserPayload'` checks every body the family app
