@@ -36,6 +36,9 @@ func deadlineCompose(source string, call *syntax.CallExpr) error {
 	if embedded || filepath.Base(args[0]) == "docker-compose" {
 		return unclassified
 	}
+	if deadlineNonComposeDocker(args) {
+		return nil
+	}
 	if len(args) < 3 || args[0] != "docker" || args[1] != "compose" {
 		// Reject a wait behind a command wrapper, path prefix or CLI-wide
 		// arguments rather than allowing it outside the approved form.
@@ -90,6 +93,40 @@ func deadlineCompose(source string, call *syntax.CallExpr) error {
 		return badTimeout
 	}
 	return nil
+}
+
+// Only direct, recognized Docker commands own their trailing arguments.
+// Leave wrappers, global options and unknown CLI plugins to the fallback.
+func deadlineNonComposeDocker(args []string) bool {
+	if len(args) < 2 || filepath.Base(args[0]) != "docker" {
+		return false
+	}
+	switch args[1] {
+	case "attach", "build", "commit", "container", "context", "cp", "create", "diff",
+		"events", "exec", "export", "history", "image", "images", "import", "info", "inspect",
+		"kill", "load", "login", "logout", "logs", "manifest", "network", "node", "pause",
+		"plugin", "port", "ps", "pull", "push", "rename", "restart", "rm", "rmi", "run",
+		"save", "search", "secret", "service", "stack", "start", "stats", "stop", "swarm",
+		"system", "tag", "top", "unpause", "update", "version", "volume", "wait":
+	default:
+		return false
+	}
+	// A trailing container command can itself name a Compose CLI.
+	trailing := args[2:]
+	for i, arg := range trailing {
+		if strings.ContainsAny(arg, " \t\n") && deadlineComposeText.MatchString(arg) {
+			return false
+		}
+		switch filepath.Base(arg) {
+		case "compose", "docker-compose":
+			return false
+		case "docker":
+			if i+1 < len(trailing) && (trailing[i+1] == "compose" || strings.HasPrefix(trailing[i+1], "-")) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func deadlineComposeLiteral(word *syntax.Word) (string, bool) {
@@ -147,6 +184,16 @@ func TestCITimeLimitsCompose(t *testing.T) {
 		{"comment only", "tool.sh", "# " + up, ""},
 		{"other command", "tool.sh", up + " && echo --wait-timeout 60", "one literal --wait-timeout"},
 		{"run command", "tool.sh", "docker compose run --rm app worker --wait", ""},
+		{"Docker run command", "tool.sh", "docker run --rm worker worker --wait", ""},
+		{"Docker exec command", "tool.sh", "/usr/bin/docker exec worker worker --wait", ""},
+		{"Docker build argument", "tool.sh", "docker build -f --wait .", ""},
+		{"Docker container exec command", "tool.sh", "docker container exec worker worker --wait", ""},
+		{"Compose wrapper", "tool.sh", "sudo " + up, "unclassified Compose"},
+		{"Compose shell wrapper", "tool.sh", "sh -c '" + up + "'", "unclassified Compose"},
+		{"Compose in Docker run", "tool.sh", "docker run --rm worker " + up, "unclassified Compose"},
+		{"legacy Compose in Docker exec", "tool.sh", "docker exec worker docker-compose up --wait", "unclassified Compose"},
+		{"unknown Docker plugin", "tool.sh", "docker wrapper compose up --wait", "unclassified Compose"},
+		{"adjacent Compose wait", "tool.sh", "docker run --rm worker worker --wait && " + up, "one literal --wait-timeout"},
 		{"Docker exec form", "tools/dev.Dockerfile", `RUN ["docker", "compose", "up", "--wait"]`, "unclassified Compose"},
 		{"composite run", "tools/action.yml", "runs:\n  using: composite\n  steps:\n    - run: " + up, "one literal --wait-timeout"},
 	} {
