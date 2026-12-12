@@ -96,7 +96,7 @@ yq-install:
 	dest="$(YQ)"; mkdir -p "$${dest%/*}"; \
 	tmp=$$(mktemp "$$dest.XXXXXX"); \
 	trap 'rm -f "$$tmp"' 0; \
-	if ! $(YQ_CURL) -fsSL --max-time 120 -o "$$tmp" \
+	if ! $(YQ_CURL) -q -g --max-time 120 --connect-timeout 10 -fsSL -o "$$tmp" \
 	  'https://github.com/mikefarah/yq/releases/download/v$(YQ_VERSION)/yq_$(YQ_PLATFORM)'; then \
 	  echo 'yq: download failed' >&2; exit 1; \
 	fi; \
@@ -176,9 +176,9 @@ check: boundaries vet test test-js test-ci-scripts test-integration test-system 
 # DAISYUI_VERSION, run this, and commit the result.
 DAISYUI_VERSION ?= 5.5.20
 daisyui-install:
-	curl -fsSLo web/static/css/daisyui.mjs \
+	curl -q -g --max-time 120 --connect-timeout 10 -fsSLo web/static/css/daisyui.mjs \
 	  https://github.com/saadeghi/daisyui/releases/download/v$(DAISYUI_VERSION)/daisyui.mjs
-	curl -fsSLo web/static/css/daisyui-theme.mjs \
+	curl -q -g --max-time 120 --connect-timeout 10 -fsSLo web/static/css/daisyui-theme.mjs \
 	  https://github.com/saadeghi/daisyui/releases/download/v$(DAISYUI_VERSION)/daisyui-theme.mjs
 	@echo "DaisyUI $(DAISYUI_VERSION) downloaded to web/static/css/"
 

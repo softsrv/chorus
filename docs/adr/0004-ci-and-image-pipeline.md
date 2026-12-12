@@ -35,6 +35,8 @@ Deploying untested images or pushing container images prior to test completion r
    - Required `ci` gate budget: 30 minutes.
    - The budget counts the longest dependency chain of declared job limits through `ci`, including reusable callees. It does not count runner queues, approvals, or post-gate image publication and deployment.
    - Each runnable workflow job declares a timeout of 1–25 minutes. A local reusable-workflow caller has no timeout of its own; its callee jobs supply the limits.
+   - Curl downloads declare a literal total timeout of 1–120 seconds and a literal connect timeout of 1–10 seconds, no greater than the total. The source guard accounts for literal curl, wget, and `YQ_CURL` occurrences in workflows and tracked action manifests, Dockerfiles, Makefiles, and shell scripts. Wget and unclassified occurrences are rejected, including in bindings.
+   - The source guard excludes Docker Compose service healthchecks and Air's live-reload command. It does not resolve command names assembled at runtime, `PATH` resolution, ambient overrides, or generated code.
 
 ## Consequences
 

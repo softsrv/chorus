@@ -845,17 +845,25 @@ func pinGoBases(path, patch string, bases []pinDockerBase) error {
 	return nil
 }
 
+func pinTrackedPaths(root string) ([]string, error) {
+	tracked, err := pinCommand(root, "git", "ls-files", "--cached", "--full-name", "-z")
+	if err != nil {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(string(tracked), "\x00"), "\x00"), nil
+}
+
 // Guard the tracked Dockerfile/Containerfile and Compose filename families.
 // Workflow discovery is independent: GitHub reads top-level files of either
 // YAML extension. Test fixtures elsewhere are not read as workflows.
 func pinInventory(root string) (map[string]bool, []string, error) {
-	tracked, err := pinCommand(root, "git", "ls-files", "--cached", "--full-name", "-z")
+	tracked, err := pinTrackedPaths(root)
 	if err != nil {
 		return nil, nil, err
 	}
 	dockerfiles := map[string]bool{}
 	var compose []string
-	for _, path := range strings.Split(string(tracked), "\x00") {
+	for _, path := range tracked {
 		name := strings.ToLower(filepath.Base(path))
 		if strings.Contains(name, "dockerfile") || strings.Contains(name, "containerfile") {
 			dockerfiles[path] = true

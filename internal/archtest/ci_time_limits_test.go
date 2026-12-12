@@ -222,7 +222,12 @@ func deadlineCheckWorkflows(root string) ([]string, map[string]*yaml.Node, error
 }
 
 func TestCITimeLimits(t *testing.T) {
-	if _, _, err := deadlineCheckWorkflows(filepath.Join("..", "..")); err != nil {
+	root := filepath.Join("..", "..")
+	paths, docs, err := deadlineCheckWorkflows(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := deadlineCheckSources(root, paths, docs); err != nil {
 		t.Fatal(err)
 	}
 }
