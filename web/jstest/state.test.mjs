@@ -126,14 +126,14 @@ test('blocked household storage uses the first household and still permits selec
     [`GET /households/${second.id}/combos`]: () => [200, { items: [] }],
   });
   await loadApp();
-  const household = (name) => walk(env.$app).find((node) => node.tagName === 'A' && node.textContent === `${name}admin`);
+  const householdLink = (name) => walk(env.$app).find((node) => node.tagName === 'A' && node.textContent === `${name}admin`);
   const log = env.document.getElementById('log');
-  assert.equal(household('Home').className, 'menu-active');
+  assert.equal(householdLink('Home').className, 'menu-active');
   assert.ok(log.children.some((entry) => entry.textContent === 'local-storage-read-failed'));
 
-  await click(household('Other household'));
-  assert.equal(household('Other household').className, 'menu-active');
-  assert.equal(household('Home').className, '');
+  await click(householdLink('Other household'));
+  assert.equal(householdLink('Other household').className, 'menu-active');
+  assert.equal(householdLink('Home').className, '');
   assert.ok(log.children.some((entry) => entry.textContent === 'local-storage-write-failed'));
   assert.doesNotMatch(log.textContent, /private household storage exception/);
 });
