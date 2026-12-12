@@ -4,8 +4,10 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, loadApp, walk, click, submit, buttons, buttonStarting,
+  installBrowser, loadApp, walk, click, submit, buttons, buttonStarting,
 } from './harness.mjs';
+import { installTypedFetch, typedRoutes } from './typed-fetch.mjs';
+import { household, member, questFields, tokens } from './fixtures/dev-wire.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -19,8 +21,10 @@ let signedOut;
 const quest = (over) => ({
   id: 'q1', household_id: H, library_id: null, name: 'Feed the cat', points: 5, repeat_days: 1,
   notes: '', available: true, claimed_by: null, claimed_at: null,
-  done_at: null, awaiting_approval: false, completed_at: null, available_at: null,
-  created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z', ...over,
+  awaiting_approval: false, completed_at: null, available_at: null,
+  created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z',
+  ...questFields, shareable: false, shared: false, teamwork_bonus: 0, participants: [],
+  min_age: null, max_age: null, ineligible_member_ids: [], ...over,
 });
 
 const combo = (over) => ({
@@ -31,25 +35,24 @@ const err = (status, code, message = code, fields) => [status, { error: { code, 
 
 function routes() {
   return {
-    'POST /auth/refresh': () => [200, {
+    'POST /auth/refresh': () => [200, tokens({
       access_token: 'at', refresh_token: 'rt',
       user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
-    }],
-    'GET /households': () => [200, { items: [{ id: H, name: 'Home', timezone: 'UTC', role: 'admin' }] }],
+    })],
+    'GET /households': () => [200, { items: [household({ id: H, name: 'Home', timezone: 'UTC', role: 'admin' })] }],
     [`GET ${HP}/admin-pin`]: () => [200, { set: srv.adminPinSet }],
-    [`POST ${HP}/admin-pin/verify`]: (r) => (r.body.pin === '9999' ? [204, null] : err(403, 'wrong_pin', 'Wrong PIN.')),
+    [`POST ${HP}/admin-pin/verify`]: (r) => (r.body.pin === '9999' ? [200, {}] : err(403, 'wrong_pin', 'Wrong PIN.')),
     [`GET ${HP}/quests`]: () => [200, { items: srv.quests, next_offset: null }],
     [`GET ${HP}/combos`]: () => [200, { items: srv.combos }],
     'GET /quest-library': () => [200, { items: [] }],
-    [`GET ${HP}/family-members`]: () => [200, { items: srv.members }],
-    [`POST ${HP}/family-members/m-a/verify`]: () => [204, null],
+    [`GET ${HP}/family-members`]: () => [200, { items: srv.members.map(member) }],
+    [`POST ${HP}/family-members/m-a/verify`]: () => [200, member(srv.members[0])],
     [`GET ${HP}/quests/pending`]: () => [200, { items: [] }],
     [`GET ${HP}/reward-redemptions/pending`]: () => [200, { items: [] }],
-    ...srv.extra,
   };
 }
 
-beforeEach(() => {
+beforeEach((t) => {
   env = installBrowser();
   sessionStorage.setItem(REFRESH_KEY, 'rt');
   srv = {
@@ -65,11 +68,13 @@ beforeEach(() => {
       combo({ id: 'c2', name: 'Laundry Day', bonus_points: 15, quest_ids: ['q3', 'q4'] }),
     ],
     members: [{ id: 'm-a', household_id: H, name: 'Ann', has_pin: false, points: 0 }],
-    extra: {},
   };
   signedOut = 0;
   window.addEventListener('chorus:signed-out', () => { signedOut += 1; });
-  calls = installFetch(new Proxy({}, { get: (_, k) => routes()[k] }));
+  // srv.extra is the stub's route registry: a test adds or replaces a route
+  // there, and its key is checked against API_ROUTES the moment it is added.
+  srv.extra = typedRoutes(t, routes());
+  calls = installTypedFetch(t, srv.extra);
 });
 
 const text = () => env.$app.textContent;

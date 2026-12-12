@@ -131,17 +131,30 @@ async function abortable(value, signal) {
     signal.removeEventListener('abort', abort);
   }
 }
-export function installFetch(routes) {
+export function installFetch(routes, { request, response } = {}) {
   const calls = [];
   globalThis.fetch = async (url, init) => {
+    init.signal?.throwIfAborted();
     const full = url.replace(/^\/api\/v1/, '');
     const path = full.split('?')[0];
     const req = { method: init.method, path, url: full, headers: init.headers, body: init.body === undefined ? undefined : JSON.parse(init.body) };
     calls.push(req);
     const handler = routes[`${init.method} ${path}`];
-    const response = handler ? handler({ ...req, signal: init.signal }) : [404, { error: { code: 'not_found', message: 'Not found.' } }];
-    const [status, body] = Array.isArray(response) ? response : await abortable(response, init.signal);
-    return { ok: status >= 200 && status < 300, status, json: () => abortable(body, init.signal) };
+    if (handler) request?.(req);
+    const reply = handler ? handler({ ...req, signal: init.signal }) : [404, { error: { code: 'not_found', message: 'Not found.' } }];
+    const [status, body] = Array.isArray(reply) ? reply : await abortable(reply, init.signal);
+    const deferred = typeof body?.then === 'function';
+    // A 204 has no JSON phase, so even a deferred body is invalid at headers.
+    if (handler && (!deferred || status === 204)) response?.(req, status, body);
+    let checked = !deferred || status === 204;
+    return { ok: status >= 200 && status < 300, status, json: async () => {
+      const value = await abortable(body, init.signal);
+      if (handler && !checked) {
+        checked = true;
+        response?.(req, status, value);
+      }
+      return value;
+    } };
   };
   return calls;
 }

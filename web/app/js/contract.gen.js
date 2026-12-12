@@ -252,3 +252,13 @@ export const API_REQUIRED = {
   "verifyMemberPinRequest": [],
   "wordOfTheDayRequest": [],
 };
+export const API_ERROR_TYPES = {
+  "ErrorBody": {
+    "error": "@ErrorDetail"
+  },
+  "ErrorDetail": {
+    "code": "string",
+    "fields?": "{string}",
+    "message": "string"
+  }
+};

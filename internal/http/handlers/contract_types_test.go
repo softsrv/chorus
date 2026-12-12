@@ -51,6 +51,8 @@ type wireEncoder struct {
 	// required is each struct's keys marked contract:"required", sorted. A
 	// struct with none has no entry.
 	required map[string][]string
+	// fieldKind optionally supplies an explicit kind for a field; the route encoder leaves it unset.
+	fieldKind func(reflect.Type, reflect.StructField) string
 }
 
 func newWireEncoder() *wireEncoder {
@@ -261,14 +263,19 @@ func (e *wireEncoder) collect(t reflect.Type, owner string, out wireStruct) (map
 			return nil, fmt.Errorf("%s: no json tag; the wire name would be the Go name", where)
 		}
 		var kind string
-		var err error
-		if field.Type == rawMessageType {
-			kind, err = e.rawKind(rawOwnerName(t), field.Name, where)
-		} else {
-			kind, err = e.value(field.Type, where)
+		if e.fieldKind != nil {
+			kind = e.fieldKind(t, field)
 		}
-		if err != nil {
-			return nil, err
+		if kind == "" {
+			var err error
+			if field.Type == rawMessageType {
+				kind, err = e.rawKind(rawOwnerName(t), field.Name, where)
+			} else {
+				kind, err = e.value(field.Type, where)
+			}
+			if err != nil {
+				return nil, err
+			}
 		}
 		marked, err := contractMark(field, where)
 		if err != nil {
