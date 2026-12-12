@@ -22,7 +22,8 @@ import (
 //   - every top-level key must be a field of that type, and a literal value
 //     must be of that field's kind;
 //   - on every conditional branch, the body must carry all of the type's
-//     required keys (an absent or undefined body is an empty one);
+//     required keys (an absent or undefined body is an empty one, and a key
+//     whose value is a literal undefined is not sent: JSON omits it);
 //   - a route with no request type takes no body (absent, undefined or {});
 //   - a body sent to a route missing from API_ROUTES, or by a call whose route
 //     cannot be resolved, fails.
@@ -106,8 +107,17 @@ func (js browserRouteSource) objectAlternatives(obj []catchToken) (alts [][]brow
 			}
 			alts = next
 		case len(piece) == 1 && browserBodyKey.MatchString(piece[0].kind):
+			if piece[0].kind == "undefined" {
+				continue // { undefined } is a key whose value JSON omits
+			}
 			alts = withField(alts, browserBodyField{tok: piece[0], name: piece[0].kind})
 		case len(piece) >= 3 && piece[1].kind == ":":
+			if value := unwrapCatchParens(piece[2:]); len(value) == 1 && value[0].kind == "undefined" {
+				// JSON.stringify (api.js) drops a key whose value is undefined:
+				// it is neither sent nor present, so it neither counts as an
+				// extra key nor supplies a required one.
+				continue
+			}
 			name := piece[0].kind
 			if literal, ok := routeQuoted(js.text(piece[:1])); ok && piece[0].kind == "literal" {
 				name = literal
@@ -314,6 +324,10 @@ type unresolvedSite struct{ file, text, where, reason string }
 // and the calls whose body cannot be fully read.
 func (js browserRouteSource) payloadProblems(c apiContract, prefix, household string) (problems []string, sites []unresolvedSite) {
 	for _, call := range js.calls(household) {
+		if call.indirect {
+			problems = append(problems, call.where+": cannot read the arguments of an indirect call for body check")
+			continue
+		}
 		var body []catchToken
 		if len(call.args) >= 3 {
 			body = unwrapCatchParens(call.args[2])
@@ -843,6 +857,14 @@ func TestBrowserPayloadRejectsDrift(t *testing.T) {
 		{"empty body to a type with a required key", post + "{})", `missing required "name"|missing required "size"`},
 		{"absent body to a type with a required key", "admin('POST', hpath('/things'))", `missing required "name"|missing required "size"`},
 		{"undefined body to a type with a required key", post + "undefined)", `missing required "name"|missing required "size"`},
+		{"required key given as undefined", post + "{ name: n, size: undefined })", `missing required "size"`},
+		{"required key given as parenthesised undefined", post + "{ name: (undefined), size: 1 })", `missing required "name"`},
+		{"required key given as undefined in a quoted spelling", post + "{ 'name': undefined, size: 1 })", `missing required "name"`},
+		{"required key given as undefined on one ternary branch", post + "p ? { name: n, size: 1 } : { name: n, size: undefined })", `missing required "size"`},
+		{"required key given as undefined in a spread", post + "{ name: n, ...(p ? { size: 1 } : { size: undefined }) })", `missing required "size"`},
+		{"unknown key given as undefined is not sent", post + "{ name: n, size: 1, extra: undefined })", ""},
+		{"undefined shorthand is not sent", post + "{ name: n, size: 1, undefined })", ""},
+		{"only undefined keys to a route with no request type", "admin('POST', hpath('/bare'), { x: undefined })", ""},
 		{"required key missing on one ternary branch", post + "p ? { name: n, size: 1 } : { name: n })", `missing required "size"`},
 		{"extra key on the else branch", post + "p ? { name: n, size: 1 } : { name: n, size: 1, extra: 1 })", `body key "extra" is not a field`},
 		{"extra key past a nested ternary", post + "p ? q ? { name: n, size: 1 } : { name: n, size: 1, extra: 1 } : { name: n, size: 1 })", `body key "extra" is not a field`},
@@ -859,6 +881,18 @@ func TestBrowserPayloadRejectsDrift(t *testing.T) {
 		{"unresolvable call", post + "build(n))", "no exception lists"},
 		{"unresolvable branch", post + "p ? body : { name: n, size: 1 })", "no exception lists"},
 		{"unresolvable method", post + "{ get name() { return 1; }, size: 1 })", "no exception lists"},
+		// Optional and indirect calls of every guarded helper are read or reported.
+		{"optional admin call with an extra key", "admin?.('POST', hpath('/things'), { name: n, size: 1, extra: 1 })", `body key "extra" is not a field`},
+		{"optional api call missing required keys", "api?.('POST', hpath('/things'), {})", `missing required "name"|missing required "size"`},
+		{"optional publicApi call missing a required key", "publicApi?.('POST', hpath('/things'), { name: n })", `missing required "size"`},
+		{"optional adminRequest call to a route with no type", "adminRequest?.('POST', hpath('/bare'), { x: 1 })", "takes no body"},
+		{"optional request call to an unknown route", "request?.('POST', hpath('/nowhere'), { x: 1 })", "API_ROUTES has no"},
+		{"optional ctx.admin call with an extra key", "ctx.admin?.('POST', ctx.hpath('/things'), { name: n, size: 1, extra: 1 })", `body key "extra" is not a field`},
+		{"optional receiver call missing a required key", "ctx?.admin('POST', ctx.hpath('/things'), { size: 1 })", `missing required "name"`},
+		{"clean optional call", "admin?.('POST', hpath('/things'), { name: n, size: 1 })", ""},
+		{"call through .call", "admin.call(null, 'POST', hpath('/things'), {})", "indirect call"},
+		{"call through .apply", "api.apply(null, ['POST', hpath('/things'), {}])", "indirect call"},
+		{"call through .bind", "publicApi.bind(null)('POST', hpath('/things'), {})", "indirect call"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			files := map[string]string{"app/js/x.js": tc.js + ";"}
