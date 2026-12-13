@@ -62,6 +62,8 @@ For an already deployed bad release, see [Rolling back](#rolling-back), includin
 
 ## CI and images
 
+The required `ci` check has a [dependency-chain budget in ADR 0004](docs/adr/0004-ci-and-image-pipeline.md#decision).
+
 GitHub Actions (`.github/workflows/ci.yml`) runs the full test suite and system tests against Postgres on pushes to `main` and on every pull request, as parallel jobs (`lint`, `go-lint`, `unit`, `integration`, `systest`) gated by a final `ci` job, which is the required status check. The PR image build runs alongside them; the `main` image build and push waits for `ci`. CI runs gitleaks via `make secret-scan` and `.gitleaks.toml` holds the dev/test allowlist. Fixtures and config must use obviously fake values or be added to `.gitleaks.toml` on purpose. Both image jobs (PR build-only and `main` build-push) run `make test-system-image` to build the image and test `trriplejay/chorus:sha-<commit>` beside Postgres and a capture SMTP server. Only the `main` job logs in to Docker Hub and pushes the tested image (SHA tag first, then `trriplejay/chorus:latest`), and only after those tests pass. The repo needs the secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD` (a Docker Hub access token).
 
 The separate `main-review-policy` job runs on the same events. It compares the documented approval count, code-owner review requirement, and whether required reviewers are configured with the active pull-request rules returned by GitHub's branch-rules API for `main`. It reports drift or an inability to verify those rules. It does not verify classic branch protection or required status checks, and its result does not gate merges, image pushes, or deploys.
