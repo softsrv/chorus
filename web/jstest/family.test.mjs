@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import {
   loadApp, settle, walk, buttons, click, submit, sectionNode, captureConsoleErrors,
 } from './harness.mjs';
-import { H, HP, err, setupFamily } from './family-test-setup.mjs';
+import { H, HP, err, setupFamily } from './family-harness.mjs';
 import { deliberatelyMalformed } from './typed-fetch.mjs';
 import { member, time, upcoming } from './fixtures/dev-wire.mjs';
 import { quest } from './quests-fixture.mjs';

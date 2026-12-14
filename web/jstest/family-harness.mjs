@@ -1,3 +1,5 @@
+// Shared browser and API fixtures for the dev client's Family tab tests. Every
+// reply is wire-complete and checked by the typed-fetch checker.
 import { installBrowser, settle, walk, click } from './harness.mjs';
 import { installTypedFetch } from './typed-fetch.mjs';
 import { household, member, tokens } from './fixtures/dev-wire.mjs';
@@ -15,6 +17,7 @@ function familyRoutes(srv) {
     })],
     'GET /households': () => [200, { items: [household({ id: H, name: 'Home', timezone: 'UTC', role: 'admin' })] }],
     [`GET ${HP}/admin-pin`]: () => [200, { set: srv.adminPinSet }],
+    [`POST ${HP}/family-members`]: (q) => srv.addMember(q),
     [`POST ${HP}/admin-pin/verify`]: (q) => (q.body.pin === srv.adminPin ? [200, {}] : err(403, 'wrong_pin', 'Wrong PIN.')),
     [`GET ${HP}/quests`]: () => [200, { items: srv.quests, next_offset: null }],
     [`GET ${HP}/combos`]: () => [200, { items: [] }],
@@ -52,6 +55,7 @@ export function setupFamily(t) {
     adminPinSet: false,
     adminPin: '9999',
     members: withHistory.members,
+    addMember: () => err(500, 'unexpected', 'no add member stub'),
     birthdays: () => [200, { items: [] }],
     history: (_, m) => [200, { items: srv.fixture.pointsHistory[m.id] }],
     rewardHistory: () => [200, { items: [] }],
@@ -80,3 +84,17 @@ export function setupFamily(t) {
   };
   return { env, srv, routes, calls, openFamily };
 }
+
+// Module-level handles for suites that share one setup per test (main's
+// resetFamily/openFamily shape); setupFamily is the single owner of the setup.
+export let env;
+export let srv;
+export let calls;
+let current;
+
+export function resetFamily(t) {
+  current = setupFamily(t);
+  ({ env, srv, calls } = current);
+}
+
+export const openFamily = () => current.openFamily();

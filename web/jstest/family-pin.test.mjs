@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { buttons, loadApp, submit, walk } from './harness.mjs';
 import { installTypedFetch } from './typed-fetch.mjs';
 import { member } from './fixtures/dev-wire.mjs';
-import { H, HP, setupFamily } from './family-test-setup.mjs';
+import { H, HP, setupFamily } from './family-harness.mjs';
 import { LIMITS } from '../app/js/contract.gen.js';
 import { pinForm } from '../static/js/household.js';
 
