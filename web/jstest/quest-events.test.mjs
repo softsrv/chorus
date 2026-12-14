@@ -212,6 +212,25 @@ for (const mode of ['New quest', 'Edit']) {
   });
 }
 
+test('Edit shows a legacy repeat above 365 and requires a lower value to save', async () => {
+  const calls = await openForm([quest('q-norm', 'Feed the cat', { repeat_days: 400 })], 'Edit');
+  const s = sheetNode();
+  const repeat = daysField(s);
+  const box = repeat.querySelector('input');
+  const form = s.querySelector('form');
+  assert.equal(box.value, '400');
+  await submit(form);
+  assert.equal(saved(calls).length, 0);
+  assert.equal(box.value, '400');
+  assert.match(repeat.querySelector('.field-error').textContent, /at most 365 days/);
+  assert.ok(s.open && !isHidden(repeat));
+
+  box.value = '364';
+  await submit(form);
+  assert.deepEqual(saved(calls).map((req) => [req.method, req.path, req.body.repeat_days]),
+    [['PUT', '/households/h-1/quests/q-norm', 364]]);
+});
+
 test('a repeat_days error from the API stays visible on the open sheet', async () => {
   const message = 'must be at most 365 days';
   const calls = installFetch({
