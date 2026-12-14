@@ -38,13 +38,16 @@ const (
 	MinQuestNotesRunes  = 0
 	MaxQuestNotesRunes  = 2000
 	MinQuestPoints      = 0
+	MinQuestRepeatDays  = 1
+	MaxQuestRepeatDays  = 365
 	MinTeamworkBonus    = 0
 	MinQuestStreakBonus = 0
 	MinQuestAge         = 0
 )
 
 // validateQuest checks every field and reports each bad one: name 1-200
-// characters, points a whole number >= 0, repeat_days a whole number >= 1,
+// characters, points a whole number >= 0, repeat_days a whole number within
+// MinQuestRepeatDays and MaxQuestRepeatDays (inclusive),
 // notes at most 2000 characters, teamwork_bonus a whole number >= 0 and
 // above 0 only on a shareable quest, streak_bonus a whole number >= 0
 // (absent is 0, no streak bonus), min_age and max_age each absent (no limit)
@@ -57,10 +60,15 @@ const (
 // omitted streak_bonus on Update is the stored one when that is checked.
 func validateQuest(in QuestInput, today time.Time, stored *db.HouseholdQuest) (validQuest, error) {
 	var v validator
+	// Check the quest cap before intField's generic int32 bound so any
+	// parsed integer above the cap gets the same actionable field error.
+	if in.RepeatDays.Set && !in.RepeatDays.Invalid && in.RepeatDays.Value > MaxQuestRepeatDays {
+		v.fail("repeat_days", fmt.Sprintf("must be at most %d days", MaxQuestRepeatDays))
+	}
 	out := validQuest{
 		name:          v.text("name", in.Name, MinQuestNameRunes, MaxQuestNameRunes, false),
 		points:        v.intField("points", in.Points, 0, MinQuestPoints),
-		repeatDays:    v.intField("repeat_days", in.RepeatDays, 1, 1),
+		repeatDays:    v.intField("repeat_days", in.RepeatDays, 1, MinQuestRepeatDays),
 		notes:         v.text("notes", in.Notes, MinQuestNotesRunes, MaxQuestNotesRunes, true),
 		shareable:     in.Shareable,
 		teamworkBonus: v.intField("teamwork_bonus", in.TeamworkBonus, 0, MinTeamworkBonus),

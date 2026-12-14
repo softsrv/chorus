@@ -671,15 +671,11 @@ function questStatus(q, holder) {
   return holder ? `${holder.name} is on it` : 'Resting';
 }
 
-const REPEATS = [[1, 'Every day'], [2, 'Every 2 days'], [3, 'Every 3 days'], [7, 'Every week'], [14, 'Every 2 weeks'], [30, 'Every month']];
-
 function questSheet(q, ctx) {
   const name = field('Quest name', input({ value: q?.name || '', placeholder: 'e.g. Feed the cat' }));
   const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_POINTS, value: String(q?.points ?? 5) }), AGE_STARS_HINT);
-  const repeatSel = h('select', { class: 'input' }, REPEATS.map(([d, label]) => h('option', { value: String(d), text: label })));
-  if (q && !REPEATS.some(([d]) => d === q.repeat_days)) repeatSel.append(h('option', { value: String(q.repeat_days), text: repeatText(q.repeat_days) }));
-  repeatSel.value = String(q?.repeat_days ?? 1);
-  const repeat = field('Comes back', repeatSel);
+  const repeatInput = input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_REPEAT_DAYS, max: LIMITS.MAX_QUEST_REPEAT_DAYS, step: 1, value: String(q?.repeat_days ?? 1) });
+  const repeat = field('Number of days', repeatInput);
   // An event's notes text is a description plus a Rewards list; the form shows
   // them apart. A normal quest's notes stay one text, whatever they hold.
   const seed = isEvent(q) ? parseQuestNotes(q.notes) : { description: q?.notes || '', rewards: [] };
@@ -791,7 +787,7 @@ function questSheet(q, ctx) {
 
   async function send() {
     Object.values(fields).forEach((f) => f.setError(''));
-    const num = (f) => Number(f.querySelector('input, select').value);
+    const num = (f) => Number(f.querySelector('input').value);
     const isEv = eventBox.checked;
     const start = startIn.value;
     if (isEv && !start) { eventStart.setError('Pick the first day.'); return; }
@@ -815,11 +811,20 @@ function questSheet(q, ctx) {
     const n = goTrim(name.querySelector('input').value);
     const nameProblem = textProblem(n, LIMITS.MIN_QUEST_NAME_RUNES, LIMITS.MAX_QUEST_NAME_RUNES, 'Please add a quest name.');
     if (nameProblem) { name.setError(nameProblem); return; }
+    const days = isEv ? 1 : Number(repeatInput.value);
+    if (!isEv && (repeatInput.validity?.badInput || !/^\d+$/.test(repeatInput.value) || days < LIMITS.MIN_QUEST_REPEAT_DAYS)) {
+      repeat.setError(`Use a whole number of days, at least ${LIMITS.MIN_QUEST_REPEAT_DAYS}.`);
+      return;
+    }
+    if (!isEv && days > LIMITS.MAX_QUEST_REPEAT_DAYS) {
+      repeat.setError(`Use at most ${LIMITS.MAX_QUEST_REPEAT_DAYS} days.`);
+      return;
+    }
     const body = {
       name: n,
       points: num(points),
       // An event never repeats and has no streak, whatever the hidden fields hold.
-      repeat_days: isEv ? 1 : num(repeat),
+      repeat_days: days,
       notes: isEv ? formatQuestNotes(notesArea.value, rewardValues()) : plainNotes,
       streak_bonus: isEv ? 0 : num(streak),
       shareable: shareBox.checked,
