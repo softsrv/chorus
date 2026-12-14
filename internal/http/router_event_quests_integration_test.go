@@ -73,6 +73,34 @@ func TestAPI_QuestRepeatDaysLimit(t *testing.T) {
 	if after := len(listAll(t, s, hp, parent.AccessToken)); after != before {
 		t.Errorf("rejected POSTs changed the quest count from %d to %d", before, after)
 	}
+
+	// Simulate an ordinary quest persisted before the cap, without using the
+	// now-capped write path to create the oversized value.
+	legacy := create("Legacy quest", 5)
+	ctx := context.Background()
+	if _, err := s.pool.Exec(ctx, `UPDATE household_quests SET repeat_days = $3 WHERE household_id = $1 AND id = $2`, h.ID, legacy.ID, 400); err != nil {
+		t.Fatalf("seed legacy repeat: %v", err)
+	}
+	legacy.RepeatDays = 400
+	snapshot := func() string {
+		t.Helper()
+		var row string
+		if err := s.pool.QueryRow(ctx, `SELECT to_jsonb(q)::text FROM household_quests q WHERE household_id = $1 AND id = $2`, h.ID, legacy.ID).Scan(&row); err != nil {
+			t.Fatalf("read legacy row: %v", err)
+		}
+		return row
+	}
+	original := snapshot()
+	if got := read(legacy.ID); got != legacy {
+		t.Fatalf("legacy quest read = %+v, want %+v", got, legacy)
+	}
+	reject("PUT", qp+"/"+legacy.ID.String(), legacy.RepeatDays)
+	if got := read(legacy.ID); got != legacy {
+		t.Errorf("legacy quest after rejected PUT = %+v, want %+v", got, legacy)
+	}
+	if snapshot() != original {
+		t.Error("rejected PUT changed the stored legacy row")
+	}
 }
 
 // TestAPI_EventQuests drives special event quests through the HTTP stack:
