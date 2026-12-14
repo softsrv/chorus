@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strconv"
 
 	"github.com/google/uuid"
 
@@ -70,7 +72,7 @@ func (req questRequest) toInput() app.QuestInput {
 	return app.QuestInput{
 		Name:          req.Name,
 		Points:        numberField(req.Points),
-		RepeatDays:    numberField(req.RepeatDays),
+		RepeatDays:    repeatDaysField(req.RepeatDays),
 		Notes:         req.Notes,
 		Shareable:     req.Shareable != nil && *req.Shareable,
 		TeamworkBonus: numberField(req.TeamworkBonus),
@@ -129,6 +131,19 @@ func numberField(raw json.RawMessage) app.NumberField {
 		return app.NumberField{Set: true, Invalid: true}
 	}
 	return app.NumberField{Set: true, Value: n}
+}
+
+// repeatDaysField preserves the upper-bound error even for JSON integers
+// too large to fit in NumberField. Leave other invalid inputs unchanged.
+func repeatDaysField(raw json.RawMessage) app.NumberField {
+	field := numberField(raw)
+	if field.Invalid {
+		n, err := json.Number(bytes.TrimSpace(raw)).Int64()
+		if errors.Is(err, strconv.ErrRange) && n > int64(app.MaxQuestRepeatDays) && !bytes.ContainsAny(raw, ".eE") {
+			return app.NumberField{Set: true, Value: n}
+		}
+	}
+	return field
 }
 
 type fromLibraryRequest struct {

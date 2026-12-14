@@ -12,6 +12,69 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestAPI_QuestRepeatDaysLimit(t *testing.T) {
+	s := newTestServer(t)
+	parent := s.signUp("repeatparent")
+	var h struct{ ID uuid.UUID }
+	s.expect(http.StatusCreated, "POST", "/api/v1/households", parent.AccessToken,
+		map[string]string{"name": "Repeat days", "timezone": "UTC"}, &h)
+	hp := "/api/v1/households/" + h.ID.String()
+	qp := hp + "/quests"
+
+	type quest struct {
+		ID         uuid.UUID `json:"id"`
+		Name       string    `json:"name"`
+		RepeatDays int       `json:"repeat_days"`
+	}
+	create := func(name string, days int) quest {
+		t.Helper()
+		var q quest
+		s.expect(http.StatusCreated, "POST", qp, parent.AccessToken,
+			map[string]any{"name": name, "repeat_days": days}, &q)
+		return q
+	}
+	read := func(id uuid.UUID) quest {
+		t.Helper()
+		var q quest
+		s.expect(http.StatusOK, "GET", qp+"/"+id.String(), parent.AccessToken, nil, &q)
+		return q
+	}
+	reject := func(method, path string, days any) {
+		t.Helper()
+		var res apiError
+		s.expect(http.StatusUnprocessableEntity, method, path, parent.AccessToken,
+			map[string]any{"name": "Must not save", "repeat_days": days}, &res)
+		if got := res.Error.Fields["repeat_days"]; got != "must be at most 365 days" {
+			t.Errorf("%s repeat_days %v: field error = %q, want must be at most 365 days", method, days, got)
+		}
+	}
+
+	created := create("Yearly", 365)
+	if got := read(created.ID); got.RepeatDays != 365 {
+		t.Fatalf("created quest persisted %d days, want 365", got.RepeatDays)
+	}
+	updated := create("Every five days", 5)
+	path := qp + "/" + updated.ID.String()
+	s.expect(http.StatusOK, "PUT", path, parent.AccessToken,
+		map[string]any{"name": "Updated yearly", "repeat_days": 365}, nil)
+	want := quest{ID: updated.ID, Name: "Updated yearly", RepeatDays: 365}
+	if got := read(updated.ID); got != want {
+		t.Fatalf("updated quest = %+v, want %+v", got, want)
+	}
+
+	before := len(listAll(t, s, hp, parent.AccessToken))
+	for _, days := range []json.Number{"366", "2147483648", "9223372036854775808"} {
+		reject("POST", qp, days)
+		reject("PUT", path, days)
+		if got := read(updated.ID); got != want {
+			t.Errorf("rejected PUT with %s days changed the quest: got %+v, want %+v", days, got, want)
+		}
+	}
+	if after := len(listAll(t, s, hp, parent.AccessToken)); after != before {
+		t.Errorf("rejected POSTs changed the quest count from %d to %d", before, after)
+	}
+}
+
 // TestAPI_EventQuests drives special event quests through the HTTP stack:
 // create with a window or a start alone, the state, done flag and
 // availability a list shows before, inside and after the window and once done

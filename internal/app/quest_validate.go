@@ -39,6 +39,7 @@ const (
 	MaxQuestNotesRunes  = 2000
 	MinQuestPoints      = 0
 	MinQuestRepeatDays  = 1
+	MaxQuestRepeatDays  = 365
 	MinTeamworkBonus    = 0
 	MinQuestStreakBonus = 0
 	MinQuestAge         = 0
@@ -58,6 +59,11 @@ const (
 // omitted streak_bonus on Update is the stored one when that is checked.
 func validateQuest(in QuestInput, today time.Time, stored *db.HouseholdQuest) (validQuest, error) {
 	var v validator
+	// Check the quest cap before intField's generic int32 bound so any
+	// parsed integer above the cap gets the same actionable field error.
+	if in.RepeatDays.Set && !in.RepeatDays.Invalid && in.RepeatDays.Value > MaxQuestRepeatDays {
+		v.fail("repeat_days", fmt.Sprintf("must be at most %d days", MaxQuestRepeatDays))
+	}
 	out := validQuest{
 		name:          v.text("name", in.Name, MinQuestNameRunes, MaxQuestNameRunes, false),
 		points:        v.intField("points", in.Points, 0, MinQuestPoints),
