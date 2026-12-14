@@ -38,6 +38,7 @@ const (
 	MinQuestNotesRunes  = 0
 	MaxQuestNotesRunes  = 2000
 	MinQuestPoints      = 0
+	MinQuestRepeatDays  = 1
 	MinTeamworkBonus    = 0
 	MinQuestStreakBonus = 0
 	MinQuestAge         = 0
@@ -60,7 +61,7 @@ func validateQuest(in QuestInput, today time.Time, stored *db.HouseholdQuest) (v
 	out := validQuest{
 		name:          v.text("name", in.Name, MinQuestNameRunes, MaxQuestNameRunes, false),
 		points:        v.intField("points", in.Points, 0, MinQuestPoints),
-		repeatDays:    v.intField("repeat_days", in.RepeatDays, 1, 1),
+		repeatDays:    v.intField("repeat_days", in.RepeatDays, 1, MinQuestRepeatDays),
 		notes:         v.text("notes", in.Notes, MinQuestNotesRunes, MaxQuestNotesRunes, true),
 		shareable:     in.Shareable,
 		teamworkBonus: v.intField("teamwork_bonus", in.TeamworkBonus, 0, MinTeamworkBonus),

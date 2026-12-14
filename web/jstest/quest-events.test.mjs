@@ -46,22 +46,63 @@ const dateInputs = (root) => ['First day', 'Last day (optional)'].map((label) =>
 // The Special event switch: the checkbox inside the label that names it (the form has other checkboxes).
 const eventBox = (root) => find(root, (n) => n.tagName === 'INPUT' && n.type === 'checkbox' && n.parentNode.textContent.startsWith('Special event'));
 const saved = (calls) => calls.filter((c) => c.method !== 'GET' && c.path.startsWith('/households/h-1/quests'));
+const daysField = (root) => field(root, 'Number of days');
+
+for (const days of [null, 5, 30]) {
+  test(`the repeat number box shows ${days ?? 1} on ${days === null ? 'New' : 'Edit'}`, async () => {
+    if (days === null) await openForm();
+    else await openForm([quest('q-norm', 'Feed the cat', { repeat_days: days })], 'Edit');
+    const repeat = daysField(sheetNode());
+    const box = repeat.querySelector('input');
+    assert.ok(!isHidden(repeat));
+    assert.equal(repeat.querySelector('select'), null);
+    assert.equal(box.type, 'number');
+    assert.ok(!box.disabled && !box.readOnly);
+    assert.equal(box.value, String(days ?? 1));
+  });
+}
+
+for (const mode of ['New quest', 'Edit']) {
+  test(`${mode} refuses invalid repeat days inline and saves a corrected value`, async () => {
+    const calls = await openForm(mode === 'Edit' ? [quest('q-norm', 'Feed the cat')] : [], mode);
+    const s = sheetNode();
+    const form = s.querySelector('form');
+    field(s, 'Quest name').querySelector('input').value = 'Feed the cat';
+    const repeat = daysField(s);
+    const box = repeat.querySelector('input');
+    const error = repeat.querySelector('.field-error');
+    for (const [value, badInput] of [['', false], ['0', false], ['-1', false], ['1.5', false], ['abc', false], ['1e2', false], ['9'.repeat(309), false], ['5', true]]) {
+      box.value = value;
+      // The Node DOM harness does not model native validity.
+      box.validity = { badInput };
+      await submit(form);
+      assert.equal(saved(calls).length, 0, `no save for ${JSON.stringify({ value, badInput })}`);
+      assert.match(error.textContent, /whole number of days/);
+      assert.ok(s.open && !isHidden(repeat));
+    }
+    box.value = '5';
+    box.validity = { badInput: false };
+    await submit(form);
+    assert.deepEqual(saved(calls).map((req) => req.body.repeat_days), [5]);
+    assert.equal(error.textContent, '');
+  });
+}
 
 test('Special event hides the repeat and streak fields, shows the dates, and a blank end is sent as the start', async () => {
   const calls = await openForm();
   const s = sheetNode();
-  const comesBack = field(s, 'Comes back');
+  const repeat = daysField(s);
   const streak = field(s, 'Streak bonus (optional)');
   const first = field(s, 'First day');
   assert.ok(isHidden(first), 'dates start hidden');
-  assert.ok(!isHidden(comesBack) && !isHidden(streak));
+  assert.ok(!isHidden(repeat) && !isHidden(streak));
 
   // Values typed before turning the switch on must not leak into the body.
-  comesBack.querySelector('select').value = '7';
+  repeat.querySelector('input').value = '7';
   streak.querySelector('input').value = '4';
   field(s, 'Quest name').querySelector('input').value = 'Birthday clean-up';
   await check(eventBox(s));
-  assert.ok(isHidden(comesBack) && isHidden(streak), 'repeat and streak are hidden');
+  assert.ok(isHidden(repeat) && isHidden(streak), 'repeat and streak are hidden');
   assert.ok(!isHidden(first) && !isHidden(field(s, 'Last day (optional)')), 'dates are shown');
 
   first.querySelector('input').value = '2031-12-20';
@@ -89,12 +130,13 @@ test('a range is sent as typed, and a normal quest sends null dates and keeps it
   calls = await openForm();
   s = sheetNode();
   field(s, 'Quest name').querySelector('input').value = 'Feed the cat';
-  field(s, 'Comes back').querySelector('select').value = '7';
+  daysField(s).querySelector('input').value = '5';
   await submit(s.querySelector('form'));
-  const { body } = saved(calls)[0];
-  assert.equal(body.event_start_date, null);
-  assert.equal(body.event_end_date, null);
-  assert.equal(body.repeat_days, 7);
+  const [req] = saved(calls);
+  assert.equal(req.method, 'POST');
+  assert.equal(req.body.event_start_date, null);
+  assert.equal(req.body.event_end_date, null);
+  assert.equal(req.body.repeat_days, 5);
 });
 
 test('a missing first day is refused on that field and nothing is sent', async () => {
@@ -113,26 +155,56 @@ test('editing an event quest shows its dates, round-trips them and the hidden ag
   const calls = await openForm([ev], 'Edit');
   const s = sheetNode();
   assert.ok(eventBox(s).checked, 'Special event is on');
-  assert.ok(isHidden(field(s, 'Comes back')), 'repeat is hidden for an event');
+  const repeat = daysField(s);
+  assert.ok(isHidden(repeat), 'repeat is hidden for an event');
+  repeat.querySelector('input').value = '';
   assert.deepEqual(dateInputs(s).map((n) => n.value), ['2031-12-20', '2031-12-22']);
 
   await submit(s.querySelector('form'));
   const [req] = saved(calls);
   assert.equal(req.method, 'PUT');
   assert.equal(req.path, '/households/h-1/quests/q-ev');
+  assert.equal(req.body.repeat_days, 1);
   assert.equal(req.body.event_start_date, '2031-12-20');
   assert.equal(req.body.event_end_date, '2031-12-22');
   assert.equal(req.body.min_age, 6);
   assert.equal(req.body.max_age, 12);
 });
 
-test('editing a normal quest does not turn it into an event', async () => {
-  const calls = await openForm([quest('q-norm', 'Feed the cat')], 'Edit');
+for (const days of [1, 5, 2_147_483_647]) {
+  test(`editing a normal quest sends ${days} days and leaves the event dates unset`, async () => {
+    const calls = await openForm([quest('q-norm', 'Feed the cat', { repeat_days: 7 })], 'Edit');
+    const s = sheetNode();
+    assert.ok(!eventBox(s).checked);
+    daysField(s).querySelector('input').value = String(days);
+    await submit(s.querySelector('form'));
+    const [req] = saved(calls);
+    assert.equal(req.method, 'PUT');
+    assert.equal(req.path, '/households/h-1/quests/q-norm');
+    assert.equal(req.body.event_start_date, null);
+    assert.equal(req.body.event_end_date, null);
+    assert.equal(req.body.repeat_days, days);
+  });
+}
+
+test('an oversized repeat reaches the API and its field error stays visible on the open sheet', async () => {
+  const message = 'is too large';
+  const calls = installFetch({
+    ...familyRoutes(),
+    'POST /households/h-1/quests': () => [422, { error: { code: 'validation_failed', message: 'Invalid input.', fields: { repeat_days: message } } }],
+  });
+  await bootFamilyApp('#/grownups/quests');
+  await click(buttonEnding($app, 'New quest'));
   const s = sheetNode();
-  assert.ok(!find(s, (n) => n.tagName === 'INPUT' && n.type === 'checkbox' && n.checked && n.parentNode.textContent.startsWith('Special event')));
+  const repeat = daysField(s);
+  field(s, 'Quest name').querySelector('input').value = 'Feed the cat';
+  repeat.querySelector('input').value = '2147483648';
   await submit(s.querySelector('form'));
-  assert.equal(saved(calls)[0].body.event_start_date, null);
-  assert.equal(saved(calls)[0].body.event_end_date, null);
+
+  assert.deepEqual(saved(calls).map((req) => [req.method, req.body.repeat_days]), [['POST', 2_147_483_648]]);
+  assert.equal(repeat.querySelector('.field-error').textContent, message);
+  assert.equal(toastText(), '', 'the field shows the message instead of a toast');
+  assert.ok(s.open && !isHidden(repeat));
 });
 
 for (const key of ['event_start_date', 'event_end_date']) {
