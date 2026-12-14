@@ -46,7 +46,8 @@ const (
 )
 
 // validateQuest checks every field and reports each bad one: name 1-200
-// characters, points a whole number >= 0, repeat_days a whole number >= 1,
+// characters, points a whole number >= 0, repeat_days a whole number within
+// MinQuestRepeatDays and MaxQuestRepeatDays (inclusive),
 // notes at most 2000 characters, teamwork_bonus a whole number >= 0 and
 // above 0 only on a shareable quest, streak_bonus a whole number >= 0
 // (absent is 0, no streak bonus), min_age and max_age each absent (no limit)

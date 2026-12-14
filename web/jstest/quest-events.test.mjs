@@ -29,8 +29,9 @@ async function openForm(quests = [], label = 'New quest') {
   const calls = installFetch({
     ...familyRoutes({ quests }),
     'POST /households/h-1/quests': (req) => [201, savedFamilyQuest('q-new', req.body)],
-    'PUT /households/h-1/quests/q-ev': (req) => [200, savedFamilyQuest('q-ev', req.body)],
-    'PUT /households/h-1/quests/q-norm': (req) => [200, savedFamilyQuest('q-norm', req.body)],
+    ...Object.fromEntries(quests.map(({ id }) => [
+      `PUT /households/h-1/quests/${id}`, (req) => [200, savedFamilyQuest(id, req.body)],
+    ])),
   });
   await bootFamilyApp('#/grownups/quests');
   await click(label === 'New quest' ? buttonEnding($app, 'New quest') : walk($app).filter((n) => n.tagName === 'BUTTON' && n.textContent === 'Edit')[0]);
