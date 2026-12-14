@@ -311,12 +311,11 @@ func (s *testServer) counts() rowCounts {
 // cleanupEmail deletes the user (and the households it alone administers) at
 // the end of the test.
 func (s *testServer) cleanupEmail(email string) {
-	s.t.Cleanup(func() {
-		ctx := context.Background()
-		_, _ = s.pool.Exec(ctx, `DELETE FROM households WHERE id IN (
-			SELECT household_id FROM household_members m JOIN users u ON u.id = m.user_id WHERE u.email = $1)`, email)
-		_, _ = s.pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email)
-	})
+	// Cleanups run last-in first-out: the user delete is registered first so it
+	// runs after the household delete, which finds the household through the user.
+	s.cleanupExec("DELETE FROM users WHERE email = $1", email)
+	s.cleanupExec(`DELETE FROM households WHERE id IN (
+		SELECT household_id FROM household_members m JOIN users u ON u.id = m.user_id WHERE u.email = $1)`, email)
 }
 
 func (s *testServer) userByEmail(email string) db.User {

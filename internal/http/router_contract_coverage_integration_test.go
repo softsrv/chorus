@@ -225,7 +225,7 @@ func driveAccountRoutes(t *testing.T, s *testServer) {
 	// B: registered, not verified (register). Each mail is awaited before the
 	// next is requested, so nextToken never reads an earlier mail's token.
 	emailB := fmt.Sprintf("coverb-%s@example.com", uuid.NewString()[:8])
-	s.t.Cleanup(func() { _, _ = s.pool.Exec(t.Context(), "DELETE FROM users WHERE email = $1", emailB) })
+	s.cleanupExec("DELETE FROM users WHERE email = $1", emailB)
 	s.expect(http.StatusAccepted, "POST", "/api/v1/auth/register", "",
 		map[string]string{"email": emailB, "password": "correct-password-123", "display_name": "Cover B", "timezone": "UTC"}, nil)
 	s.mail.token(t, emailB)

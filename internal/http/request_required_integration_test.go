@@ -3,6 +3,7 @@
 package http_test
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,6 +15,20 @@ import (
 
 	"github.com/softsrv/chorus/internal/app"
 )
+
+// cleanupExec runs one DELETE (or other statement) when the test ends. It uses
+// its own bounded context: Go cancels t.Context() before cleanups run, which
+// would fail the statement and leave the rows behind. A failure is reported.
+func (s *testServer) cleanupExec(sql string, args ...any) {
+	s.t.Helper()
+	s.t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := s.pool.Exec(ctx, sql, args...); err != nil {
+			s.t.Errorf("cleanup %q: %v", sql, err)
+		}
+	})
+}
 
 // probe is one route in one user state, ready to send: a server that really
 // serves it and a baseline body the server accepts.
@@ -163,7 +178,7 @@ func libraryID(s *testServer, token, path string) uuid.UUID {
 func registered(s *testServer, name string) (tokens, string) {
 	s.t.Helper()
 	email := fmt.Sprintf("%s-%s@example.com", name, uuid.NewString()[:8])
-	s.t.Cleanup(func() { _, _ = s.pool.Exec(s.t.Context(), "DELETE FROM users WHERE email = $1", email) })
+	s.cleanupExec("DELETE FROM users WHERE email = $1", email)
 	s.expect(http.StatusAccepted, "POST", "/api/v1/auth/register", "",
 		map[string]any{"email": email, "password": testPassword, "display_name": name}, nil)
 	var tok tokens
@@ -210,7 +225,7 @@ func requiredSetups() map[string]func(*testing.T) probe {
 	add("POST /api/v1/auth/register", "new account", func(t *testing.T) probe {
 		s := newTestServer(t)
 		email := fmt.Sprintf("reg-%s@example.com", uuid.NewString()[:8])
-		t.Cleanup(func() { _, _ = s.pool.Exec(t.Context(), "DELETE FROM users WHERE email = $1", email) })
+		s.cleanupExec("DELETE FROM users WHERE email = $1", email)
 		return nobody(s, "POST", "/api/v1/auth/register", map[string]any{"email": email, "password": testPassword, "display_name": "Reg", "timezone": "UTC"})
 	})
 	add("POST /api/v1/auth/reset-password", "mailed token", func(t *testing.T) probe {
@@ -223,16 +238,14 @@ func requiredSetups() map[string]func(*testing.T) probe {
 	add("POST /api/v1/auth/verify-email", "mailed token", func(t *testing.T) probe {
 		s := newTestServer(t)
 		email := fmt.Sprintf("ver-%s@example.com", uuid.NewString()[:8])
-		t.Cleanup(func() { _, _ = s.pool.Exec(t.Context(), "DELETE FROM users WHERE email = $1", email) })
+		s.cleanupExec("DELETE FROM users WHERE email = $1", email)
 		s.expect(http.StatusAccepted, "POST", "/api/v1/auth/register", "", map[string]any{"email": email, "password": testPassword, "display_name": "Ver"}, nil)
 		return nobody(s, "POST", "/api/v1/auth/verify-email", map[string]any{"token": s.mail.token(t, email), "device_name": "Laptop"})
 	})
 	add("POST /api/v1/households", "signed in", func(t *testing.T) probe {
 		s := newTestServer(t)
 		tok := s.signUp("household")
-		t.Cleanup(func() {
-			_, _ = s.pool.Exec(t.Context(), "DELETE FROM households WHERE id IN (SELECT household_id FROM household_members WHERE user_id = $1)", tok.User.ID)
-		})
+		s.cleanupExec("DELETE FROM households WHERE id IN (SELECT household_id FROM household_members WHERE user_id = $1)", tok.User.ID)
 		return probe{s: s, method: "POST", path: "/api/v1/households", token: tok.AccessToken, body: map[string]any{"name": "New Home", "timezone": "UTC"}}
 	})
 	add("POST "+rb+"/admin-pin/verify", "admin pin set", func(t *testing.T) probe {
