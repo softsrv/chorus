@@ -674,7 +674,7 @@ function questStatus(q, holder) {
 function questSheet(q, ctx) {
   const name = field('Quest name', input({ value: q?.name || '', placeholder: 'e.g. Feed the cat' }));
   const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_POINTS, value: String(q?.points ?? 5) }), AGE_STARS_HINT);
-  const repeatInput = input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_REPEAT_DAYS, step: 1, value: String(q?.repeat_days ?? 1) });
+  const repeatInput = input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_QUEST_REPEAT_DAYS, max: LIMITS.MAX_QUEST_REPEAT_DAYS, step: 1, value: String(q?.repeat_days ?? 1) });
   const repeat = field('Number of days', repeatInput);
   // An event's notes text is a description plus a Rewards list; the form shows
   // them apart. A normal quest's notes stay one text, whatever they hold.
@@ -812,8 +812,12 @@ function questSheet(q, ctx) {
     const nameProblem = textProblem(n, LIMITS.MIN_QUEST_NAME_RUNES, LIMITS.MAX_QUEST_NAME_RUNES, 'Please add a quest name.');
     if (nameProblem) { name.setError(nameProblem); return; }
     const days = isEv ? 1 : Number(repeatInput.value);
-    if (!isEv && (repeatInput.validity?.badInput || !/^\d+$/.test(repeatInput.value) || !Number.isInteger(days) || days < LIMITS.MIN_QUEST_REPEAT_DAYS)) {
+    if (!isEv && (repeatInput.validity?.badInput || !/^\d+$/.test(repeatInput.value) || days < LIMITS.MIN_QUEST_REPEAT_DAYS)) {
       repeat.setError(`Use a whole number of days, at least ${LIMITS.MIN_QUEST_REPEAT_DAYS}.`);
+      return;
+    }
+    if (!isEv && days > LIMITS.MAX_QUEST_REPEAT_DAYS) {
+      repeat.setError(`Use at most ${LIMITS.MAX_QUEST_REPEAT_DAYS} days.`);
       return;
     }
     const body = {

@@ -71,7 +71,7 @@ for (const mode of ['New quest', 'Edit']) {
     const repeat = daysField(s);
     const box = repeat.querySelector('input');
     const error = repeat.querySelector('.field-error');
-    for (const [value, badInput] of [['', false], ['0', false], ['-1', false], ['1.5', false], ['abc', false], ['1e2', false], ['9'.repeat(309), false], ['5', true]]) {
+    for (const [value, badInput] of [['', false], ['0', false], ['-1', false], ['1.5', false], ['abc', false], ['1e2', false], ['5', true]]) {
       box.value = value;
       // The Node DOM harness does not model native validity.
       box.validity = { badInput };
@@ -171,7 +171,7 @@ test('editing an event quest shows its dates, round-trips them and the hidden ag
   assert.equal(req.body.max_age, 12);
 });
 
-for (const days of [1, 5, 2_147_483_647]) {
+for (const days of [1, 5]) {
   test(`editing a normal quest sends ${days} days and leaves the event dates unset`, async () => {
     const calls = await openForm([quest('q-norm', 'Feed the cat', { repeat_days: 7 })], 'Edit');
     const s = sheetNode();
@@ -187,8 +187,33 @@ for (const days of [1, 5, 2_147_483_647]) {
   });
 }
 
-test('an oversized repeat reaches the API and its field error stays visible on the open sheet', async () => {
-  const message = 'is too large';
+for (const mode of ['New quest', 'Edit']) {
+  test(`${mode} refuses repeats above 365 inline and saves 365`, async () => {
+    const editing = mode === 'Edit';
+    const calls = await openForm(editing ? [quest('q-norm', 'Feed the cat')] : [], mode);
+    const s = sheetNode();
+    field(s, 'Quest name').querySelector('input').value = 'Feed the cat';
+    const repeat = daysField(s);
+    const box = repeat.querySelector('input');
+    const error = repeat.querySelector('.field-error');
+    const form = s.querySelector('form');
+    assert.equal(String(box.max), '365');
+    for (const value of ['366', '2147483648', '9'.repeat(309)]) {
+      box.value = value;
+      await submit(form);
+      assert.equal(saved(calls).length, 0);
+      assert.match(error.textContent, /at most 365 days/);
+      assert.ok(s.open && !isHidden(repeat));
+    }
+    box.value = '365';
+    await submit(form);
+    assert.deepEqual(saved(calls).map((req) => [req.method, req.body.repeat_days]), [[editing ? 'PUT' : 'POST', 365]]);
+    assert.equal(error.textContent, '');
+  });
+}
+
+test('a repeat_days error from the API stays visible on the open sheet', async () => {
+  const message = 'must be at most 365 days';
   const calls = installFetch({
     ...familyRoutes(),
     'POST /households/h-1/quests': () => [422, { error: { code: 'validation_failed', message: 'Invalid input.', fields: { repeat_days: message } } }],
@@ -198,10 +223,10 @@ test('an oversized repeat reaches the API and its field error stays visible on t
   const s = sheetNode();
   const repeat = daysField(s);
   field(s, 'Quest name').querySelector('input').value = 'Feed the cat';
-  repeat.querySelector('input').value = '2147483648';
+  repeat.querySelector('input').value = '365';
   await submit(s.querySelector('form'));
 
-  assert.deepEqual(saved(calls).map((req) => [req.method, req.body.repeat_days]), [['POST', 2_147_483_648]]);
+  assert.deepEqual(saved(calls).map((req) => [req.method, req.body.repeat_days]), [['POST', 365]]);
   assert.equal(repeat.querySelector('.field-error').textContent, message);
   assert.equal(toastText(), '', 'the field shows the message instead of a toast');
   assert.ok(s.open && !isHidden(repeat));

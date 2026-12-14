@@ -295,6 +295,7 @@ func browserFormLimits() map[string]int {
 		"MAX_QUEST_NOTES_RUNES":            app.MaxQuestNotesRunes,
 		"MIN_QUEST_POINTS":                 app.MinQuestPoints,
 		"MIN_QUEST_REPEAT_DAYS":            app.MinQuestRepeatDays,
+		"MAX_QUEST_REPEAT_DAYS":            app.MaxQuestRepeatDays,
 		"MIN_QUEST_STREAK_BONUS":           app.MinQuestStreakBonus,
 		"MIN_TEAMWORK_BONUS":               app.MinTeamworkBonus,
 		"MIN_QUEST_AGE":                    app.MinQuestAge,
