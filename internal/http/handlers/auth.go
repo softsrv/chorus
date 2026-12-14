@@ -40,15 +40,54 @@ func NewAuthHandler(authSvc authServicer, trustedProxyCount int) *AuthHandler {
 	return &AuthHandler{auth: authSvc, trustedProxyCount: trustedProxyCount}
 }
 
+// registerRequest is the POST /auth/register body.
+type registerRequest struct {
+	Email       string `json:"email" contract:"required"`
+	Password    string `json:"password" contract:"required"`
+	DisplayName string `json:"display_name" contract:"required"`
+	Timezone    string `json:"timezone"`
+}
+
+// loginRequest is the POST /auth/login body.
+type loginRequest struct {
+	Email      string `json:"email" contract:"required"`
+	Password   string `json:"password" contract:"required"`
+	DeviceName string `json:"device_name"`
+}
+
+// refreshRequest is the POST /auth/refresh body.
+type refreshRequest struct {
+	RefreshToken string `json:"refresh_token" contract:"required"`
+	DeviceName   string `json:"device_name"`
+}
+
+// verifyEmailRequest is the POST /auth/verify-email body.
+type verifyEmailRequest struct {
+	Token      string `json:"token" contract:"required"`
+	DeviceName string `json:"device_name"`
+}
+
+// forgotPasswordRequest is the POST /auth/forgot-password body.
+type forgotPasswordRequest struct {
+	Email string `json:"email"`
+}
+
+// resetPasswordRequest is the POST /auth/reset-password body.
+type resetPasswordRequest struct {
+	Token    string `json:"token" contract:"required"`
+	Password string `json:"password" contract:"required"`
+}
+
+// messageResponse is the 202 body of register, forgot-password and
+// resend-verification: one human-readable sentence.
+type messageResponse struct {
+	Message string `json:"message"`
+}
+
 // Register creates an account. The response is the same whether or not the
 // email was already registered (see app.AuthService.Register).
 func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Email       string `json:"email"`
-		Password    string `json:"password"`
-		DisplayName string `json:"display_name"`
-		Timezone    string `json:"timezone"`
-	}
+	var req registerRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -56,17 +95,13 @@ func (h *AuthHandler) Register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
-	respond.JSON(r.Context(), w, http.StatusAccepted, map[string]string{
-		"message": "Check your email to verify your address, then sign in.",
+	respond.JSON(r.Context(), w, http.StatusAccepted, messageResponse{
+		Message: "Check your email to verify your address, then sign in.",
 	})
 }
 
 func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Email      string `json:"email"`
-		Password   string `json:"password"`
-		DeviceName string `json:"device_name"`
-	}
+	var req loginRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -94,10 +129,7 @@ func (h *AuthHandler) Logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		RefreshToken string `json:"refresh_token"`
-		DeviceName   string `json:"device_name"`
-	}
+	var req refreshRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -111,10 +143,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Token      string `json:"token"`
-		DeviceName string `json:"device_name"`
-	}
+	var req verifyEmailRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -129,9 +158,7 @@ func (h *AuthHandler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
 // ForgotPassword always responds 202 so it can't be used to discover which
 // emails are registered.
 func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Email string `json:"email"`
-	}
+	var req forgotPasswordRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -140,16 +167,13 @@ func (h *AuthHandler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	if err := h.auth.RequestPasswordReset(r.Context(), req.Email); err != nil {
 		slog.LogAttrs(r.Context(), slog.LevelError, "request password reset", slog.Any("error", err))
 	}
-	respond.JSON(r.Context(), w, http.StatusAccepted, map[string]string{
-		"message": "If that email is registered, a reset link has been sent.",
+	respond.JSON(r.Context(), w, http.StatusAccepted, messageResponse{
+		Message: "If that email is registered, a reset link has been sent.",
 	})
 }
 
 func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Token    string `json:"token"`
-		Password string `json:"password"`
-	}
+	var req resetPasswordRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}

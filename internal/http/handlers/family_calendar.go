@@ -99,7 +99,7 @@ func nonNilIDs(ids []uuid.UUID) []uuid.UUID {
 }
 
 type setCalendarRequest struct {
-	CalendarID string `json:"calendar_id"`
+	CalendarID string `json:"calendar_id" contract:"required"`
 }
 
 func toHouseholdCalendar(st app.HouseholdCalendarStatus) householdCalendarJSON {

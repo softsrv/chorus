@@ -11,8 +11,9 @@ import {
   loadApp, settle, walk, buttons, buttonStarting, click, submit, section, sectionNode,
 } from './harness.mjs';
 import * as memberCardAdminRows from './fixtures/member-card-admin-rows.fixture.mjs';
+import { approval, member, redemption, upcoming } from './fixtures/dev-wire.mjs';
 import {
-  setup, env, srv, calls, signedOut, HP, REFRESH_KEY, quest, err, text, actionCalls, becomeAnn,
+  setup, env, srv, calls, signedOut, HP, REFRESH_KEY, approvedMember, quest, err, text, actionCalls, becomeAnn,
   becomeBen, backToAdmin, alerts, field, unlockAdmin,
 } from './quests-fixture.mjs';
 
@@ -255,7 +256,7 @@ test('CLM-7: points show in the picker, header and Family tab, and refresh after
     srv.members = srv.members.map((m) => (m.id === 'm-a' ? { ...m, points: 5 } : m));
     srv.quests = [quest({ available: false, completed_at: '2025-01-04T00:00:00Z', available_at: '2999-01-01T00:00:00Z' })];
     srv.pending = () => [200, { items: [] }];
-    return [200, { completion: { id: 'c1', quest_id: 'q1', member_id: 'm-a', done_at: '2025-01-03T00:00:00Z', approved_at: '2025-01-04T00:00:00Z', status: 'approved' }, member: srv.members[0], combo_bonuses: [] }];
+    return [200, approval({ completion: { id: 'c1', quest_id: 'q1', member_id: 'm-a', done_at: '2025-01-03T00:00:00Z', approved_at: '2025-01-04T00:00:00Z', status: 'approved' }, member: approvedMember(srv.members[0]) })];
   };
   await loadApp();
   assert.match(text(), /Ann: 0 points/);
@@ -352,7 +353,7 @@ test('CLM-11: Approve and Send back post an empty body to completion endpoints w
   srv.extra[`POST ${HP}/quest-completions/c1/approve`] = () => {
     srv.members = srv.members.map((m) => (m.id === 'm-a' ? { ...m, points: 5 } : m));
     items = items.filter((i) => i.completion_id !== 'c1');
-    return [200, { completion: { id: 'c1', quest_id: 'q1', member_id: 'm-a', done_at: '2025-01-03T00:00:00Z', approved_at: '2025-01-04T00:00:00Z', status: 'approved' }, member: srv.members[0], combo_bonuses: [] }];
+    return [200, approval({ completion: { id: 'c1', quest_id: 'q1', member_id: 'm-a', done_at: '2025-01-03T00:00:00Z', approved_at: '2025-01-04T00:00:00Z', status: 'approved' }, member: approvedMember(srv.members[0]) })];
   };
   srv.extra[`POST ${HP}/quest-completions/c2/reject`] = () => {
     items = items.filter((i) => i.completion_id !== 'c2');
@@ -384,9 +385,9 @@ test('CLM-11: Approve and Send back post an empty body to completion endpoints w
 
 test('CLM-10: takeCard fetches points-history with X-Member-PIN and renders table in order', async () => {
   srv.history = [
-    { id: 'a3', points: 5, reason: 'streak: Feed the cat 4', earned_at: '2025-01-03T12:00:00Z' },
-    { id: 'a2', points: 3, reason: 'Feed the cat', earned_at: '2025-01-02T12:00:00Z' },
-    { id: 'a1', points: 10, reason: 'Clean sweep', earned_at: '2025-01-01T12:00:00Z' },
+    { id: 'a3', kind: 'streak', points: 5, reason: 'streak: Feed the cat 4', earned_at: '2025-01-03T12:00:00Z' },
+    { id: 'a2', kind: 'quest', points: 3, reason: 'Feed the cat', earned_at: '2025-01-02T12:00:00Z' },
+    { id: 'a1', kind: 'combo', points: 10, reason: 'Clean sweep', earned_at: '2025-01-01T12:00:00Z' },
   ];
   await loadApp();
   await becomeBen();
@@ -421,7 +422,7 @@ test('CLM-10: takeCard fetches points-history with X-Member-PIN and renders tabl
 test('admin points CLM-3/CLM-12: the member card shows admin rows signed with (from admin), read-only, and the new total in header and picker', async () => {
   srv.members = memberCardAdminRows.members;
   srv.history = memberCardAdminRows.pointsHistory['m-maya'];
-  srv.extra[`POST ${HP}/family-members/m-maya/verify`] = (r) => (r.body.pin === '4321' ? [204, null] : err(403, 'wrong_pin'));
+  srv.extra[`POST ${HP}/family-members/m-maya/verify`] = (r) => (r.body.pin === '4321' ? [200, member(srv.members.find((m) => m.id === 'm-maya'))] : err(403, 'wrong_pin'));
   await loadApp();
   await click(buttons(env.$app, 'Switch member')[0]);
   assert.ok(buttonStarting(env.$app, 'Maya · 42 points'), 'picker shows the adjusted total');
@@ -482,7 +483,7 @@ test('the points history is read once per member selection, not again on the rer
     srv.quests = [quest({ available: false, awaiting_approval: true })];
     return [200, srv.quests[0]];
   };
-  srv.history = [{ id: 'a1', points: 10, reason: 'Clean sweep', earned_at: '2025-01-01T12:00:00Z' }];
+  srv.history = [{ id: 'a1', kind: 'combo', points: 10, reason: 'Clean sweep', earned_at: '2025-01-01T12:00:00Z' }];
   const historyReads = () => calls.filter((c) => c.method === 'GET' && c.path.endsWith('/points-history'));
   await loadApp();
   await becomeAnn();
@@ -505,8 +506,8 @@ test('switching members while the first member\'s history read is pending never 
     quest({ id: 'qb', name: 'Ben chore', available: false, claimed_by: 'm-b' }),
   ];
   srv.pointsHistory = (r) => [200, { items: r.path.includes('/m-a/')
-    ? [{ id: 'a1', points: 7, reason: 'Ann award', earned_at: '2025-01-01T12:00:00Z' }]
-    : [{ id: 'b1', points: 9, reason: 'Ben award', earned_at: '2025-01-02T12:00:00Z' }] }];
+    ? [{ id: 'a1', kind: 'quest', points: 7, reason: 'Ann award', earned_at: '2025-01-01T12:00:00Z' }]
+    : [{ id: 'b1', kind: 'quest', points: 9, reason: 'Ben award', earned_at: '2025-01-02T12:00:00Z' }] }];
   const posted = [];
   srv.extra[`POST ${HP}/quests/qa/done`] = (r) => { posted.push(['qa', r.body]); return [200, srv.quests[0]]; };
   srv.extra[`POST ${HP}/quests/qb/done`] = (r) => { posted.push(['qb', r.body]); return [200, srv.quests[1]]; };
@@ -575,7 +576,7 @@ test('a wrong_pin answering a superseded member\'s history read does not throw o
 const rewardHistoryReads = () => calls.filter((c) => c.method === 'GET' && c.path.endsWith('/reward-history'));
 
 test('reward history CLM-7/CLM-9: picking a member reads reward-history once with X-Member-PIN and shows it under Points history', async () => {
-  srv.history = [{ id: 'p1', points: -100, reason: 'Redeemed: Movie night', earned_at: '2025-11-18T12:00:00Z' }];
+  srv.history = [{ id: 'p1', kind: 'reward', points: -100, reason: 'Redeemed: Movie night', earned_at: '2025-11-18T12:00:00Z' }];
   srv.rewardHistory = () => [200, { items: [
     { id: 'rr1', member_id: 'm-b', reward_id: 'r-movie', description: 'Movie night', cost: 100, status: 'approved', requested_at: '2025-11-17T12:00:00Z', decided_at: '2025-11-18T12:00:00Z' },
   ] }];
@@ -619,7 +620,10 @@ test('reward history CLM-10: no redeemed rewards shows the empty text and no tab
 });
 
 test('reward history CLM-7: a late answer for a member picked earlier is not rendered under the member picked since', async () => {
-  srv.rewardHistory = (r) => [200, { items: [{ id: r.path.includes('/m-a/') ? 'ra' : 'rb', description: r.path.includes('/m-a/') ? 'Ann treat' : 'Ben treat', cost: 5, status: 'approved', decided_at: '2025-01-02T12:00:00Z' }] }];
+  srv.rewardHistory = (r) => {
+    const ann = r.path.includes('/m-a/');
+    return [200, { items: [redemption({ id: ann ? 'ra' : 'rb', member_id: ann ? 'm-a' : 'm-b', description: ann ? 'Ann treat' : 'Ben treat', cost: 5, status: 'approved', decided_at: '2025-01-02T12:00:00Z' })] }];
+  };
   await loadApp();
   const realFetch = globalThis.fetch;
   let releaseAnn;
@@ -674,7 +678,7 @@ test('CLM-11: empty points-history renders empty message and no table', async ()
 test('CLM-1: points history inserts API data as textContent with no markup or child elements', async () => {
   const evilReason = '<b>x</b><img src=x onerror=alert(1)>';
   srv.history = [
-    { id: 'a1', points: 5, reason: evilReason, earned_at: '2025-01-01T12:00:00Z' },
+    { id: 'a1', kind: 'quest', points: 5, reason: evilReason, earned_at: '2025-01-01T12:00:00Z' },
   ];
   await loadApp();
   await becomeAnn();
@@ -721,11 +725,11 @@ test('CLM-7: approvals card renders completions in order, with name, member poin
   srv.pending = () => [200, { items }];
   srv.extra[`POST ${HP}/quest-completions/c-old/approve`] = () => {
     items = items.filter((i) => i.completion_id !== 'c-old');
-    return [200, { completion: { id: 'c-old', status: 'approved' }, member: srv.members[0], combo_bonuses: [] }];
+    return [200, approval({ completion: { id: 'c-old', quest_id: 'q1', member_id: 'm-a', done_at: d1, status: 'approved' }, member: approvedMember(srv.members[0]) })];
   };
   srv.extra[`POST ${HP}/quest-completions/c-new/reject`] = () => {
     items = items.filter((i) => i.completion_id !== 'c-new');
-    return [200, { completion: { id: 'c-new', status: 'rejected' } }];
+    return [200, { completion: { id: 'c-new', quest_id: 'q2', member_id: 'm-b', done_at: d2, status: 'rejected' } }];
   };
   await loadApp();
   await unlockAdmin('9999');
@@ -756,17 +760,17 @@ test('CLM-7: approvals card renders completions in order, with name, member poin
 test('CLM-12: approvalsCard act() posts with completion_id only and never falls back to quest id', async () => {
   srv.adminPinSet = true;
   let items = [
-    { id: 'quest-x1', completion_id: 'comp-y1', quest_id: 'quest-x1', name: 'First chore', points: 3, member_id: 'm-a', member_name: 'Ann', done_at: '2025-01-01T10:00:00Z' },
-    { id: 'quest-x2', completion_id: 'comp-y2', quest_id: 'quest-x2', name: 'Second chore', points: 7, member_id: 'm-b', member_name: 'Ben', done_at: '2025-01-02T10:00:00Z' },
+    { completion_id: 'comp-y1', quest_id: 'quest-x1', name: 'First chore', points: 3, member_id: 'm-a', member_name: 'Ann', done_at: '2025-01-01T10:00:00Z' },
+    { completion_id: 'comp-y2', quest_id: 'quest-x2', name: 'Second chore', points: 7, member_id: 'm-b', member_name: 'Ben', done_at: '2025-01-02T10:00:00Z' },
   ];
   srv.pending = () => [200, { items }];
   srv.extra[`POST ${HP}/quest-completions/comp-y1/approve`] = () => {
     items = items.filter((i) => i.completion_id !== 'comp-y1');
-    return [200, { completion: { id: 'comp-y1', status: 'approved' }, member: srv.members[0], combo_bonuses: [] }];
+    return [200, approval({ completion: { id: 'comp-y1', quest_id: 'quest-x1', member_id: 'm-a', done_at: '2025-01-01T10:00:00Z', status: 'approved' }, member: approvedMember(srv.members[0]) })];
   };
   srv.extra[`POST ${HP}/quest-completions/comp-y2/reject`] = () => {
     items = items.filter((i) => i.completion_id !== 'comp-y2');
-    return [200, { completion: { id: 'comp-y2', status: 'rejected' } }];
+    return [200, { completion: { id: 'comp-y2', quest_id: 'quest-x2', member_id: 'm-b', done_at: '2025-01-02T10:00:00Z', status: 'rejected' } }];
   };
   await loadApp();
   await unlockAdmin('9999');
@@ -844,8 +848,8 @@ test('upcoming CLM-1: with no upcoming quests the Upcoming section still renders
 test('upcoming CLM-3: takeCard reads the member\'s upcoming-quests and lists them in API order between Available and Claimed, marking repeats', async () => {
   srv.upcoming = () => [200, {
     items: [
-      { schedule_id: 's1', quest_id: 'q1', quest_name: 'Feed the cat', next_date: '2026-11-22', repeat: true },
-      { schedule_id: 's2', quest_id: 'q2', quest_name: 'Walk dog', next_date: '2026-11-24', repeat: false },
+      upcoming('s1', 'q1', 'Feed the cat', '2026-11-22', true),
+      upcoming('s2', 'q2', 'Walk dog', '2026-11-24', false),
     ],
   }];
   await loadApp();
@@ -865,7 +869,7 @@ test('upcoming CLM-3: a date is shown as the calendar day sent, with no timezone
   const realTZ = process.env.TZ;
   process.env.TZ = 'America/Los_Angeles';
   try {
-    srv.upcoming = () => [200, { items: [{ schedule_id: 's1', quest_id: 'q1', quest_name: 'Feed the cat', next_date: '2026-01-01', repeat: false }] }];
+    srv.upcoming = () => [200, { items: [upcoming('s1', 'q1', 'Feed the cat', '2026-01-01', false)] }];
     await loadApp();
     await becomeAnn();
     assert.equal(walk(sectionNode(env.$app, 'Upcoming')).find((n) => n.tagName === 'LI').children[0].textContent, 'Thu 1 Jan — Feed the cat');
@@ -876,7 +880,7 @@ test('upcoming CLM-3: a date is shown as the calendar day sent, with no timezone
 
 test('upcoming CLM-2: a quest name with markup shows as literal text in Upcoming and creates no element', async () => {
   const evil = '<img src=x onerror=alert(1)>';
-  srv.upcoming = () => [200, { items: [{ schedule_id: 's1', quest_id: 'q1', quest_name: evil, next_date: '2026-11-22', repeat: false }] }];
+  srv.upcoming = () => [200, { items: [upcoming('s1', 'q1', evil, '2026-11-22', false)] }];
   await loadApp();
   await becomeAnn();
   const node = sectionNode(env.$app, 'Upcoming');

@@ -166,8 +166,9 @@ type googleOpts struct {
 }
 
 // newGoogleTestServer is newTestServer with Google sign-in wired to the fake
-// key set (or disabled when opts.keys is nil).
-func newGoogleTestServer(t *testing.T, opts googleOpts) *testServer {
+// key set (or disabled when opts.keys is nil). Each configure adjusts the
+// router config (for example RouteHook) before the router is built.
+func newGoogleTestServer(t *testing.T, opts googleOpts, configure ...func(*internalhttp.RouterConfig)) *testServer {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -215,14 +216,18 @@ func newGoogleTestServer(t *testing.T, opts googleOpts) *testServer {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	handler := internalhttp.NewRouter(ctx, internalhttp.RouterConfig{
+	cfg := internalhttp.RouterConfig{
 		Queries: q, Pool: pool, AuthSvc: authSvc,
 		UserSvc:        app.NewUserService(q),
 		HouseholdSvc:   app.NewHouseholdService(q, pool),
 		GoogleSignIn:   google,
 		GoogleCalendar: calendar,
 		JWTSecret:      secret,
-	})
+	}
+	for _, c := range configure {
+		c(&cfg)
+	}
+	handler := internalhttp.NewRouter(ctx, cfg)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return &testServer{t: t, srv: srv, mail: mail, pool: pool}
@@ -306,12 +311,11 @@ func (s *testServer) counts() rowCounts {
 // cleanupEmail deletes the user (and the households it alone administers) at
 // the end of the test.
 func (s *testServer) cleanupEmail(email string) {
-	s.t.Cleanup(func() {
-		ctx := context.Background()
-		_, _ = s.pool.Exec(ctx, `DELETE FROM households WHERE id IN (
-			SELECT household_id FROM household_members m JOIN users u ON u.id = m.user_id WHERE u.email = $1)`, email)
-		_, _ = s.pool.Exec(ctx, "DELETE FROM users WHERE email = $1", email)
-	})
+	// Cleanups run last-in first-out: the user delete is registered first so it
+	// runs after the household delete, which finds the household through the user.
+	s.cleanupExec("DELETE FROM users WHERE email = $1", email)
+	s.cleanupExec(`DELETE FROM households WHERE id IN (
+		SELECT household_id FROM household_members m JOIN users u ON u.id = m.user_id WHERE u.email = $1)`, email)
 }
 
 func (s *testServer) userByEmail(email string) db.User {

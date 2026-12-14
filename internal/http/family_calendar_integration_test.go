@@ -359,8 +359,9 @@ func eventRequests(reqs []googleRequest) []googleRequest {
 }
 
 // newFamilyTestServer is the full router with Google Calendar (token, revoke
-// and API endpoints) pointed at fake.
-func newFamilyTestServer(t *testing.T, fake *fakeFamilyGoogle) *calendarServer {
+// and API endpoints) pointed at fake. Each configure adjusts the router
+// config (for example RouteHook) before the router is built.
+func newFamilyTestServer(t *testing.T, fake *fakeFamilyGoogle, configure ...func(*internalhttp.RouterConfig)) *calendarServer {
 	t.Helper()
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -390,14 +391,18 @@ func newFamilyTestServer(t *testing.T, fake *fakeFamilyGoogle) *calendarServer {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	handler := internalhttp.NewRouter(ctx, internalhttp.RouterConfig{
+	cfg := internalhttp.RouterConfig{
 		Queries: q, Pool: pool, AuthSvc: authSvc,
 		UserSvc:        app.NewUserService(q),
 		HouseholdSvc:   app.NewHouseholdService(q, pool),
 		GoogleCalendar: gc,
 		FamilyCalendar: app.NewFamilyCalendar(q, gc),
 		JWTSecret:      secret,
-	})
+	}
+	for _, c := range configure {
+		c(&cfg)
+	}
+	handler := internalhttp.NewRouter(ctx, cfg)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 	return &calendarServer{testServer: &testServer{t: t, srv: srv, mail: mail, pool: pool}, cipher: cipher}

@@ -34,9 +34,9 @@ func NewQuestScheduleHandler(svc questScheduleServicer) *QuestScheduleHandler {
 }
 
 type questScheduleRequest struct {
-	QuestID  uuid.UUID `json:"quest_id"`
-	MemberID uuid.UUID `json:"member_id"`
-	Date     string    `json:"date"`
+	QuestID  uuid.UUID `json:"quest_id" contract:"required"`
+	MemberID uuid.UUID `json:"member_id" contract:"required"`
+	Date     string    `json:"date" contract:"required"`
 	Repeat   bool      `json:"repeat"`
 }
 

@@ -3,13 +3,15 @@
 // owns the age rules; these tests check what the corner shows and sends.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { click, installFetch, submit, walk } from './harness.mjs';
-import { bootFamilyApp, field, installFamilyBrowser, familyRoutes, FAMILY_MEMBER, toastText } from './family-app-boot.mjs';
+import { click, submit, walk } from './harness.mjs';
+import { bootFamilyApp, field, installFamilyBrowser, installFamilyFetch, familyQuest as quest, savedFamilyQuest, familyRoutes, FAMILY_MEMBER, toastText } from './family-app-boot.mjs';
 
 let $app;
+let installFetch;
 
-beforeEach(() => {
+beforeEach((t) => {
   ({ $app } = installFamilyBrowser());
+  installFetch = (routes) => installFamilyFetch(t, routes);
 });
 
 const hp = '/households/h-1';
@@ -19,12 +21,6 @@ const editButtons = () => walk($app).filter((n) => n.tagName === 'BUTTON' && n.t
 const writes = (calls) => calls.filter((c) => c.method !== 'GET');
 const BIRTHDAY = 'Birthday (optional)';
 
-const quest = (id, name, extra = {}) => ({
-  id, name, points: 5, repeat_days: 1, notes: '', streak_bonus: 0, shareable: false, teamwork_bonus: 0, min_age: null, max_age: null,
-  ineligible_member_ids: [], claimed_by: null, participants: [], awaiting_approval: false, available: true, available_at: null,
-  event_start_date: null, event_end_date: null, event_state: 'none', event_done: false, ...extra,
-});
-
 // ── birthdays on the Family tab ─────────────────────────────────────────────
 async function openFamily({ birthday = '2018-03-04', age = 8, birthdays } = {}) {
   const calls = installFetch({
@@ -32,7 +28,7 @@ async function openFamily({ birthday = '2018-03-04', age = 8, birthdays } = {}) 
     [`GET ${hp}/vacations`]: () => [200, { items: [] }],
     [`GET ${hp}/family-members/birthdays`]: birthdays || (() => [200, { items: [{ member_id: FAMILY_MEMBER.id, birthday, age }] }]),
     [`PUT ${hp}/family-members/m-1/birthday`]: (req) => [200, { member_id: 'm-1', birthday: req.body.birthday, age: req.body.birthday ? 8 : null }],
-    [`POST ${hp}/family-members`]: (req) => [201, { id: 'm-new', name: req.body.name, points: 0, has_pin: false }],
+    [`POST ${hp}/family-members`]: (req) => [201, { ...FAMILY_MEMBER, id: 'm-new', name: req.body.name, points: 0 }],
     [`PUT ${hp}/family-members/m-new/birthday`]: (req) => [200, { member_id: 'm-new', birthday: req.body.birthday, age: 5 }],
   });
   await bootFamilyApp('#/grownups/family');
@@ -129,8 +125,8 @@ async function openQuests(quests = []) {
   const calls = installFetch({
     ...familyRoutes({ quests }),
     [`GET ${hp}/combos`]: () => [200, { items: [] }],
-    [`POST ${hp}/quests`]: (req) => [201, { id: 'q-new', ...req.body }],
-    [`PUT ${hp}/quests/q-1`]: (req) => [200, { id: 'q-1', ...req.body }],
+    [`POST ${hp}/quests`]: (req) => [201, savedFamilyQuest('q-new', req.body)],
+    [`PUT ${hp}/quests/q-1`]: (req) => [200, savedFamilyQuest('q-1', req.body)],
   });
   await bootFamilyApp('#/grownups/quests');
   return calls;

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 type formLimitSite struct {
@@ -410,25 +411,50 @@ func TestBrowserFormLimits(t *testing.T) {
 		root fs.FS
 	}{{"app", App(false)}, {"static", Static(false)}} {
 		t.Run(client.name, func(t *testing.T) {
-			err := fs.WalkDir(client.root, "js", func(path string, entry fs.DirEntry, err error) error {
-				if err != nil {
-					return err
-				}
-				if entry.IsDir() || !strings.HasSuffix(path, ".js") {
-					return nil
-				}
-				src, err := fs.ReadFile(client.root, path)
-				if err != nil {
-					return err
-				}
-				for _, p := range browserFormLimitProblems(client.name+"/"+path, string(src), limits) {
-					t.Error(p)
-				}
-				return nil
-			})
+			problems, err := browserFormLimitProblemsInFS(client.name, client.root, limits)
 			if err != nil {
 				t.Fatal(err)
 			}
+			for _, p := range problems {
+				t.Error(p)
+			}
 		})
+	}
+}
+
+// browserFormLimitProblemsInFS checks every file under root's js/ tree that is
+// served as JavaScript, naming each file name+"/"+path.
+func browserFormLimitProblemsInFS(name string, root fs.FS, limits map[string]int) ([]string, error) {
+	files, err := servedJSFiles(root, "js")
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	slices.Sort(paths)
+	var problems []string
+	for _, p := range paths {
+		problems = append(problems, browserFormLimitProblems(name+"/"+p, files[p], limits)...)
+	}
+	return problems, nil
+}
+
+func TestBrowserFormLimitsServedAsJS(t *testing.T) {
+	root := fstest.MapFS{
+		"js/planted.mjs": {Data: []byte(`input({ maxLength: 50 })`)},
+		"js/notes.txt":   {Data: []byte(`input({ maxLength: 50 })`)},
+		// The generated contract is scanned like any module (claim 3.6).
+		"js/contract.gen.js": {Data: []byte(`input({ minLength: 7 })`)},
+	}
+	got, err := browserFormLimitProblemsInFS("static", root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 ||
+		!strings.HasPrefix(got[0], "static/js/contract.gen.js:") ||
+		!strings.HasPrefix(got[1], "static/js/planted.mjs:") {
+		t.Errorf("problems = %v, want one under static/js/contract.gen.js and one under static/js/planted.mjs", got)
 	}
 }

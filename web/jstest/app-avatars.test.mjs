@@ -4,8 +4,8 @@
 // to the profile are deleted at boot and never drawn.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { installFetch, walk } from './harness.mjs';
-import { bootFamilyApp, familyRoutes, installFamilyBrowser } from './family-app-boot.mjs';
+import { walk } from './harness.mjs';
+import { bootFamilyApp, FAMILY_MEMBER, familyRoutes, installFamilyBrowser, installFamilyFetch } from './family-app-boot.mjs';
 import { defaultLook } from '../app/js/util.js';
 
 const LEGACY_LOOK_KEY = 'chorus.app.looks';
@@ -20,14 +20,14 @@ const avatarsIn = (root) => walk(root)
   .filter((n) => n.tagName === 'SPAN' && n.classList.contains('avatar'))
   .map((n) => ({ buddy: n.textContent, color: (n.className.match(/\btheme-(\w+)/) || [])[1] }));
 
-test('the profile avatar wins over an old per-device pick, which boot deletes', async () => {
-  const saved = { id: 'm-1', name: 'Sam', points: 0, has_pin: false, avatar: { buddy: '🐼', color: 'mint' } };
-  const unsaved = { id: 'm-2', name: 'Ada', points: 0, has_pin: false, avatar: null };
+test('the profile avatar wins over an old per-device pick, which boot deletes', async (t) => {
+  const saved = { ...FAMILY_MEMBER, points: 0, avatar: { buddy: '🐼', color: 'mint' } };
+  const unsaved = { ...FAMILY_MEMBER, id: 'm-2', name: 'Ada', points: 0 };
   localStorage.setItem(LEGACY_LOOK_KEY, JSON.stringify({
     'm-1': { buddy: '🦖', color: 'coral' },
     'm-2': { buddy: '🦖', color: 'coral' },
   }));
-  installFetch(familyRoutes({ members: [saved, unsaved] }));
+  installFamilyFetch(t, familyRoutes({ members: [saved, unsaved] }));
 
   await bootFamilyApp('#/home');
 

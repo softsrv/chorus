@@ -6,7 +6,7 @@ export const members = [
 
 export const pointsHistory = {
   'm-leo': [
-    { id: 'pa1', kind: 'quest', reason: 'Quest: Make bed', points: 3, earned_at: '2025-01-01T12:00:00Z', created_at: '2025-01-01T12:00:00Z' },
+    { id: 'pa1', kind: 'quest', reason: 'Quest: Make bed', points: 3, earned_at: '2025-01-01T12:00:00Z' },
   ],
 };
 

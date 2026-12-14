@@ -47,8 +47,8 @@ func NewRewardHandler(svc rewardServicer) *RewardHandler {
 // replacement (PUT). cost stays raw so a non-numeric or fractional value is
 // reported as a 'cost' field error alongside the others.
 type rewardRequest struct {
-	Description string          `json:"description"`
-	Cost        json.RawMessage `json:"cost"`
+	Description string          `json:"description" contract:"required"`
+	Cost        json.RawMessage `json:"cost" contract:"required"`
 }
 
 func (req rewardRequest) toInput() app.RewardInput {

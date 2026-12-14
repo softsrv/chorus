@@ -31,9 +31,9 @@ func NewVacationHandler(svc vacationServicer) *VacationHandler {
 }
 
 type vacationRequest struct {
-	StartDate string   `json:"start_date"`
-	EndDate   string   `json:"end_date"`
-	MemberIDs []string `json:"member_ids"`
+	StartDate string   `json:"start_date" contract:"required"`
+	EndDate   string   `json:"end_date" contract:"required"`
+	MemberIDs []string `json:"member_ids" contract:"required"`
 }
 
 // Create stores a vacation: {"start_date", "end_date", "member_ids"} with the

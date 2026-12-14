@@ -1,19 +1,22 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buttons, click, installFetch, settle, submit, walk } from './harness.mjs';
+import { buttons, click, settle, submit, walk } from './harness.mjs';
 import { clearTokens } from '../app/js/api.js';
+import { deliberatelyMalformed } from './typed-fetch.mjs';
 import { LIMITS } from '../app/js/contract.gen.js';
 import { pinPad } from '../app/js/ui.js';
 import { addDays } from '../app/js/util.js';
-import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_MEMBER, familyRoutes, field, installFamilyBrowser } from './family-app-boot.mjs';
+import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_MEMBER, familyRoutes, field, FIXTURE_TIME, installFamilyBrowser, installFamilyFetch } from './family-app-boot.mjs';
 
 const hp = '/households/h-1';
+const authConfig = (minimum = 13) => ({ google_sign_in: false, google_calendar: false, google_client_id: '', password_min_length: minimum });
+const registered = { message: 'Check your email to verify your address, then sign in.' };
 
-test('signup uses the served minimum and Go ceiling in UTF-8 bytes', async () => {
+test('signup uses the served minimum and Go ceiling in UTF-8 bytes', async (t) => {
   const { $app } = installFamilyBrowser();
-  const calls = installFetch({
-    'GET /auth/config': () => [200, { password_min_length: 13 }],
-    'POST /auth/register': () => [202, {}],
+  const calls = installFamilyFetch(t, {
+    'GET /auth/config': () => [200, authConfig()],
+    'POST /auth/register': () => [202, registered],
   });
   await bootFamilyApp('#/signup', { signedIn: false });
   field($app, 'Your name').querySelector('input').value = 'Pat';
@@ -35,9 +38,9 @@ test('signup uses the served minimum and Go ceiling in UTF-8 bytes', async () =>
   assert.deepEqual(posts().map(({ path, body }) => [path, body.password]), [['/auth/register', exact]]);
 });
 
-test('sign-in accepts a short nonempty password but not one byte over the ceiling', async () => {
+test('sign-in accepts a short nonempty password but not one byte over the ceiling', async (t) => {
   const { $app } = installFamilyBrowser();
-  const calls = installFetch({ 'POST /auth/login': () => [401, { error: { code: 'invalid_credentials' } }] });
+  const calls = installFamilyFetch(t, { 'POST /auth/login': () => [401, { error: { code: 'invalid_credentials', message: 'Wrong email or password.' } }] });
   await bootFamilyApp('#/signin', { signedIn: false });
   field($app, 'Email').querySelector('input').value = 'pat@example.test';
   const password = field($app, 'Password');
@@ -52,16 +55,16 @@ test('sign-in accepts a short nonempty password but not one byte over the ceilin
   assert.deepEqual(calls.map(({ path, body }) => [path, body.password]), [['/auth/login', 'a']]);
 });
 
-test('signup treats a non-numeric configured minimum as unavailable', async () => {
+test('signup treats a non-numeric configured minimum as unavailable', async (t) => {
   const { $app } = installFamilyBrowser();
-  installFetch({ 'GET /auth/config': () => [200, { password_min_length: '13' }] });
+  installFamilyFetch(t, { 'GET /auth/config': () => [200, deliberatelyMalformed({ ...authConfig(), password_min_length: '13' }, 'a non-numeric minimum must be treated as unavailable')] });
   await bootFamilyApp('#/signup', { signedIn: false });
   assert.match(field($app, 'Password').textContent, /server checks the minimum/i);
 });
 
 test('signup stays usable during a stalled config body and ignores it after the deadline', async (t) => {
   const { $app } = installFamilyBrowser();
-  const calls = installFetch({ 'POST /auth/register': () => [202, {}] });
+  const calls = installFamilyFetch(t, { 'POST /auth/register': () => [202, registered] });
   const fetch = globalThis.fetch;
   let expire, release, signal;
   const schedule = globalThis.setTimeout;
@@ -95,10 +98,11 @@ test('signup stays usable during a stalled config body and ignores it after the 
 });
 
 for (const mode of ['add', 'edit', 'admin']) {
-  test(`${mode} PIN uses the generated width on screen and on submit`, async () => {
+  test(`${mode} PIN uses the generated width on screen and on submit`, async (t) => {
     const { $app } = installFamilyBrowser();
     const path = mode === 'admin' ? `${hp}/admin-pin` : mode === 'edit' ? `${hp}/family-members/m-1/pin` : `${hp}/family-members`;
-    const calls = installFetch({ ...familyRoutes(), [`${mode === 'add' ? 'POST' : 'PUT'} ${path}`]: () => [200, FAMILY_MEMBER] });
+    const answer = mode === 'add' ? [201, FAMILY_MEMBER] : mode === 'edit' ? [200, FAMILY_MEMBER] : [200, { set: true }];
+    const calls = installFamilyFetch(t, { ...familyRoutes(), [`${mode === 'add' ? 'POST' : 'PUT'} ${path}`]: () => answer });
     await bootFamilyApp(mode === 'admin' ? '#/grownups/settings' : '#/grownups/family');
     if (mode === 'add') await click(walk($app).find((n) => n.tagName === 'BUTTON' && n.textContent.endsWith('Add a kid')));
     if (mode === 'edit') await click(buttons($app, 'Edit')[0]);
@@ -143,12 +147,12 @@ const cases = [
 
 for (const c of cases) {
   for (const [alphabet, char] of [['ASCII', 'A'], ['supplementary', '😀']]) {
-    test(`${c.title}: ${alphabet} names are limited by trimmed runes`, async () => {
+    test(`${c.title}: ${alphabet} names are limited by trimmed runes`, async (t) => {
       const { $app } = installFamilyBrowser();
       clearTokens();
-      const calls = installFetch({
+      const calls = installFamilyFetch(t, {
         ...familyRoutes(),
-        [`POST ${hp}/family-members`]: ({ body }) => [201, { ...FAMILY_MEMBER, id: 'm-new', ...body }],
+        [`POST ${hp}/family-members`]: ({ body }) => [201, { ...FAMILY_MEMBER, id: 'm-new', name: body.name, has_pin: Boolean(body.pin), points: 0 }],
         [`PUT ${hp}/family-members/m-1`]: ({ body }) => [200, { ...FAMILY_MEMBER, ...body }],
         'POST /auth/register': () => [202, { message: 'Check your email to verify your address, then sign in.' }],
         [`PUT ${hp}`]: ({ body }) => [200, { ...FAMILY_HOUSEHOLD, ...body }],
@@ -186,11 +190,11 @@ for (const c of cases) {
 }
 
 for (const [action, sign] of [['Give stars', 1], ['Take stars', -1]]) {
-  test(`${action}: accepts the adjustment cap but blocks larger amounts inline`, async () => {
+  test(`${action}: accepts the adjustment cap but blocks larger amounts inline`, async (t) => {
     const { $app } = installFamilyBrowser();
     clearTokens();
     const path = `${hp}/family-members/m-1/points-adjustments`;
-    const calls = installFetch({ ...familyRoutes(), [`POST ${path}`]: () => [200, FAMILY_MEMBER] });
+    const calls = installFamilyFetch(t, { ...familyRoutes(), [`POST ${path}`]: () => [200, FAMILY_MEMBER] });
     await bootFamilyApp('#/grownups/family');
     await click(buttons($app, 'Stars ±')[0]);
     const wrap = field(document.body, 'How many stars?');
@@ -215,14 +219,14 @@ for (const [action, sign] of [['Give stars', 1], ['Take stars', -1]]) {
   });
 }
 
-test('vacation enforces the Go lead time and inclusive trip length', async () => {
+test('vacation enforces the Go lead time and inclusive trip length', async (t) => {
   const { $app } = installFamilyBrowser();
   clearTokens();
   const path = `${hp}/vacations`;
-  const calls = installFetch({
+  const calls = installFamilyFetch(t, {
     ...familyRoutes(),
     [`GET ${path}`]: () => [200, { items: [] }],
-    [`POST ${path}`]: ({ body }) => [201, { ...body, id: 'v-1' }],
+    [`POST ${path}`]: ({ body }) => [201, { ...body, id: 'v-1', created_at: FIXTURE_TIME }],
   });
   await bootFamilyApp('#/grownups/family');
   await click(walk($app).find((node) => node.tagName === 'BUTTON' && node.textContent.endsWith('Plan a vacation')));

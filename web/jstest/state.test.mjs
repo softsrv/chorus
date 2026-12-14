@@ -7,8 +7,10 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  installBrowser, installFetch, loadApp, walk, buttons, buttonStarting, click, submit, unavailableStorage,
+  installBrowser, loadApp, walk, buttons, buttonStarting, click, submit, unavailableStorage,
 } from './harness.mjs';
+import { installTypedFetch } from './typed-fetch.mjs';
+import { household, member, tokens } from './fixtures/dev-wire.mjs';
 
 const H = 'h1';
 const HP = `/households/${H}`;
@@ -18,25 +20,26 @@ let calls;
 
 const err = (status, code) => [status, { error: { code, message: code } }];
 
+const members = [
+  member({ id: 'm-a', household_id: H, name: 'Ann', has_pin: false, points: 0 }),
+  member({ id: 'm-b', household_id: H, name: 'Ben', has_pin: true, points: 30 }),
+];
 const routes = {
-  'POST /auth/refresh': () => [200, {
+  'POST /auth/refresh': () => [200, tokens({
     access_token: 'at', refresh_token: 'rt',
     user: { id: 'u1', email: 'p@example.com', display_name: 'Parent', email_verified: true },
-  }],
-  'GET /households': () => [200, { items: [{ id: H, name: 'Home', timezone: 'UTC', role: 'admin' }] }],
+  })],
+  'GET /households': () => [200, { items: [household({ id: H, name: 'Home', timezone: 'UTC', role: 'admin' })] }],
   [`GET ${HP}/admin-pin`]: () => [200, { set: true }],
-  [`POST ${HP}/admin-pin/verify`]: (r) => (r.body.pin === '9999' ? [204, null] : err(403, 'wrong_pin')),
+  [`POST ${HP}/admin-pin/verify`]: (r) => (r.body.pin === '9999' ? [200, {}] : err(403, 'wrong_pin')),
   [`GET ${HP}/quests`]: () => [200, { items: [], next_offset: null }],
   [`GET ${HP}/combos`]: () => [200, { items: [] }],
   'GET /quest-library': () => [200, { items: [] }],
   [`GET ${HP}/rewards`]: () => [200, { items: [] }],
   'GET /reward-library': () => [200, { items: [] }],
-  [`GET ${HP}/family-members`]: () => [200, { items: [
-    { id: 'm-a', household_id: H, name: 'Ann', has_pin: false, points: 0 },
-    { id: 'm-b', household_id: H, name: 'Ben', has_pin: true, points: 30 },
-  ] }],
-  [`POST ${HP}/family-members/m-a/verify`]: () => [204, null],
-  [`POST ${HP}/family-members/m-b/verify`]: (r) => (r.body.pin === '1234' ? [204, null] : err(403, 'wrong_pin')),
+  [`GET ${HP}/family-members`]: () => [200, { items: members }],
+  [`POST ${HP}/family-members/m-a/verify`]: () => [200, members[0]],
+  [`POST ${HP}/family-members/m-b/verify`]: (r) => (r.body.pin === '1234' ? [200, members[1]] : err(403, 'wrong_pin')),
   [`GET ${HP}/family-members/m-a/points-history`]: () => [200, { items: [] }],
   [`GET ${HP}/family-members/m-a/reward-history`]: () => [200, { items: [] }],
   [`GET ${HP}/family-members/m-b/points-history`]: () => [200, { items: [] }],
@@ -46,10 +49,12 @@ const routes = {
   [`GET ${HP}/reward-redemptions/pending`]: () => [200, { items: [] }],
 };
 
-beforeEach(() => {
+let install;
+beforeEach((t) => {
+  install = (routes) => installTypedFetch(t, routes);
   env = installBrowser();
   sessionStorage.setItem('chorus.refresh_token', 'rt');
-  calls = installFetch(routes);
+  calls = install(routes);
 });
 
 const text = () => env.$app.textContent;
@@ -74,7 +79,7 @@ test('CLM-7: a re-loaded app starts clean: no member, no PIN, the Quests tab, th
   // Second load of app.js, in a fresh page.
   env = installBrowser();
   sessionStorage.setItem('chorus.refresh_token', 'rt');
-  calls = installFetch(routes);
+  calls = install(routes);
   await loadApp();
   assert.match(text(), /Viewing as: Administrator/, 'no member carried over');
   assert.doesNotMatch(text(), /Ben ·|Quests for Ben/);
@@ -96,7 +101,7 @@ test('CLM-7: a member picked after a re-load is the only one shown; the previous
 
   env = installBrowser();
   sessionStorage.setItem('chorus.refresh_token', 'rt');
-  calls = installFetch(routes);
+  calls = install(routes);
   await loadApp();
   await click(buttons(env.$app, 'Switch member')[0]);
   await click(buttonStarting(env.$app, 'Ben'));
@@ -111,9 +116,9 @@ test('CLM-7: a member picked after a re-load is the only one shown; the previous
 
 test('blocked household storage uses the first household and still permits selection, with safe panel diagnostics', async () => {
   globalThis.localStorage = unavailableStorage('private household storage exception');
-  const first = { id: H, name: 'Home', timezone: 'UTC', role: 'admin' };
+  const first = household({ id: H, name: 'Home', timezone: 'UTC', role: 'admin' });
   const second = { ...first, id: 'h2', name: 'Other household' };
-  installFetch({
+  install({
     ...routes,
     'GET /households': () => [200, { items: [first, second] }],
     [`GET /households/${second.id}/admin-pin`]: () => [200, { set: true }],
@@ -121,14 +126,14 @@ test('blocked household storage uses the first household and still permits selec
     [`GET /households/${second.id}/combos`]: () => [200, { items: [] }],
   });
   await loadApp();
-  const household = (name) => walk(env.$app).find((node) => node.tagName === 'A' && node.textContent === `${name}admin`);
+  const householdLink = (name) => walk(env.$app).find((node) => node.tagName === 'A' && node.textContent === `${name}admin`);
   const log = env.document.getElementById('log');
-  assert.equal(household('Home').className, 'menu-active');
+  assert.equal(householdLink('Home').className, 'menu-active');
   assert.ok(log.children.some((entry) => entry.textContent === 'local-storage-read-failed'));
 
-  await click(household('Other household'));
-  assert.equal(household('Other household').className, 'menu-active');
-  assert.equal(household('Home').className, '');
+  await click(householdLink('Other household'));
+  assert.equal(householdLink('Other household').className, 'menu-active');
+  assert.equal(householdLink('Home').className, '');
   assert.ok(log.children.some((entry) => entry.textContent === 'local-storage-write-failed'));
   assert.doesNotMatch(log.textContent, /private household storage exception/);
 });

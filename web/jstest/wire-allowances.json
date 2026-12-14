@@ -1,0 +1,7 @@
+{
+  "asTyped": {
+    "questRequest": ["points", "repeat_days", "streak_bonus", "teamwork_bonus", "min_age", "max_age"],
+    "comboRequest": ["bonus_points"],
+    "rewardRequest": ["cost"]
+  }
+}

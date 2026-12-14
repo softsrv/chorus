@@ -3,21 +3,21 @@
 // the token out of the address bar and spends it at the API.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { installFetch, settle, submit, walk } from './harness.mjs';
+import { settle, submit, walk } from './harness.mjs';
 import { LIMITS } from '../app/js/contract.gen.js';
 import { go, ROUTES } from '../app/js/nav.js';
-import { bootFamilyApp, installFamilyBrowser } from './family-app-boot.mjs';
-
-const REFRESH_KEY = 'chorus.app.refresh_token';
-const USER = { id: 'u-1', email: 'pat@example.test', display_name: 'Pat', email_verified: true };
-const TOKENS = { access_token: 'fake-access', refresh_token: 'fake-refresh', user: USER };
+import { bootFamilyApp, FAMILY_HOUSEHOLD, FAMILY_TOKENS, installFamilyBrowser, installFamilyFetch, REFRESH_KEY } from './family-app-boot.mjs';
 
 let $app;
 let replaced;
+let installFetch;
 
-beforeEach(() => {
+beforeEach((t) => {
   ({ $app, replaced } = installFamilyBrowser());
+  installFetch = (routes) => installFamilyFetch(t, routes);
 });
+
+const AUTH_CONFIG = { google_sign_in: false, google_calendar: false, google_client_id: '', password_min_length: 13 };
 
 // An emailed link opens the app signed out, at a real path.
 const openLink = (url) => bootFamilyApp(url, { signedIn: false });
@@ -28,8 +28,8 @@ const passwordInput = () => walk($app).find((n) => n.tagName === 'INPUT' && n.na
 
 test('a verify link spends its token, signs in and goes home, and the token leaves the URL', async () => {
   const calls = installFetch({
-    'POST /auth/verify-email': () => [200, TOKENS],
-    'GET /households': () => [200, { items: [{ id: 'h-1', name: 'Pat’s family' }] }],
+    'POST /auth/verify-email': () => [200, FAMILY_TOKENS],
+    'GET /households': () => [200, { items: [FAMILY_HOUSEHOLD] }],
     'GET /households/h-1/family-members': () => [200, { items: [] }],
   });
   await openLink('/verify-email?token=tok-v');
@@ -79,7 +79,7 @@ test('a reset with a too-short password shows the field error and keeps the form
 
 test('reset applies configured byte bounds without altering the submitted password', async () => {
   const calls = installFetch({
-    'GET /auth/config': () => [200, { password_min_length: 13 }],
+    'GET /auth/config': () => [200, AUTH_CONFIG],
     'POST /auth/reset-password': () => [204, null],
   });
   await openLink('/reset-password?token=tok-r');
@@ -98,7 +98,7 @@ test('reset applies configured byte bounds without altering the submitted passwo
 });
 
 test('pending reset configuration cannot replace a newer view', async () => {
-  const calls = installFetch({ 'POST /auth/reset-password': () => [422, { error: { fields: { password: 'minimum checked by server' } } }] });
+  const calls = installFetch({ 'POST /auth/reset-password': () => [422, { error: { code: 'validation_failed', message: 'Invalid input.', fields: { password: 'minimum checked by server' } } }] });
   const fetch = globalThis.fetch;
   let release;
   globalThis.fetch = (url, options) => url.endsWith('/auth/config')
@@ -115,7 +115,7 @@ test('pending reset configuration cannot replace a newer view', async () => {
   assert.match(text(), /Welcome back!/);
   const current = form();
   passwordInput().value = 'new input';
-  release({ status: 200, ok: true, json: async () => ({ password_min_length: 13 }) });
+  release({ status: 200, ok: true, json: async () => AUTH_CONFIG });
   await settle();
   assert.equal(form(), current);
   assert.equal(passwordInput().value, 'new input');

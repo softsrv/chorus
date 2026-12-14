@@ -29,7 +29,7 @@ func NewHouseholdHandler(svc householdServicer) *HouseholdHandler {
 }
 
 type householdRequest struct {
-	Name     string `json:"name"`
+	Name     string `json:"name" contract:"required"`
 	Timezone string `json:"timezone"`
 }
 

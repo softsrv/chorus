@@ -5,8 +5,9 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadApp, walk, buttons, buttonStarting, click, submit, section } from './harness.mjs';
 import { SAM, AVA, LEO, MOW_LAWN, READ_CHAPTER, WATER_PLANTS } from './fixtures/age_range.mjs';
+import { approval, member } from './fixtures/dev-wire.mjs';
 import {
-  setup, env, srv, calls, signedOut, H, HP, quest, err, text, becomeAnn, becomeBen, backToAdmin,
+  setup, env, srv, calls, signedOut, H, HP, approvedMember, quest, stored, err, text, becomeAnn, becomeBen, backToAdmin,
   ageHousehold, alerts, become, field, noInlineStyle, unlockAdmin,
 } from './quests-fixture.mjs';
 
@@ -19,7 +20,7 @@ test('sharing CLM-2: the admin form shows Teamwork bonus only while Shareable is
     quest({ id: 'q1', name: 'Clean the living room', points: 100, shareable: true, teamwork_bonus: 20 }),
     quest({ id: 'q2', name: 'Take out trash', points: 10 }),
   ];
-  srv.extra[`POST ${HP}/quests`] = (r) => [201, quest({ id: 'q3', ...r.body })];
+  srv.extra[`POST ${HP}/quests`] = (r) => [201, quest({ id: 'q3', ...stored(r.body) })];
   await loadApp();
   const rowOf = (name) => walk(env.$app).find((n) => n.tagName === 'LI' && n.textContent.startsWith(name));
   assert.match(rowOf('Clean the living room').textContent, /Shareable Yes · Teamwork bonus 20/);
@@ -74,7 +75,7 @@ const sharedQuest = () => quest({
 });
 
 async function becomeCat() {
-  srv.extra[`POST ${HP}/family-members/m-c/verify`] = () => [204, null];
+  srv.extra[`POST ${HP}/family-members/m-c/verify`] = () => [200, member(srv.members.find((m) => m.id === 'm-c'))];
   await click(buttons(env.$app, 'Switch member')[0]);
   await click(buttonStarting(env.$app, 'Cat'));
 }
@@ -347,15 +348,19 @@ test('sharing CLM-11: a 409 age_restricted from share reloads the list, shows th
 });
 
 test('sharing CLM-12: share picker decides eligibility only from ineligible_member_ids, ignores birthdays, and only includes household members', async () => {
-  // Sam holds quest. Leo has birthday in fixture that would make him age 42, but is NOT in ineligible_member_ids.
-  // Ava has no birthday.
+  // Sam holds quest. Leo is NOT in ineligible_member_ids; Ava is.
+  // The member list carries no birthday (memberResponse declares none); the
+  // household's birthdays read (birthdayJSON) contradicts the server's list:
+  // Ava is 12 (inside 10–14) and Leo is 6 (outside it). The picker must follow
+  // ineligible_member_ids, never these birthdays.
   // Ineligible_member_ids has an outsider id not in household members.
   ageHousehold();
-  srv.members = [
-    { ...SAM, birthday: '2015-04-02' },
-    { ...AVA, birthday: null },
-    { ...LEO, birthday: '1980-01-01' },
-  ];
+  srv.members = [SAM, AVA, LEO];
+  srv.extra[`GET ${HP}/family-members/birthdays`] = () => [200, { items: [
+    { member_id: SAM.id, birthday: '2013-01-01', age: 12 },
+    { member_id: AVA.id, birthday: '2013-01-01', age: 12 },
+    { member_id: LEO.id, birthday: '2019-01-01', age: 6 },
+  ] }];
   srv.quests = [quest({
     id: 'q-share', name: 'Board game', available: false, claimed_by: SAM.id, shareable: true,
     min_age: 10, max_age: 14, ineligible_member_ids: [AVA.id, 'outsider-id-123'],
@@ -371,8 +376,8 @@ test('sharing CLM-12: share picker decides eligibility only from ineligible_memb
 
   const avaBtn = buttons(picker, 'Ava')[0];
   const leoBtn = buttons(picker, 'Leo')[0];
-  assert.equal(avaBtn.disabled, true, 'Ava is disabled because she is in ineligible_member_ids (even though birthday is null)');
-  assert.equal(leoBtn.disabled, false, 'Leo is enabled because he is not in ineligible_member_ids (even though birthday would be out of range)');
+  assert.equal(avaBtn.disabled, true, 'Ava is disabled because she is in ineligible_member_ids ');
+  assert.equal(leoBtn.disabled, false, 'Leo is enabled because he is not in ineligible_member_ids ');
   noInlineStyle();
 });
 
@@ -386,7 +391,7 @@ test('sharing CLM-10: a shared completion is one approval item naming every memb
   srv.pending = () => [200, { items }];
   srv.extra[`POST ${HP}/quest-completions/c1/approve`] = () => {
     items = [];
-    return [200, { completion: { id: 'c1', status: 'approved' }, member: srv.members[0], combo_bonuses: [{ combo_id: 'k1', name: 'Tidy', bonus_points: 5 }] }];
+    return [200, approval({ completion: { id: 'c1', quest_id: 'q1', member_id: null, status: 'approved', done_at: '2025-01-03T00:00:00Z', member_ids: ['m-a', 'm-b'] }, member: approvedMember(srv.members[0]), combo_bonuses: [{ combo_id: 'k1', name: 'Tidy', bonus_points: 5 }] })];
   };
   await loadApp();
   await unlockAdmin('9999');

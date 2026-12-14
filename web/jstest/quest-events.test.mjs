@@ -4,13 +4,15 @@
 // `available`, `event_state` and `event_done`; these tests feed those fields.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { click, installFetch, submit, walk } from './harness.mjs';
-import { bootFamilyApp, check, field, installFamilyBrowser, isHidden, familyRoutes, toastText } from './family-app-boot.mjs';
+import { click, submit, walk } from './harness.mjs';
+import { bootFamilyApp, check, field, installFamilyBrowser, installFamilyFetch, isHidden, familyQuest as quest, savedFamilyQuest, familyRoutes, toastText } from './family-app-boot.mjs';
 
 let $app;
+let installFetch;
 
-beforeEach(() => {
+beforeEach((t) => {
   ({ $app } = installFamilyBrowser());
+  installFetch = (routes) => installFamilyFetch(t, routes);
 });
 
 const classOf = (n) => (n.className || '').split(/\s+/);
@@ -19,11 +21,6 @@ const buttonEnding = (root, suffix) => find(root, (n) => n.tagName === 'BUTTON' 
 
 // ── fixtures ────────────────────────────────────────────────────────────────
 const OPEN = { event_start_date: '2031-12-20', event_end_date: '2031-12-22', event_state: 'open', event_done: false, available: true };
-const quest = (id, name, extra = {}) => ({
-  id, name, points: 5, repeat_days: 1, notes: '', streak_bonus: 0, shareable: false, teamwork_bonus: 0, min_age: null, max_age: null,
-  claimed_by: null, participants: [], awaiting_approval: false, available: true, available_at: null,
-  event_start_date: null, event_end_date: null, event_state: 'none', event_done: false, ...extra,
-});
 
 // ── the quest form (1.18) ───────────────────────────────────────────────────
 const sheetNode = () => walk(document.body).filter((n) => n.tagName === 'DIALOG').at(-1);
@@ -31,9 +28,9 @@ const sheetNode = () => walk(document.body).filter((n) => n.tagName === 'DIALOG'
 async function openForm(quests = [], label = 'New quest') {
   const calls = installFetch({
     ...familyRoutes({ quests }),
-    'POST /households/h-1/quests': (req) => [201, { id: 'q-new', ...req.body }],
-    'PUT /households/h-1/quests/q-ev': (req) => [200, { id: 'q-ev', ...req.body }],
-    'PUT /households/h-1/quests/q-norm': (req) => [200, { id: 'q-norm', ...req.body }],
+    'POST /households/h-1/quests': (req) => [201, savedFamilyQuest('q-new', req.body)],
+    'PUT /households/h-1/quests/q-ev': (req) => [200, savedFamilyQuest('q-ev', req.body)],
+    'PUT /households/h-1/quests/q-norm': (req) => [200, savedFamilyQuest('q-norm', req.body)],
   });
   await bootFamilyApp('#/grownups/quests');
   await click(label === 'New quest' ? buttonEnding($app, 'New quest') : walk($app).filter((n) => n.tagName === 'BUTTON' && n.textContent === 'Edit')[0]);

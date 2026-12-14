@@ -4,19 +4,19 @@
 // member has no PIN and the six loads are stubbed by familyRoutes.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { click, installFetch, walk } from './harness.mjs';
-import { bootFamilyApp, familyRoutes, installFamilyBrowser } from './family-app-boot.mjs';
+import { click, walk } from './harness.mjs';
+import { bootFamilyApp, FAMILY_MEMBER, familyQuest, familyRoutes, installFamilyBrowser, installFamilyFetch } from './family-app-boot.mjs';
 
 let $app;
-beforeEach(() => {
+let installFetch;
+beforeEach((t) => {
   ({ $app } = installFamilyBrowser());
+  installFetch = (routes) => installFamilyFetch(t, routes);
 });
 
 const NOTES = 'Wipe it down\n\nRewards:\n- x';
-const quest = (extra) => ({
-  id: 'q-1', name: 'Wipe the table', points: 5, repeat_days: 1, notes: NOTES, streak_bonus: 0, shareable: false, teamwork_bonus: 0,
-  min_age: null, max_age: null, claimed_by: null, participants: [], awaiting_approval: false, available: true, available_at: null,
-  event_start_date: null, event_end_date: null, event_state: 'none', event_done: false, member_stars: [{ member_id: 'm-1', points: 5, streak_bonus: 0 }], ...extra,
+const quest = (extra) => familyQuest('q-1', 'Wipe the table', {
+  notes: NOTES, member_stars: [{ member_id: 'm-1', points: 5, streak_bonus: 0 }], ...extra,
 });
 const classOf = (n) => (n.className || '').split(/\s+/);
 
@@ -100,7 +100,7 @@ test('2.5: an event with one reward and no description shows the list and no des
 });
 
 // ── Claims 1.6–1.8: the stars on a member's card come from the quest's member_stars.
-const SAM = { id: 'm-1', name: 'Sam', points: 12, has_pin: false, points_percent: 140 };
+const SAM = { ...FAMILY_MEMBER, points_percent: 140 };
 const stars = (points, streak_bonus, member_id = 'm-1') => ({ member_id, points, streak_bonus });
 const chipTexts = (card, cls) => walk(card).filter((n) => classOf(n).includes(cls)).map((n) => n.textContent);
 const cheerText = () => walk(globalThis.document.body).findLast((n) => classOf(n).includes('cheer-card'))?.textContent;
@@ -132,7 +132,7 @@ test('1.7: the streak chip shows the server streak bonus, and none at 0 or witho
   assert.deepEqual(await chip([stars(7, 6)]), ['\ud83d\udd25+6 streak bonus']);
   assert.deepEqual(await chip([stars(7, 0)]), []);
   assert.deepEqual(await chip([stars(7, 4, 'm-2')]), []);
-  assert.deepEqual(await chip(undefined), []);
+  assert.deepEqual(await chip([]), []);
 });
 
 test('1.8: marking done celebrates the server points, or a plain note at 0 or without an entry', async () => {
