@@ -54,6 +54,10 @@ Tests are hermetic: in the internal/http and internal/app test binaries, interna
 
 Local stack (`docker-compose.yml`): the app runs in the `app` container (dev image `deploy/dev.Dockerfile`, Go + air, repo bind-mounted at `/src`) on http://localhost:8080 (compose fixes `PORT=8080` and publishes that port). The app reads the bind-mounted `.env` itself (`ENV_FILE=/src/.env`); compose has no `env_file`. It reaches `postgres` and `smtp4dev` by service name over the internal `backend` network; compose overrides `DATABASE_URL`/`SMTP_HOST`/`SMTP_PORT` for it, so `.env` keeps host-side values. Published to the host (127.0.0.1 only): Postgres on `:5433` (databases `chorus` and `chorus_test`, used by host-side migrate and integration tests) and the smtp4dev web UI at http://localhost:5080, where verification and reset emails land. smtp4dev's SMTP port is not published.
 
+## CI deadlines
+
+`TestCITimeLimits` checks workflow job deadlines and the required `ci` dependency-chain budget owned by [ADR 0004](docs/adr/0004-ci-and-image-pipeline.md#decision). It also checks literal downloader occurrences and Compose `up --wait` timeouts in workflows and tracked action manifests, Dockerfiles, Makefiles, and shell scripts. `make services-up` uses a 60-second readiness timeout. The source check does not resolve generated commands, executable selection through `PATH`, or ambient overrides; Docker Compose service healthchecks and Air's live-reload command are outside its scope.
+
 ## Go loop budgets
 
 The existing `ci` Go unit step (`go test -race ./...`) runs `TestLoopsHaveABudget` on hand-written non-test Go under `cmd/` and `internal/`, across all build tags. It skips `internal/db`, generated files marked by Go's generated-code comment, `vendor`, `testdata`, and hidden or underscore-prefixed directories.

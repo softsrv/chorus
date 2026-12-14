@@ -23,6 +23,7 @@ jobs:
   # Report drift separately; this job is not part of the merge or shipping gate.
   main-review-policy:
     runs-on: ubuntu-26.04
+    timeout-minutes: 2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,6 +39,7 @@ jobs:
   # Static checks. Full history only for the gitleaks history scan.
   lint:
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,8 +52,8 @@ jobs:
       - name: Install gitleaks and sqlc
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSLO https://github.com/gitleaks/gitleaks/releases/download/v8.24.0/gitleaks_8.24.0_linux_x64.tar.gz
-          curl -fsSLO https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_amd64.tar.gz
+          curl -q -g --max-time 120 --connect-timeout 10 -fsSLO https://github.com/gitleaks/gitleaks/releases/download/v8.24.0/gitleaks_8.24.0_linux_x64.tar.gz
+          curl -q -g --max-time 120 --connect-timeout 10 -fsSLO https://github.com/sqlc-dev/sqlc/releases/download/v1.31.1/sqlc_1.31.1_linux_amd64.tar.gz
           sha256sum -c <<'SUMS'
           cb49b7de5ee986510fe8666ca0273a6cc15eb82571f2f14832c9e8920751f3a4  gitleaks_8.24.0_linux_x64.tar.gz
           497ae4fcdfa64c5b0c311ffe4c2bd991e43991e82e5367792ed78bc2dca27354  sqlc_1.31.1_linux_amd64.tar.gz
@@ -88,6 +90,7 @@ jobs:
 
   unit:
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
@@ -102,6 +105,7 @@ jobs:
 
   integration:
     runs-on: ubuntu-26.04
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:18.7-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
@@ -130,6 +134,7 @@ jobs:
 
   systest:
     runs-on: ubuntu-26.04
+    timeout-minutes: 7
     services:
       postgres:
         image: postgres:18.7-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
@@ -155,7 +160,7 @@ jobs:
       # Dockerfile uses.
       - name: Build web stylesheet
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/tailwindcss" https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.0/tailwindcss-linux-x64
+          curl -q -g --max-time 120 --connect-timeout 10 -fsSL -o "$RUNNER_TEMP/tailwindcss" https://github.com/tailwindlabs/tailwindcss/releases/download/v4.3.0/tailwindcss-linux-x64
           echo "73f0e5459054e5cfaa8ab6f3b940f3fbe0f13cc7fd83bc24e7c655033c203400  $RUNNER_TEMP/tailwindcss" | sha256sum -c
           chmod +x "$RUNNER_TEMP/tailwindcss"
           PATH="$RUNNER_TEMP:$PATH" make tailwind
@@ -167,6 +172,7 @@ jobs:
     if: always()
     needs: [lint, go-lint, unit, integration, systest]
     runs-on: ubuntu-26.04
+    timeout-minutes: 2
     steps:
       - name: All check jobs passed
         env:
@@ -216,6 +222,7 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: docker-build-push
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     environment: production
     # One deploy at a time, in order; a newer merge waits instead of cancelling
     # a deploy that's mid-rollout.
