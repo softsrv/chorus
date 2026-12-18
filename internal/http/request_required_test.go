@@ -145,6 +145,7 @@ var requiredDecls = slices.Concat([]requiredDecl{
 	d("PUT "+memberBase+"/avatar", "set an avatar", map[string]expect{"buddy": r422("buddy"), "color": r422("color")}),
 	d("PUT "+memberBase+"/avatar", "clear the avatar", map[string]expect{"buddy": acc(), "color": acc()}),
 	d("PUT "+memberBase+"/birthday", "member", map[string]expect{"birthday": acc()}),
+	d("PUT "+memberBase+"/word-age", "member", map[string]expect{"word_age": acc()}),
 	d("PUT "+memberBase+"/pin", "member", map[string]expect{"pin": r422("pin")}),
 	d("PUT "+routeBase+"/rewards/{rewardID}", "reward", map[string]expect{"description": r422("description"), "cost": r422("cost")}),
 	d("PUT "+routeBase+"/word-of-the-day", "enabled for a kid", map[string]expect{

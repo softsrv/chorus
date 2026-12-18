@@ -26,10 +26,10 @@ async function openFamily({ birthday = '2018-03-04', age = 8, birthdays } = {}) 
   const calls = installFetch({
     ...familyRoutes(),
     [`GET ${hp}/vacations`]: () => [200, { items: [] }],
-    [`GET ${hp}/family-members/birthdays`]: birthdays || (() => [200, { items: [{ member_id: FAMILY_MEMBER.id, birthday, age }] }]),
-    [`PUT ${hp}/family-members/m-1/birthday`]: (req) => [200, { member_id: 'm-1', birthday: req.body.birthday, age: req.body.birthday ? 8 : null }],
+    [`GET ${hp}/family-members/birthdays`]: birthdays || (() => [200, { items: [{ member_id: FAMILY_MEMBER.id, birthday, age, word_age: null }] }]),
+    [`PUT ${hp}/family-members/m-1/birthday`]: (req) => [200, { member_id: 'm-1', birthday: req.body.birthday, age: req.body.birthday ? 8 : null, word_age: null }],
     [`POST ${hp}/family-members`]: (req) => [201, { ...FAMILY_MEMBER, id: 'm-new', name: req.body.name, points: 0 }],
-    [`PUT ${hp}/family-members/m-new/birthday`]: (req) => [200, { member_id: 'm-new', birthday: req.body.birthday, age: 5 }],
+    [`PUT ${hp}/family-members/m-new/birthday`]: (req) => [200, { member_id: 'm-new', birthday: req.body.birthday, age: 5, word_age: null }],
   });
   await bootFamilyApp('#/grownups/family');
   return calls;

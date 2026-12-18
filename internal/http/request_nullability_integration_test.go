@@ -64,6 +64,7 @@ func TestRequestNullability(t *testing.T) {
 		"pointsAdjustmentRequest.points":   {"POST", hp + "/family-members/" + kid.ID.String() + "/points-adjustments", map[string]any{"points": nil, "reason": "x"}},
 		"rewardRequest.cost":               {"POST", hp + "/rewards", map[string]any{"description": "Null cost", "cost": nil}},
 		"comboRequest.bonus_points":        {"POST", hp + "/combos", map[string]any{"name": "Null bonus", "bonus_points": nil, "quest_ids": []uuid.UUID{q1.ID, q2.ID}}},
+		"setWordAgeRequest.word_age":       {"PUT", hp + "/family-members/" + kid.ID.String() + "/word-age", map[string]any{"word_age": nil}},
 		"wordOfTheDayRequest.points":       {"PUT", hp + "/word-of-the-day", map[string]any{"enabled": true, "member_ids": kids, "points": nil, "streak_bonus": 0}},
 		"wordOfTheDayRequest.streak_bonus": {"PUT", hp + "/word-of-the-day", map[string]any{"enabled": true, "member_ids": kids, "points": 0, "streak_bonus": nil}},
 		"questRequest.points":              quest("points"),

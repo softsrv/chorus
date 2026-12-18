@@ -63,6 +63,7 @@ var APIRoutes = []RouteTypes{
 	{"DELETE /api/v1/households/{householdID}/family-members/{memberID}/pin", nil, typeFor[memberResponse]()},
 	{"PUT /api/v1/households/{householdID}/family-members/{memberID}/avatar", typeFor[setAvatarRequest](), typeFor[memberResponse]()},
 	{"PUT /api/v1/households/{householdID}/family-members/{memberID}/birthday", typeFor[setBirthdayRequest](), typeFor[birthdayJSON]()},
+	{"PUT /api/v1/households/{householdID}/family-members/{memberID}/word-age", typeFor[setWordAgeRequest](), typeFor[birthdayJSON]()},
 	{"POST /api/v1/households/{householdID}/family-members/{memberID}/verify", typeFor[verifyMemberPinRequest](), typeFor[memberResponse]()},
 	{"GET /api/v1/households/{householdID}/family-members/{memberID}/points-history", nil, typeFor[listResponse[pointsAwardJSON]]()},
 	{"POST /api/v1/households/{householdID}/family-members/{memberID}/points-adjustments", typeFor[pointsAdjustmentRequest](), typeFor[memberResponse]()},

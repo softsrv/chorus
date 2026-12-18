@@ -22,6 +22,7 @@ type familyServicer interface {
 	ClearPin(ctx context.Context, userID, householdID, memberID uuid.UUID, adminPin string) (app.Member, error)
 	SetAvatar(ctx context.Context, userID, householdID, memberID uuid.UUID, avatar *app.Avatar, memberPin, adminPin string) (app.Member, error)
 	SetBirthday(ctx context.Context, userID, householdID, memberID uuid.UUID, birthday *string, adminPin string) (app.MemberBirthday, error)
+	SetWordAge(ctx context.Context, userID, householdID, memberID uuid.UUID, wordAge *int32, adminPin string) (app.MemberBirthday, error)
 	ListBirthdays(ctx context.Context, userID, householdID uuid.UUID, adminPin string) ([]app.MemberBirthday, error)
 	Verify(ctx context.Context, userID, householdID, memberID uuid.UUID, pin string) (app.Member, error)
 	PointsHistory(ctx context.Context, userID, householdID, memberID uuid.UUID, memberPin, adminPin string, limit, offset int32) ([]app.PointsAward, error)
@@ -109,16 +110,24 @@ type setBirthdayRequest struct {
 	Birthday *string `json:"birthday"`
 }
 
-// birthdayJSON is one member's birthday as only the admin reads it, through
-// the two admin-PIN-gated birthday routes. memberResponse never carries it.
+// setWordAgeRequest is the body of PUT .../word-age: a whole number from 5 to
+// 18, or null to clear it (the member's own age then picks their word).
+type setWordAgeRequest struct {
+	WordAge *int32 `json:"word_age"`
+}
+
+// birthdayJSON is one member's birthday and Word of the Day age as only the
+// admin reads them, through the admin-PIN-gated birthday and word-age routes.
+// memberResponse never carries them. WordAge is null until one is set.
 type birthdayJSON struct {
 	MemberID uuid.UUID `json:"member_id"`
 	Birthday *string   `json:"birthday"`
 	Age      *int32    `json:"age"`
+	WordAge  *int32    `json:"word_age"`
 }
 
 func toBirthdayJSON(b app.MemberBirthday) birthdayJSON {
-	return birthdayJSON{MemberID: b.MemberID, Birthday: b.Birthday, Age: b.Age}
+	return birthdayJSON{MemberID: b.MemberID, Birthday: b.Birthday, Age: b.Age, WordAge: b.WordAge}
 }
 
 type verifyMemberPinRequest struct {
@@ -329,6 +338,26 @@ func (h *FamilyMemberHandler) SetBirthday(w http.ResponseWriter, r *http.Request
 	}
 	adminPin := r.Header.Get("X-Admin-PIN")
 	b, err := h.svc.SetBirthday(r.Context(), currentUser(r), hid, mid, req.Birthday, adminPin)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	respond.JSON(r.Context(), w, http.StatusOK, toBirthdayJSON(b))
+}
+
+// SetWordAge sets or clears (null) a family member's Word of the Day age.
+// PUT /api/v1/households/{householdID}/family-members/{memberID}/word-age
+func (h *FamilyMemberHandler) SetWordAge(w http.ResponseWriter, r *http.Request) {
+	hid, mid, ok := parseMemberIDs(w, r)
+	if !ok {
+		return
+	}
+	var req setWordAgeRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	adminPin := r.Header.Get("X-Admin-PIN")
+	b, err := h.svc.SetWordAge(r.Context(), currentUser(r), hid, mid, req.WordAge, adminPin)
 	if err != nil {
 		writeError(w, r, err)
 		return
