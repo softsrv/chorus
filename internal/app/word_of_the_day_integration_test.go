@@ -441,6 +441,48 @@ func TestIntegration_WordOfTheDay_DoneChecksTheWordWritten(t *testing.T) {
 	}
 }
 
+// A Word of the Day quest marked done with an explicit null word (the kid was
+// shown no word) is refused when the completion copies a word: nothing is
+// saved and the quest stays held. A key left out (an older client) is not
+// checked and completes.
+func TestIntegration_WordOfTheDay_DoneWithNullWordRefusedWhenAWordIsCopied(t *testing.T) {
+	f := newAgeRangeFixture(t, "wotd-done-null")
+	sam := f.member(f.h, "Sam", 9)
+	if _, err := f.setWordOfTheDay(app.WordOfTheDayInput{Enabled: true, MemberIDs: []uuid.UUID{sam}, Points: num(3)}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	q := f.wordQuests()[sam]
+	if q.Word == nil {
+		t.Fatal("Sam has no word")
+	}
+	if err := f.accept(q.ID, sam); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+
+	_, err := f.quests.MarkDone(f.ctx, f.admin, f.h, q.ID, app.MemberAction{MemberID: sam, WordNull: true})
+	if !errors.Is(err, app.ErrWordChanged) {
+		t.Fatalf("done with a null word over a copied word: err = %v, want ErrWordChanged", err)
+	}
+	var completions int
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM quest_completions WHERE quest_id = $1`, q.ID).Scan(&completions); err != nil {
+		t.Fatalf("count completions: %v", err)
+	}
+	if completions != 0 {
+		t.Fatalf("refused done saved %d completions", completions)
+	}
+	if got := f.stored(q.ID); got.ClaimedBy == nil || *got.ClaimedBy != sam {
+		t.Fatalf("refused done released the quest: claimed_by = %v", got.ClaimedBy)
+	}
+
+	if _, err := f.quests.MarkDone(f.ctx, f.admin, f.h, q.ID, app.MemberAction{MemberID: sam}); err != nil {
+		t.Fatalf("done with the word key omitted: %v", err)
+	}
+	pending, err := f.quests.ListPending(f.ctx, f.admin, f.h, "")
+	if err != nil || len(pending) != 1 || pending[0].Word == nil || *pending[0].Word != q.Word.Word {
+		t.Fatalf("pending = %+v, %v; want one completion with %q", pending, err, q.Word.Word)
+	}
+}
+
 // pickedAges is the ages of the word the picker returned (nil: no word).
 func (f *ageRangeFixture) pickedAges(id *int32) []int32 {
 	f.t.Helper()

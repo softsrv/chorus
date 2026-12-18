@@ -35,10 +35,13 @@ import (
 // no one in particular, whether the key is absent or null; for the event
 // dates (date|null) absent and null differ, because dateField keeps them
 // apart: on update an absent pair keeps the stored event window and a null
-// pair clears it (on create both mean no window). TestRequestNullability in
+// pair clears it (on create both mean no window). The same holds for
+// doneRequest.word (string|null, read by stringField): an omitted key is not
+// checked against the completion's word, an explicit null is. TestRequestNullability in
 // internal/app ties each published nullability to the real validator.
 var rawFieldTypes = map[string]string{
 	"comboRequest.BonusPoints":        "integer",
+	"doneRequest.Word":                "string|null",
 	"pointsAdjustmentRequest.Points":  "integer",
 	"questRequest.EventEndDate":       "date|null",
 	"questRequest.EventStartDate":     "date|null",
@@ -55,7 +58,7 @@ var rawFieldTypes = map[string]string{
 }
 
 // The only types a raw field may be declared with.
-var rawDeclarableTypes = []string{"integer", "integer|null", "date|null", "uuid|null"}
+var rawDeclarableTypes = []string{"integer", "integer|null", "date|null", "uuid|null", "string|null"}
 
 // rawFieldKey is the one way a raw field is named: the struct that declares
 // it and its Go field name. The source walk and the wire encoder both key
@@ -288,8 +291,8 @@ func TestRawFieldsDeclareTypes(t *testing.T) {
 	for _, problem := range rawDeclarationProblems(c, rawFieldTypes) {
 		t.Error(problem)
 	}
-	if len(rawFieldTypes) != 14 {
-		t.Errorf("rawFieldTypes declares %d fields, want the 14 json.RawMessage request fields", len(rawFieldTypes))
+	if len(rawFieldTypes) != 15 {
+		t.Errorf("rawFieldTypes declares %d fields, want the 15 json.RawMessage request fields", len(rawFieldTypes))
 	}
 }
 

@@ -287,12 +287,39 @@ type questActionRequest struct {
 }
 
 // doneRequest is the body of a mark done: a quest action plus, on a Word of
-// the Day quest, the word the kid was shown. word absent or null (a client
-// that shows none, or predates it) is not checked.
+// the Day quest, the word the kid was shown. word is raw so an explicit null
+// (the kid was shown no word) stays apart from an omitted key (a client that
+// predates it): null is compared with the word the completion copies, an
+// omitted key is not checked.
 type doneRequest struct {
-	MemberID uuid.UUID `json:"member_id" contract:"required"`
-	PIN      *string   `json:"pin"`
-	Word     *string   `json:"word"`
+	MemberID uuid.UUID       `json:"member_id" contract:"required"`
+	PIN      *string         `json:"pin"`
+	Word     json.RawMessage `json:"word"`
+}
+
+// stringValue is an optional JSON string as it arrived: no key (zero), null
+// (Null), a string (Value) or another type (Invalid).
+type stringValue struct {
+	Value   string
+	Null    bool
+	Invalid bool
+}
+
+// stringField reads an optional JSON string: no key is the zero stringValue,
+// null is Null, a string is its Value, anything else is Invalid. Unlike a
+// *string it keeps an omitted key apart from an explicit null.
+func stringField(raw json.RawMessage) stringValue {
+	if len(raw) == 0 {
+		return stringValue{}
+	}
+	if bytes.Equal(raw, []byte("null")) {
+		return stringValue{Null: true}
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return stringValue{Invalid: true}
+	}
+	return stringValue{Value: s}
 }
 
 // decodeQuestAction reads a strict questActionRequest; a missing member_id
@@ -375,12 +402,14 @@ func (h *QuestHandler) MarkDone(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, &app.ValidationError{Fields: map[string]string{"member_id": "is required"}})
 		return
 	}
-	act := app.MemberAction{MemberID: req.MemberID}
+	word := stringField(req.Word)
+	if word.Invalid {
+		writeError(w, r, &app.ValidationError{Fields: map[string]string{"word": "has the wrong type"}})
+		return
+	}
+	act := app.MemberAction{MemberID: req.MemberID, Word: word.Value, WordNull: word.Null}
 	if req.PIN != nil {
 		act.PIN = *req.PIN
-	}
-	if req.Word != nil {
-		act.Word = *req.Word
 	}
 	quest, err := h.svc.MarkDone(r.Context(), currentUser(r), hid, qid, act)
 	if err != nil {

@@ -118,6 +118,16 @@ func TestAPI_WordOfTheDayDoneRefusesAWordTheKidWasNotShown(t *testing.T) {
 		t.Fatalf("refused done released the quest: claimed_by = %v", claimedBy)
 	}
 
+	// Done with an explicit null word (shown no word) while the completion
+	// copies a word: refused, nothing written.
+	e = apiError{}
+	if got := s.do("POST", qp+"/done", tok, map[string]any{"member_id": kid.ID, "word": nil}, &e); got != http.StatusConflict || e.Error.Code != "word_changed" {
+		t.Fatalf("done with a null word: %d %q, want 409 word_changed", got, e.Error.Code)
+	}
+	if got := completions(shown.ID); len(got) != 0 {
+		t.Fatalf("refused null-word done wrote completions %v", got)
+	}
+
 	// Done with the word the quest shows now: completes and copies it.
 	s.expect(http.StatusOK, "POST", qp+"/done", tok, map[string]any{"member_id": kid.ID, "word": now.Word.Word}, nil)
 	got := completions(shown.ID)
