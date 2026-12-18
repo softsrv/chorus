@@ -21,7 +21,7 @@ const BIRTHDAY = 'Birthday (optional)';
 const sheetNode = () => walk(document.body).filter((n) => n.tagName === 'DIALOG').at(-1);
 const buttonEnding = (root, suffix) => walk(root).find((n) => n.tagName === 'BUTTON' && n.textContent.endsWith(suffix)) || null;
 const editButtons = () => walk($app).filter((n) => n.tagName === 'BUTTON' && n.textContent === 'Edit');
-const writes = (calls) => calls.filter((c) => c.method !== 'GET');
+const writes = (calls) => calls.filter((c) => c.method !== 'GET' && c.path !== '/auth/refresh');
 const boxOf = (s) => field(s, WORD_AGE).querySelector('input');
 
 async function openFamily({ wordAge = null, birthdays, putWordAge } = {}) {
@@ -192,4 +192,35 @@ test('when birthdays cannot load, the word age field is absent and nothing is se
   assert.equal(field(s, BIRTHDAY), null);
   await submit(s.querySelector('form'));
   assert.equal(writes(calls).length, 0);
+});
+
+test('after a partial save, restoring the original birthday on the open sheet is sent again', async () => {
+  // Birthday cleared, then the word age clear fails (422): the birthday write
+  // already took, so the sheet's baseline is now "no birthday".
+  let failClear = true;
+  const { calls, s } = await openEdit({
+    wordAge: 8,
+    putWordAge: () => (failClear
+      ? [422, { error: { code: 'validation_failed', message: 'Check the fields.', fields: { word_age: 'needs a birthday or a word age' } } }]
+      : [200, { member_id: 'm-1', birthday: '2018-03-04', age: 8, word_age: null }]),
+  });
+  const birthdayBox = field(s, BIRTHDAY).querySelector('input');
+  birthdayBox.value = '';
+  boxOf(s).value = '';
+  await submit(s.querySelector('form'));
+  assert.deepEqual(writes(calls).map((c) => [c.method, c.path.split('/').at(-1), c.body]), [
+    ['PUT', 'birthday', { birthday: null }],
+    ['PUT', 'word-age', { word_age: null }],
+  ]);
+  assert.ok(s.open, 'the sheet stays open after the failed clear');
+
+  // Retype the original birthday and word age; the word age is unchanged from
+  // what the server holds, the birthday is not.
+  failClear = false;
+  calls.length = 0;
+  birthdayBox.value = '2018-03-04';
+  boxOf(s).value = '8';
+  await submit(s.querySelector('form'));
+  assert.deepEqual(writes(calls).map((c) => [c.method, c.path.split('/').at(-1), c.body]), [['PUT', 'birthday', { birthday: '2018-03-04' }]]);
+  assert.ok(!s.open, 'the sheet closes once everything saved');
 });
