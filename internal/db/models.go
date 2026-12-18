@@ -78,6 +78,7 @@ type FamilyMember struct {
 	Birthday    pgtype.Date        `json:"birthday"`
 	AvatarBuddy pgtype.Text        `json:"avatar_buddy"`
 	AvatarColor pgtype.Text        `json:"avatar_color"`
+	WordAge     pgtype.Int4        `json:"word_age"`
 }
 
 type GoogleCalendarConnection struct {

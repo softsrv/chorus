@@ -16,7 +16,7 @@ const addMemberPoints = `-- name: AddMemberPoints :one
 UPDATE family_members
 SET points = points + $3, updated_at = NOW()
 WHERE household_id = $1 AND id = $2
-RETURNING id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color
+RETURNING id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color, word_age
 `
 
 type AddMemberPointsParams struct {
@@ -39,6 +39,7 @@ func (q *Queries) AddMemberPoints(ctx context.Context, arg AddMemberPointsParams
 		&i.Birthday,
 		&i.AvatarBuddy,
 		&i.AvatarColor,
+		&i.WordAge,
 	)
 	return i, err
 }
@@ -46,7 +47,7 @@ func (q *Queries) AddMemberPoints(ctx context.Context, arg AddMemberPointsParams
 const createFamilyMember = `-- name: CreateFamilyMember :one
 INSERT INTO family_members (id, household_id, name, pin_hash, points, created_at, updated_at)
 VALUES ($1, $2, $3, $4, 0, NOW(), NOW())
-RETURNING id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color
+RETURNING id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color, word_age
 `
 
 type CreateFamilyMemberParams struct {
@@ -75,6 +76,7 @@ func (q *Queries) CreateFamilyMember(ctx context.Context, arg CreateFamilyMember
 		&i.Birthday,
 		&i.AvatarBuddy,
 		&i.AvatarColor,
+		&i.WordAge,
 	)
 	return i, err
 }
@@ -128,7 +130,7 @@ func (q *Queries) GetAdminPin(ctx context.Context, householdID uuid.UUID) (House
 }
 
 const getFamilyMember = `-- name: GetFamilyMember :one
-SELECT id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color FROM family_members
+SELECT id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color, word_age FROM family_members
 WHERE household_id = $1 AND id = $2
 `
 
@@ -151,6 +153,7 @@ func (q *Queries) GetFamilyMember(ctx context.Context, arg GetFamilyMemberParams
 		&i.Birthday,
 		&i.AvatarBuddy,
 		&i.AvatarColor,
+		&i.WordAge,
 	)
 	return i, err
 }
@@ -194,7 +197,7 @@ func (q *Queries) ListFamilyMemberBirthdays(ctx context.Context, householdID uui
 
 const listFamilyMembers = `-- name: ListFamilyMembers :many
 
-SELECT id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color FROM family_members
+SELECT id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color, word_age FROM family_members
 WHERE household_id = $1
 ORDER BY name, id
 `
@@ -223,6 +226,7 @@ func (q *Queries) ListFamilyMembers(ctx context.Context, householdID uuid.UUID) 
 			&i.Birthday,
 			&i.AvatarBuddy,
 			&i.AvatarColor,
+			&i.WordAge,
 		); err != nil {
 			return nil, err
 		}
@@ -298,7 +302,7 @@ const renameFamilyMember = `-- name: RenameFamilyMember :one
 UPDATE family_members
 SET name = $3, updated_at = NOW()
 WHERE household_id = $1 AND id = $2
-RETURNING id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color
+RETURNING id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color, word_age
 `
 
 type RenameFamilyMemberParams struct {
@@ -321,6 +325,7 @@ func (q *Queries) RenameFamilyMember(ctx context.Context, arg RenameFamilyMember
 		&i.Birthday,
 		&i.AvatarBuddy,
 		&i.AvatarColor,
+		&i.WordAge,
 	)
 	return i, err
 }
@@ -329,7 +334,7 @@ const setFamilyMemberAvatar = `-- name: SetFamilyMemberAvatar :one
 UPDATE family_members
 SET avatar_buddy = $1, avatar_color = $2, updated_at = NOW()
 WHERE household_id = $3 AND id = $4
-RETURNING id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color
+RETURNING id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color, word_age
 `
 
 type SetFamilyMemberAvatarParams struct {
@@ -359,6 +364,7 @@ func (q *Queries) SetFamilyMemberAvatar(ctx context.Context, arg SetFamilyMember
 		&i.Birthday,
 		&i.AvatarBuddy,
 		&i.AvatarColor,
+		&i.WordAge,
 	)
 	return i, err
 }
@@ -400,7 +406,7 @@ const setFamilyMemberPin = `-- name: SetFamilyMemberPin :one
 UPDATE family_members
 SET pin_hash = $3, updated_at = NOW()
 WHERE household_id = $1 AND id = $2
-RETURNING id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color
+RETURNING id, household_id, name, pin_hash, points, created_at, updated_at, birthday, avatar_buddy, avatar_color, word_age
 `
 
 type SetFamilyMemberPinParams struct {
@@ -423,6 +429,7 @@ func (q *Queries) SetFamilyMemberPin(ctx context.Context, arg SetFamilyMemberPin
 		&i.Birthday,
 		&i.AvatarBuddy,
 		&i.AvatarColor,
+		&i.WordAge,
 	)
 	return i, err
 }

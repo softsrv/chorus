@@ -704,7 +704,8 @@ WHERE c.household_id = sqlc.arg(household_id) AND c.id = sqlc.arg(id)
 -- touches only member_quest_streaks: never available_at or the cooldown.
 --
 -- A Word of the Day quest's completion copies the word its kid has today
--- (word_of_the_day_id at the same NOW()), so the grown-up approves the word
+-- (word_of_the_day_id at the same NOW(), with the member's word age in force),
+-- so the grown-up approves the word
 -- the kid used; every other completion's word is NULL.
 WITH done AS (
     UPDATE household_quests q
@@ -766,7 +767,7 @@ WITH done AS (
     SELECT sqlc.arg(completion_id)::uuid, d.household_id, d.id, sqlc.arg(member_id)::uuid, NOW(), 'pending', s.count, s.count,
            (SELECT w.word
             FROM family_members m
-            JOIN vocabulary_words w ON w.id = word_of_the_day_id(m.id, m.birthday, d.timezone, NOW())
+            JOIN vocabulary_words w ON w.id = word_of_the_day_id(m.id, m.birthday, m.word_age, d.timezone, NOW())
             WHERE d.word_of_the_day AND m.household_id = d.household_id AND m.id = d.for_member_id)
     FROM done d
     LEFT JOIN streaked s ON s.quest_id = d.id

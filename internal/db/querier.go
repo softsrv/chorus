@@ -424,7 +424,8 @@ type Querier interface {
 	ListWordOfTheDayQuests(ctx context.Context, householdID uuid.UUID) ([]ListWordOfTheDayQuestsRow, error)
 	// Today's word (household-local date at NOW()) for each listed quest that is
 	// a Word of the Day quest of the household (word_of_the_day_id). A quest
-	// whose kid has no birthday, or whose age has no words, has no row.
+	// whose kid has neither a word age nor a birthday, or whose age has no
+	// words, has no row. The word age, when set, stands in for the birthday's age.
 	ListWordsOfTheDay(ctx context.Context, arg ListWordsOfTheDayParams) ([]ListWordsOfTheDayRow, error)
 	LockAccount(ctx context.Context, arg LockAccountParams) error
 	// Locks, in one statement and in id order, every combo of the household that
@@ -531,7 +532,8 @@ type Querier interface {
 	// touches only member_quest_streaks: never available_at or the cooldown.
 	//
 	// A Word of the Day quest's completion copies the word its kid has today
-	// (word_of_the_day_id at the same NOW()), so the grown-up approves the word
+	// (word_of_the_day_id at the same NOW(), with the member's word age in force),
+	// so the grown-up approves the word
 	// the kid used; every other completion's word is NULL.
 	MarkQuestDone(ctx context.Context, arg MarkQuestDoneParams) (MarkQuestDoneRow, error)
 	// Conditional on used_at IS NULL so two concurrent redemptions can't both succeed.

@@ -13,12 +13,13 @@ ORDER BY created_at, id;
 -- name: ListWordsOfTheDay :many
 -- Today's word (household-local date at NOW()) for each listed quest that is
 -- a Word of the Day quest of the household (word_of_the_day_id). A quest
--- whose kid has no birthday, or whose age has no words, has no row.
+-- whose kid has neither a word age nor a birthday, or whose age has no
+-- words, has no row. The word age, when set, stands in for the birthday's age.
 SELECT q.id AS quest_id, w.word, w.part_of_speech, w.definition
 FROM household_quests q
 JOIN households h ON h.id = q.household_id
 JOIN family_members m ON m.household_id = q.household_id AND m.id = q.for_member_id
-JOIN vocabulary_words w ON w.id = word_of_the_day_id(m.id, m.birthday, h.timezone, NOW())
+JOIN vocabulary_words w ON w.id = word_of_the_day_id(m.id, m.birthday, m.word_age, h.timezone, NOW())
 WHERE q.household_id = sqlc.arg(household_id) AND q.word_of_the_day
   AND q.id = ANY(sqlc.arg(quest_ids)::uuid[]);
 

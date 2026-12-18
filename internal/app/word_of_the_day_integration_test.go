@@ -4,10 +4,12 @@ package app_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/softsrv/chorus/internal/app"
 )
@@ -320,5 +322,131 @@ func TestIntegration_WordOfTheDay_PickerCyclesThroughThePool(t *testing.T) {
 	}
 	if len(seen) != size {
 		t.Fatalf("one pass showed %d words, want all %d", len(seen), size)
+	}
+}
+
+// setWordAge stores a member's word age (nil clears it) the way the later
+// service does: one column on the member.
+func (f *ageRangeFixture) setWordAge(memberID uuid.UUID, wordAge *int32) {
+	f.t.Helper()
+	if _, err := f.pool.Exec(f.ctx, `UPDATE family_members SET word_age = $1 WHERE id = $2`, wordAge, memberID); err != nil {
+		f.t.Fatalf("set word age: %v", err)
+	}
+}
+
+func i32(n int32) *int32 { return &n }
+
+// The completion copies the word for the word age in force when the kid marks
+// the quest done: the word the kid was shown, not the birthday age's.
+func TestIntegration_WordOfTheDay_DoneCopiesTheWordForTheWordAgeInForce(t *testing.T) {
+	f := newAgeRangeFixture(t, "wotd-done-age")
+	sam := f.member(f.h, "Sam", 7)
+	if _, err := f.setWordOfTheDay(app.WordOfTheDayInput{Enabled: true, MemberIDs: []uuid.UUID{sam}, Points: num(5)}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	f.setWordAge(sam, i32(10))
+	if w := f.wordQuests()[sam].Word; w == nil || !slices.Contains(f.wordAges(w.Word), 10) {
+		t.Fatalf("shown word with word age 10 = %+v, want a word tagged 10", w)
+	}
+	// The word age changes again before the kid is done: the later one rules.
+	f.setWordAge(sam, i32(16))
+	q := f.wordQuests()[sam]
+	if q.Word == nil || !slices.Contains(f.wordAges(q.Word.Word), 16) {
+		t.Fatalf("shown word with word age 16 = %+v, want a word tagged 16", q.Word)
+	}
+	if err := f.accept(q.ID, sam); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	if _, err := f.quests.MarkDone(f.ctx, f.admin, f.h, q.ID, app.MemberAction{MemberID: sam}); err != nil {
+		t.Fatalf("mark done: %v", err)
+	}
+	pending, err := f.quests.ListPending(f.ctx, f.admin, f.h, "")
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %+v, %v; want one", pending, err)
+	}
+	if pending[0].Word == nil || *pending[0].Word != q.Word.Word {
+		t.Fatalf("copied word = %v, want the shown %q", pending[0].Word, q.Word.Word)
+	}
+	if !slices.Contains(f.wordAges(*pending[0].Word), 16) {
+		t.Fatalf("copied word %q is not tagged with the word age 16", *pending[0].Word)
+	}
+}
+
+// pickedAges is the ages of the word the picker returned (nil: no word).
+func (f *ageRangeFixture) pickedAges(id *int32) []int32 {
+	f.t.Helper()
+	if id == nil {
+		return nil
+	}
+	var ages []int32
+	if err := f.pool.QueryRow(f.ctx, `SELECT ages FROM vocabulary_words WHERE id = $1`, *id).Scan(&ages); err != nil {
+		f.t.Fatalf("read ages of word %d: %v", *id, err)
+	}
+	return ages
+}
+
+// The four-argument picker is what the previous revision calls during a
+// deploy: for every real age it still returns a word of the birthday's age,
+// whatever word age the member has, and the five-argument picker with a NULL
+// word age returns the very same word.
+func TestIntegration_WordOfTheDay_FourArgumentPickerKeepsTheBirthdayAge(t *testing.T) {
+	f := newAgeRangeFixture(t, "wotd-overlap")
+	for age := int32(5); age <= 18; age++ {
+		m := f.member(f.h, fmt.Sprintf("Kid%d", age), int(age))
+		other := age%14 + 5 // a different word age, 5 to 18
+		f.setWordAge(m, i32(other))
+		var bday pgtype.Date
+		if err := f.pool.QueryRow(f.ctx, `SELECT birthday FROM family_members WHERE id = $1`, m).Scan(&bday); err != nil {
+			t.Fatalf("read birthday: %v", err)
+		}
+		var four, five, withAge *int32
+		if err := f.pool.QueryRow(f.ctx, `
+			SELECT word_of_the_day_id($1, $2, $3, NOW()),
+			       word_of_the_day_id($1, $2, NULL::int, $3, NOW()),
+			       word_of_the_day_id($1, $2, $4::int, $3, NOW())`, m, bday, f.tz, other).Scan(&four, &five, &withAge); err != nil {
+			t.Fatalf("age %d: pick: %v", age, err)
+		}
+		if four == nil || !slices.Contains(f.pickedAges(four), age) {
+			t.Fatalf("age %d (word age %d set): four-argument word tagged %v, want a word tagged %d", age, other, f.pickedAges(four), age)
+		}
+		if five == nil || *five != *four {
+			t.Fatalf("age %d: five-argument NULL word age = %v, want the four-argument %d", age, five, *four)
+		}
+		if withAge == nil || !slices.Contains(f.pickedAges(withAge), other) {
+			t.Fatalf("age %d: five-argument with word age %d tagged %v", age, other, f.pickedAges(withAge))
+		}
+	}
+}
+
+// Over many days the two overloads agree whenever the word age is NULL, and a
+// word age stands in for a missing birthday; with neither there is no word.
+func TestIntegration_WordOfTheDay_WordAgeOverloadAgreesWithTheOldPickerAndStandsInForABirthday(t *testing.T) {
+	f := newAgeRangeFixture(t, "wotd-overload")
+	kid := uuid.New()
+	var differ, picked int
+	if err := f.pool.QueryRow(f.ctx, `
+		SELECT count(*) FILTER (WHERE a IS DISTINCT FROM b), count(a)
+		FROM (
+			SELECT word_of_the_day_id($1, DATE '2016-03-10', 'UTC', t) AS a,
+			       word_of_the_day_id($1, DATE '2016-03-10', NULL::int, 'UTC', t) AS b
+			FROM generate_series(TIMESTAMPTZ '2026-01-01 12:00+00', TIMESTAMPTZ '2026-12-31 12:00+00', interval '1 day') t
+		) s`, kid).Scan(&differ, &picked); err != nil {
+		t.Fatalf("compare: %v", err)
+	}
+	if differ != 0 || picked != 365 {
+		t.Fatalf("overloads differ on %d days, picked a word on %d of 365", differ, picked)
+	}
+
+	var noBirthday, neither *int32
+	if err := f.pool.QueryRow(f.ctx, `
+		SELECT word_of_the_day_id($1, NULL::date, 12, 'UTC', NOW()),
+		       word_of_the_day_id($1, NULL::date, NULL::int, 'UTC', NOW())`, kid).Scan(&noBirthday, &neither); err != nil {
+		t.Fatalf("no birthday: %v", err)
+	}
+	if noBirthday == nil || !slices.Contains(f.pickedAges(noBirthday), 12) {
+		t.Fatalf("word age 12 and no birthday: word tagged %v, want one tagged 12", f.pickedAges(noBirthday))
+	}
+	if neither != nil {
+		t.Fatalf("no birthday and no word age got word %d, want none", *neither)
 	}
 }
