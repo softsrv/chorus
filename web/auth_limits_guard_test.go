@@ -95,6 +95,15 @@ func checkAuthLimitBindings(file string, text []string, problem func(int, string
 	case "app/js/grownups.js":
 		countName("pinPattern", 0)
 		countName("validPin", 3)
+		// The PIN helpers and the word-age field are bound to the modules
+		// that own them, so a same-name local copy cannot stand in.
+		pinHelpers := []string{"pinInput", "validPin"}
+		for _, name := range pinHelpers {
+			checkFormLimitImportOf(text, pinHelpers, name, "./pin-input.js", func(i int) bool {
+				return i+1 < len(text) && text[i+1] == "(" && (i == 0 || text[i-1] != "function")
+			}, problem)
+		}
+		importName("wordAgeField", "./word-age.js", "(")
 	case "static/js/family.js":
 		importName("PIN_DIGITS", "./household.js", "}")
 		importName("checkPin", "./household.js", "(")
@@ -162,4 +171,19 @@ func TestBrowserFormLimitsRejectAuthDrift(t *testing.T) {
 	mutate(file, src, mirror, "export const PIN_DIGITS = 999;", "PIN mirror: expected ")
 	mutate(file, src, mirror, mirror+"\n"+mirror, "PIN mirror: expected ")
 	mutate(file, src, mirror, mirror+"\n{ const PIN_DIGITS = "+pin+"; }", "unexpected PIN_DIGITS binding")
+
+	// grownups.js keeps its PIN validator and word-age field bound to the
+	// modules that own them: a same-name copy keeps every call site and
+	// count unchanged, so only the import origin can catch it.
+	file = "app/js/grownups.js"
+	src = readApp(t, "js/grownups.js")
+	pinImport := "import { pinInput, validPin } from './pin-input.js';"
+	localPin := "const validPin = (value) => /^\\d{" + pin + "}$/.test(value);"
+	mutate(file, src, pinImport, "import { pinInput, validPin } from './local-pin.js';", "expected named import of validPin from ./pin-input.js")
+	mutate(file, src, pinImport, "import { pinInput } from './pin-input.js';\n"+localPin, "expected named import of validPin from ./pin-input.js")
+	mutate(file, src, "function memberSheet(", localPin+"\nfunction memberSheet(", "unexpected validPin binding")
+	mutate(file, src, pinImport, "import { validPin, pinInput } from './pin-input.js';", "expected named import of pinInput from ./pin-input.js")
+	wordAgeImport := "import { wordAgeField } from './word-age.js';"
+	mutate(file, src, wordAgeImport, "import { wordAgeField } from './word-age-copy.js';", "expected named import of wordAgeField from ./word-age.js")
+	mutate(file, src, wordAgeImport, "const wordAgeField = () => null;", "expected named import of wordAgeField from ./word-age.js")
 }

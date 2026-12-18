@@ -267,14 +267,21 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 // other than the exact named import or covered read/call would allow a local
 // declaration, parameter, destructuring alias, or reassignment to mask it.
 func checkFormLimitImport(text []string, name, module string, use func(int) bool, problem func(int, string)) {
-	pattern := formLimitTokens("import { " + name + " } from '" + module + "';")
+	checkFormLimitImportOf(text, []string{name}, name, module, use, problem)
+}
+
+// checkFormLimitImportOf is checkFormLimitImport for a name imported with
+// others in one statement, `import { names... } from 'module';`, exactly.
+func checkFormLimitImportOf(text, names []string, name, module string, use func(int) bool, problem func(int, string)) {
+	pattern := formLimitTokens("import { " + strings.Join(names, ", ") + " } from '" + module + "';")
 	start := uniqueFormLimitMatch(text, pattern)
-	if start < 0 {
+	at := slices.Index(names, name)
+	if start < 0 || at < 0 {
 		problem(0, "expected named import of "+name+" from "+module)
 		return
 	}
 	for i, word := range text {
-		if word == name && i != start+2 && ((i > 0 && text[i-1] == ".") || !use(i)) {
+		if word == name && i != start+2+2*at && ((i > 0 && text[i-1] == ".") || !use(i)) {
 			problem(i, "unexpected "+name+" binding or use; use the generated import directly")
 		}
 	}
