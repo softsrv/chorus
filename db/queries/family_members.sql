@@ -47,13 +47,25 @@ SET birthday = sqlc.narg(birthday)::date, updated_at = NOW()
 FROM households h
 WHERE m.household_id = sqlc.arg(household_id) AND m.id = sqlc.arg(id)
   AND h.id = m.household_id
-RETURNING m.id, m.birthday, COALESCE(quest_member_age(m.birthday, h.timezone), 0)::int AS age;
+RETURNING m.id, m.birthday, COALESCE(quest_member_age(m.birthday, h.timezone), 0)::int AS age, m.word_age;
+
+-- name: SetFamilyMemberWordAge :one
+-- Sets a member's word of the day age (5 to 18, the column's CHECK), or clears
+-- it with NULL. It writes only word_age: the birthday and the real age
+-- (quest_member_age, read back here as in SetFamilyMemberBirthday) are not
+-- touched. A member id of another household matches no row.
+UPDATE family_members m
+SET word_age = sqlc.narg(word_age)::int, updated_at = NOW()
+FROM households h
+WHERE m.household_id = sqlc.arg(household_id) AND m.id = sqlc.arg(id)
+  AND h.id = m.household_id
+RETURNING m.id, m.birthday, COALESCE(quest_member_age(m.birthday, h.timezone), 0)::int AS age, m.word_age;
 
 -- name: ListFamilyMemberBirthdays :many
--- Every member of the household with their birthday and their age today in
--- the household's timezone (quest_member_age). As above, age is 0 and not
--- meaningful for a member with no birthday.
-SELECT m.id, m.birthday, COALESCE(quest_member_age(m.birthday, h.timezone), 0)::int AS age
+-- Every member of the household with their birthday, their age today in
+-- the household's timezone (quest_member_age) and their word of the day age.
+-- As above, age is 0 and not meaningful for a member with no birthday.
+SELECT m.id, m.birthday, COALESCE(quest_member_age(m.birthday, h.timezone), 0)::int AS age, m.word_age
 FROM family_members m
 JOIN households h ON h.id = m.household_id
 WHERE m.household_id = sqlc.arg(household_id)

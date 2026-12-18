@@ -451,15 +451,22 @@ func (s *FamilyService) ClearPin(ctx context.Context, userID, householdID, membe
 // YYYY-MM-DD and Age the member's whole years today in the household's
 // timezone, worked out by the database (quest_member_age, the same rule the
 // quest age checks use). Both are nil when no birthday is set. It is never
-// part of Member, so no member or quest read carries it.
+// part of Member, so no member or quest read carries it. WordAge is the
+// member's Word of the Day age (nil when unset: the birthday's age picks
+// their words); it never changes Age or the stars.
 type MemberBirthday struct {
 	MemberID uuid.UUID
 	Birthday *string
 	Age      *int32
+	WordAge  *int32
 }
 
-func toMemberBirthday(id uuid.UUID, birthday pgtype.Date, age int32) MemberBirthday {
+func toMemberBirthday(id uuid.UUID, birthday pgtype.Date, age int32, wordAge pgtype.Int4) MemberBirthday {
 	out := MemberBirthday{MemberID: id}
+	if wordAge.Valid {
+		w := wordAge.Int32
+		out.WordAge = &w
+	}
 	if birthday.Valid {
 		s := birthday.Time.Format(time.DateOnly)
 		out.Birthday = &s
@@ -472,8 +479,8 @@ func toMemberBirthday(id uuid.UUID, birthday pgtype.Date, age int32) MemberBirth
 // birthday is nil. Requires admin role and admin PIN if set. A birthday that
 // is not a real date, or is after today in the household's timezone, is a
 // ValidationError on "birthday", and so is clearing the birthday of a kid
-// who has Word of the Day (their age picks their words); a member of another
-// household is ErrNotFound.
+// who has Word of the Day and no word age (their age picks their words); a
+// member of another household is ErrNotFound.
 func (s *FamilyService) SetBirthday(ctx context.Context, userID, householdID, memberID uuid.UUID, birthday *string, adminPin string) (MemberBirthday, error) {
 	h, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin)
 	if err != nil {
@@ -509,13 +516,17 @@ func (s *FamilyService) SetBirthday(ctx context.Context, userID, householdID, me
 		return MemberBirthday{}, err
 	}
 	if !date.Valid {
+		member, err := qtx.GetFamilyMember(ctx, db.GetFamilyMemberParams{HouseholdID: householdID, ID: memberID})
+		if err != nil {
+			return MemberBirthday{}, fmt.Errorf("get family member: %w", err)
+		}
 		has, err := qtx.MemberHasWordOfTheDay(ctx, db.MemberHasWordOfTheDayParams{HouseholdID: householdID, MemberID: memberID})
 		if err != nil {
 			return MemberBirthday{}, fmt.Errorf("check word of the day: %w", err)
 		}
-		if has {
+		if has && !member.WordAge.Valid {
 			var v validator
-			v.fail("birthday", "is needed for Word of the Day. Turn Word of the Day off for this kid first.")
+			v.fail("birthday", "is needed for Word of the Day unless the kid has a Word of the Day age. Turn Word of the Day off for this kid first.")
 			return MemberBirthday{}, v.err()
 		}
 	}
@@ -533,11 +544,76 @@ func (s *FamilyService) SetBirthday(ctx context.Context, userID, householdID, me
 	if err := tx.Commit(ctx); err != nil {
 		return MemberBirthday{}, fmt.Errorf("commit: %w", err)
 	}
-	return toMemberBirthday(row.ID, row.Birthday, row.Age), nil
+	return toMemberBirthday(row.ID, row.Birthday, row.Age, row.WordAge), nil
+}
+
+// SetWordAge sets a family member's Word of the Day age (5 to 18), or clears
+// it when wordAge is nil, and returns the member as ListBirthdays reports
+// them. It writes only the word age: the birthday, the real age and the stars
+// are untouched; the member's words follow it from the next read. Requires
+// admin role and admin PIN if set. An age outside MinWordOfTheDayAge to
+// MaxWordOfTheDayAge is a ValidationError on "word_age" and nothing is
+// stored, and so is clearing the word age of a kid who has Word of the Day and
+// no birthday (one of the two picks their words); a member of another
+// household is ErrNotFound.
+func (s *FamilyService) SetWordAge(ctx context.Context, userID, householdID, memberID uuid.UUID, wordAge *int32, adminPin string) (MemberBirthday, error) {
+	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
+		return MemberBirthday{}, err
+	}
+	if err := ValidateWordOfTheDayAge(wordAge); err != nil {
+		return MemberBirthday{}, err
+	}
+
+	// The member's row lock first, as SetBirthday and SetWordOfTheDay take
+	// it, so a word age cleared here and Word of the Day turned on for the
+	// same kid never both commit.
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return MemberBirthday{}, fmt.Errorf("begin tx: %w", err)
+	}
+	defer rollbackTransaction(ctx, tx)
+	qtx := s.q.WithTx(tx)
+	if _, err := notFoundIfNoRows(qtx.LockFamilyMember(ctx, db.LockFamilyMemberParams{HouseholdID: householdID, ID: memberID})); err != nil {
+		return MemberBirthday{}, err
+	}
+	if wordAge == nil {
+		member, err := qtx.GetFamilyMember(ctx, db.GetFamilyMemberParams{HouseholdID: householdID, ID: memberID})
+		if err != nil {
+			return MemberBirthday{}, fmt.Errorf("get family member: %w", err)
+		}
+		has, err := qtx.MemberHasWordOfTheDay(ctx, db.MemberHasWordOfTheDayParams{HouseholdID: householdID, MemberID: memberID})
+		if err != nil {
+			return MemberBirthday{}, fmt.Errorf("check word of the day: %w", err)
+		}
+		if has && !member.Birthday.Valid {
+			var v validator
+			v.fail("word_age", "is needed for Word of the Day while the kid has no birthday. Add a birthday or turn Word of the Day off for this kid first.")
+			return MemberBirthday{}, v.err()
+		}
+	}
+	age := pgtype.Int4{}
+	if wordAge != nil {
+		age = pgtype.Int4{Int32: *wordAge, Valid: true}
+	}
+	row, err := qtx.SetFamilyMemberWordAge(ctx, db.SetFamilyMemberWordAgeParams{
+		WordAge:     age,
+		HouseholdID: householdID,
+		ID:          memberID,
+	})
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return MemberBirthday{}, ErrNotFound
+		}
+		return MemberBirthday{}, fmt.Errorf("set member word age: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return MemberBirthday{}, fmt.Errorf("commit: %w", err)
+	}
+	return toMemberBirthday(row.ID, row.Birthday, row.Age, row.WordAge), nil
 }
 
 // ListBirthdays returns every member of the household with their birthday
-// and age (nil for both when unset). Requires admin role and admin PIN if
+// and age (nil for both when unset) and their word age (nil when unset). Requires admin role and admin PIN if
 // set; non-members get ErrNotFound.
 func (s *FamilyService) ListBirthdays(ctx context.Context, userID, householdID uuid.UUID, adminPin string) ([]MemberBirthday, error) {
 	if _, err := requireAdminPin(ctx, s.q, userID, householdID, adminPin); err != nil {
@@ -549,7 +625,7 @@ func (s *FamilyService) ListBirthdays(ctx context.Context, userID, householdID u
 	}
 	out := make([]MemberBirthday, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, toMemberBirthday(r.ID, r.Birthday, r.Age))
+		out = append(out, toMemberBirthday(r.ID, r.Birthday, r.Age, r.WordAge))
 	}
 	return out, nil
 }

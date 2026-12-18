@@ -159,7 +159,7 @@ func (q *Queries) GetFamilyMember(ctx context.Context, arg GetFamilyMemberParams
 }
 
 const listFamilyMemberBirthdays = `-- name: ListFamilyMemberBirthdays :many
-SELECT m.id, m.birthday, COALESCE(quest_member_age(m.birthday, h.timezone), 0)::int AS age
+SELECT m.id, m.birthday, COALESCE(quest_member_age(m.birthday, h.timezone), 0)::int AS age, m.word_age
 FROM family_members m
 JOIN households h ON h.id = m.household_id
 WHERE m.household_id = $1
@@ -170,11 +170,12 @@ type ListFamilyMemberBirthdaysRow struct {
 	ID       uuid.UUID   `json:"id"`
 	Birthday pgtype.Date `json:"birthday"`
 	Age      int32       `json:"age"`
+	WordAge  pgtype.Int4 `json:"word_age"`
 }
 
-// Every member of the household with their birthday and their age today in
-// the household's timezone (quest_member_age). As above, age is 0 and not
-// meaningful for a member with no birthday.
+// Every member of the household with their birthday, their age today in
+// the household's timezone (quest_member_age) and their word of the day age.
+// As above, age is 0 and not meaningful for a member with no birthday.
 func (q *Queries) ListFamilyMemberBirthdays(ctx context.Context, householdID uuid.UUID) ([]ListFamilyMemberBirthdaysRow, error) {
 	rows, err := q.db.Query(ctx, listFamilyMemberBirthdays, householdID)
 	if err != nil {
@@ -184,7 +185,12 @@ func (q *Queries) ListFamilyMemberBirthdays(ctx context.Context, householdID uui
 	items := []ListFamilyMemberBirthdaysRow{}
 	for rows.Next() {
 		var i ListFamilyMemberBirthdaysRow
-		if err := rows.Scan(&i.ID, &i.Birthday, &i.Age); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Birthday,
+			&i.Age,
+			&i.WordAge,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -375,7 +381,7 @@ SET birthday = $1::date, updated_at = NOW()
 FROM households h
 WHERE m.household_id = $2 AND m.id = $3
   AND h.id = m.household_id
-RETURNING m.id, m.birthday, COALESCE(quest_member_age(m.birthday, h.timezone), 0)::int AS age
+RETURNING m.id, m.birthday, COALESCE(quest_member_age(m.birthday, h.timezone), 0)::int AS age, m.word_age
 `
 
 type SetFamilyMemberBirthdayParams struct {
@@ -388,6 +394,7 @@ type SetFamilyMemberBirthdayRow struct {
 	ID       uuid.UUID   `json:"id"`
 	Birthday pgtype.Date `json:"birthday"`
 	Age      int32       `json:"age"`
+	WordAge  pgtype.Int4 `json:"word_age"`
 }
 
 // Sets a member's birthday, or clears it with NULL. Returns it with the
@@ -398,7 +405,12 @@ type SetFamilyMemberBirthdayRow struct {
 func (q *Queries) SetFamilyMemberBirthday(ctx context.Context, arg SetFamilyMemberBirthdayParams) (SetFamilyMemberBirthdayRow, error) {
 	row := q.db.QueryRow(ctx, setFamilyMemberBirthday, arg.Birthday, arg.HouseholdID, arg.ID)
 	var i SetFamilyMemberBirthdayRow
-	err := row.Scan(&i.ID, &i.Birthday, &i.Age)
+	err := row.Scan(
+		&i.ID,
+		&i.Birthday,
+		&i.Age,
+		&i.WordAge,
+	)
 	return i, err
 }
 
@@ -429,6 +441,44 @@ func (q *Queries) SetFamilyMemberPin(ctx context.Context, arg SetFamilyMemberPin
 		&i.Birthday,
 		&i.AvatarBuddy,
 		&i.AvatarColor,
+		&i.WordAge,
+	)
+	return i, err
+}
+
+const setFamilyMemberWordAge = `-- name: SetFamilyMemberWordAge :one
+UPDATE family_members m
+SET word_age = $1::int, updated_at = NOW()
+FROM households h
+WHERE m.household_id = $2 AND m.id = $3
+  AND h.id = m.household_id
+RETURNING m.id, m.birthday, COALESCE(quest_member_age(m.birthday, h.timezone), 0)::int AS age, m.word_age
+`
+
+type SetFamilyMemberWordAgeParams struct {
+	WordAge     pgtype.Int4 `json:"word_age"`
+	HouseholdID uuid.UUID   `json:"household_id"`
+	ID          uuid.UUID   `json:"id"`
+}
+
+type SetFamilyMemberWordAgeRow struct {
+	ID       uuid.UUID   `json:"id"`
+	Birthday pgtype.Date `json:"birthday"`
+	Age      int32       `json:"age"`
+	WordAge  pgtype.Int4 `json:"word_age"`
+}
+
+// Sets a member's word of the day age (5 to 18, the column's CHECK), or clears
+// it with NULL. It writes only word_age: the birthday and the real age
+// (quest_member_age, read back here as in SetFamilyMemberBirthday) are not
+// touched. A member id of another household matches no row.
+func (q *Queries) SetFamilyMemberWordAge(ctx context.Context, arg SetFamilyMemberWordAgeParams) (SetFamilyMemberWordAgeRow, error) {
+	row := q.db.QueryRow(ctx, setFamilyMemberWordAge, arg.WordAge, arg.HouseholdID, arg.ID)
+	var i SetFamilyMemberWordAgeRow
+	err := row.Scan(
+		&i.ID,
+		&i.Birthday,
+		&i.Age,
 		&i.WordAge,
 	)
 	return i, err

@@ -335,9 +335,9 @@ type Querier interface {
 	// expiry sweep releases each one in a transaction of its own
 	// (ExpireQuestClaim); what it misses is listed again on the next run.
 	ListExpiredQuestClaims(ctx context.Context, maxRows int32) ([]ListExpiredQuestClaimsRow, error)
-	// Every member of the household with their birthday and their age today in
-	// the household's timezone (quest_member_age). As above, age is 0 and not
-	// meaningful for a member with no birthday.
+	// Every member of the household with their birthday, their age today in
+	// the household's timezone (quest_member_age) and their word of the day age.
+	// As above, age is 0 and not meaningful for a member with no birthday.
 	ListFamilyMemberBirthdays(ctx context.Context, householdID uuid.UUID) ([]ListFamilyMemberBirthdaysRow, error)
 	// Every family member query is scoped by household_id. Membership / admin
 	// authorization is checked by the service layer first; the household_id
@@ -471,7 +471,7 @@ type Querier interface {
 	LockUserProvisioning(ctx context.Context, id uuid.UUID) (pgtype.Timestamptz, error)
 	// Locks the listed members of the household, in id order (the order every
 	// transaction that locks several member rows takes them in), and returns
-	// each with their name and birthday. An id of another household (or none)
+	// each with their name, birthday and word age. An id of another household (or none)
 	// matches no row.
 	LockWordOfTheDayMembers(ctx context.Context, arg LockWordOfTheDayMembersParams) ([]LockWordOfTheDayMembersRow, error)
 	// Stores broken with why (broken_cause) and who has to act (always the
@@ -673,6 +673,11 @@ type Querier interface {
 	// another household matches no row.
 	SetFamilyMemberBirthday(ctx context.Context, arg SetFamilyMemberBirthdayParams) (SetFamilyMemberBirthdayRow, error)
 	SetFamilyMemberPin(ctx context.Context, arg SetFamilyMemberPinParams) (FamilyMember, error)
+	// Sets a member's word of the day age (5 to 18, the column's CHECK), or clears
+	// it with NULL. It writes only word_age: the birthday and the real age
+	// (quest_member_age, read back here as in SetFamilyMemberBirthday) are not
+	// touched. A member id of another household matches no row.
+	SetFamilyMemberWordAge(ctx context.Context, arg SetFamilyMemberWordAgeParams) (SetFamilyMemberWordAgeRow, error)
 	// Links a Google account to an existing user. Conditional on google_subject IS
 	// NULL so an account already linked to a Google identity is never relinked.
 	SetGoogleSubject(ctx context.Context, arg SetGoogleSubjectParams) (int64, error)

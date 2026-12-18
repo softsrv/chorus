@@ -26,9 +26,9 @@ WHERE q.household_id = sqlc.arg(household_id) AND q.word_of_the_day
 -- name: LockWordOfTheDayMembers :many
 -- Locks the listed members of the household, in id order (the order every
 -- transaction that locks several member rows takes them in), and returns
--- each with their name and birthday. An id of another household (or none)
+-- each with their name, birthday and word age. An id of another household (or none)
 -- matches no row.
-SELECT id, name, birthday
+SELECT id, name, birthday, word_age
 FROM family_members
 WHERE household_id = sqlc.arg(household_id) AND id = ANY(sqlc.arg(member_ids)::uuid[])
 ORDER BY id

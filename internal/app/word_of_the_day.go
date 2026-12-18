@@ -28,6 +28,11 @@ const (
 	MinWordOfTheDayPoints      = 0
 	MinWordOfTheDayStreakBonus = 0
 
+	// The word age a grown-up may set for a kid: the ages the vocabulary is
+	// tagged with (the word_age column's CHECK holds the same range).
+	MinWordOfTheDayAge = 5
+	MaxWordOfTheDayAge = 18
+
 	// maxWordOfTheDayMembers bounds one request's member list.
 	maxWordOfTheDayMembers = 100
 )
@@ -52,12 +57,24 @@ type WordOfTheDaySettings struct {
 // WordOfTheDayInput is a full replacement of the settings. With Enabled
 // false every Word of the Day quest goes and the rest is ignored. With it
 // true MemberIDs must name at least one member of the household, each with a
-// birthday; Points and StreakBonus are whole numbers >= 0 (absent is 0).
+// birthday or a word age; Points and StreakBonus are whole numbers >= 0 (absent is 0).
 type WordOfTheDayInput struct {
 	Enabled     bool
 	MemberIDs   []uuid.UUID
 	Points      NumberField
 	StreakBonus NumberField
+}
+
+// ValidateWordOfTheDayAge is the one check of a word age: nil (clear it) or a
+// whole number from MinWordOfTheDayAge to MaxWordOfTheDayAge, else a
+// ValidationError on "word_age".
+func ValidateWordOfTheDayAge(age *int32) error {
+	if age == nil || (*age >= MinWordOfTheDayAge && *age <= MaxWordOfTheDayAge) {
+		return nil
+	}
+	var v validator
+	v.fail("word_age", fmt.Sprintf("must be between %d and %d", MinWordOfTheDayAge, MaxWordOfTheDayAge))
+	return v.err()
 }
 
 // WordOfTheDay returns the household's Word of the Day settings. Requires
@@ -78,8 +95,9 @@ func (s *QuestService) WordOfTheDay(ctx context.Context, userID, householdID uui
 // A kept kid's quest keeps its streak and any hold.
 //
 // Errors are field errors on member_ids (none picked, too many, someone not
-// in the household, or a kid with no birthday: a kid's age picks their
-// words), points and streak_bonus.
+// in the household, or a kid with no birthday and no word age: a kid's age
+// picks their words), points and streak_bonus. A kid's word age (FamilyService.SetWordAge)
+// stands in for a missing birthday.
 //
 // It locks the household row first, then the picked members in id order,
 // then writes the quests: the order Update and the rollover use (household,
@@ -131,14 +149,14 @@ func (s *QuestService) SetWordOfTheDay(ctx context.Context, userID, householdID 
 		}
 		var noBirthday []string
 		for _, m := range members {
-			if !m.Birthday.Valid {
+			if !m.Birthday.Valid && !m.WordAge.Valid {
 				noBirthday = append(noBirthday, m.Name)
 			}
 		}
 		if len(noBirthday) > 0 {
 			slices.Sort(noBirthday)
 			var mv validator
-			mv.fail("member_ids", fmt.Sprintf("Add a birthday for %s first: a kid's age picks their words.", strings.Join(noBirthday, ", ")))
+			mv.fail("member_ids", fmt.Sprintf("Add a birthday or a Word of the Day age for %s first: a kid's age picks their words.", strings.Join(noBirthday, ", ")))
 			return WordOfTheDaySettings{}, mv.err()
 		}
 	}
@@ -215,7 +233,7 @@ func readWordOfTheDay(ctx context.Context, q *db.Queries, householdID uuid.UUID)
 
 // addWords fills each Word of the Day view's Word with its kid's word today,
 // from one household-scoped query over those quests; other quests are not
-// asked about. A kid with no word today (no birthday) leaves Word nil.
+// asked about. A kid with no word today (no birthday and no word age) leaves Word nil.
 func addWords(ctx context.Context, q *db.Queries, householdID uuid.UUID, views []QuestView) error {
 	var ids []uuid.UUID
 	for _, v := range views {
