@@ -657,6 +657,14 @@ FROM quest_completions c
 WHERE c.household_id = sqlc.arg(household_id) AND c.id = sqlc.arg(id)
   AND c.status = 'pending' AND c.member_id IS NOT NULL;
 
+-- name: GetCompletionWord :one
+-- The word a completion copied when it was marked done (NULL for an ordinary
+-- quest or a kid with no word). MarkDone reads it back by the completion id
+-- in its own transaction, so the word it checks against the one the kid was
+-- shown is the word written, not a second pick.
+SELECT word FROM quest_completions
+WHERE household_id = sqlc.arg(household_id) AND id = sqlc.arg(id);
+
 -- name: MarkQuestDone :one
 -- A member on the quest marks it done: its holder, or any participant when
 -- it is shared. In one statement the quest is released and starts its

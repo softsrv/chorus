@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -371,6 +372,72 @@ func TestIntegration_WordOfTheDay_DoneCopiesTheWordForTheWordAgeInForce(t *testi
 	}
 	if !slices.Contains(f.wordAges(*pending[0].Word), 16) {
 		t.Fatalf("copied word %q is not tagged with the word age 16", *pending[0].Word)
+	}
+}
+
+// MarkDone checks the word the kid was shown against the word actually
+// written onto the completion (read back by its id in the same transaction),
+// not against a second pick. A trigger scoped to this household makes the
+// insert copy a word other than the picker's: Done with the picked word is
+// then ErrWordChanged and saves nothing, though a re-pick would agree with
+// it; Done with the written word completes.
+func TestIntegration_WordOfTheDay_DoneChecksTheWordWritten(t *testing.T) {
+	f := newAgeRangeFixture(t, "wotd-done-written")
+	sam := f.member(f.h, "Sam", 9)
+	if _, err := f.setWordOfTheDay(app.WordOfTheDayInput{Enabled: true, MemberIDs: []uuid.UUID{sam}, Points: num(3)}); err != nil {
+		t.Fatalf("enable: %v", err)
+	}
+	q := f.wordQuests()[sam]
+	if q.Word == nil {
+		t.Fatal("Sam has no word")
+	}
+	if err := f.accept(q.ID, sam); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	const written = "zzwrittenword"
+	if _, err := f.pool.Exec(f.ctx, `CREATE OR REPLACE FUNCTION test_rewrite_completion_word() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.household_id = '`+f.h.String()+`' AND NEW.word IS NOT NULL THEN
+				NEW.word := '`+written+`';
+			END IF;
+			RETURN NEW;
+		END $$`); err != nil {
+		t.Fatalf("create trigger function: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := f.pool.Exec(context.Background(), `DROP FUNCTION IF EXISTS test_rewrite_completion_word() CASCADE`); err != nil {
+			t.Errorf("drop rewrite trigger: %v", err)
+		}
+	})
+	if _, err := f.pool.Exec(f.ctx, `CREATE TRIGGER test_rewrite_completion_word BEFORE INSERT ON quest_completions
+		FOR EACH ROW EXECUTE FUNCTION test_rewrite_completion_word()`); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+	if now := f.wordQuests()[sam].Word; now == nil || now.Word != q.Word.Word {
+		t.Fatalf("picked word moved to %+v; want %q (the test needs the pick unchanged)", now, q.Word.Word)
+	}
+
+	_, err := f.quests.MarkDone(f.ctx, f.admin, f.h, q.ID, app.MemberAction{MemberID: sam, Word: q.Word.Word})
+	if !errors.Is(err, app.ErrWordChanged) {
+		t.Fatalf("done with the picked word over a different written word: err = %v, want ErrWordChanged", err)
+	}
+	var completions int
+	if err := f.pool.QueryRow(f.ctx, `SELECT count(*) FROM quest_completions WHERE quest_id = $1`, q.ID).Scan(&completions); err != nil {
+		t.Fatalf("count completions: %v", err)
+	}
+	if completions != 0 {
+		t.Fatalf("refused done saved %d completions", completions)
+	}
+	if got := f.stored(q.ID); got.ClaimedBy == nil || *got.ClaimedBy != sam {
+		t.Fatalf("refused done released the quest: claimed_by = %v", got.ClaimedBy)
+	}
+
+	if _, err := f.quests.MarkDone(f.ctx, f.admin, f.h, q.ID, app.MemberAction{MemberID: sam, Word: written}); err != nil {
+		t.Fatalf("done with the written word: %v", err)
+	}
+	pending, err := f.quests.ListPending(f.ctx, f.admin, f.h, "")
+	if err != nil || len(pending) != 1 || pending[0].Word == nil || *pending[0].Word != written {
+		t.Fatalf("pending = %+v, %v; want one completion with %q", pending, err, written)
 	}
 }
 

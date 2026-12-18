@@ -220,6 +220,11 @@ type Querier interface {
 	// A quest not in this household matches no row either.
 	ExpireQuestClaim(ctx context.Context, arg ExpireQuestClaimParams) (uuid.UUID, error)
 	GetAdminPin(ctx context.Context, householdID uuid.UUID) (HouseholdAdminPin, error)
+	// The word a completion copied when it was marked done (NULL for an ordinary
+	// quest or a kid with no word). MarkDone reads it back by the completion id
+	// in its own transaction, so the word it checks against the one the kid was
+	// shown is the word written, not a second pick.
+	GetCompletionWord(ctx context.Context, arg GetCompletionWordParams) (pgtype.Text, error)
 	GetFamilyMember(ctx context.Context, arg GetFamilyMemberParams) (FamilyMember, error)
 	GetGoogleCalendarConnectionByUser(ctx context.Context, userID uuid.UUID) (GoogleCalendarConnection, error)
 	// Every family-calendar query is scoped by household_id; callers check

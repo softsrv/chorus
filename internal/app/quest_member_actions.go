@@ -380,7 +380,8 @@ func memberLockOrder(a, b uuid.UUID) []uuid.UUID {
 // at or before now, even before the expiry sweep has released it), or a
 // member removed meanwhile, is ErrNotFound: no completion, no streak step.
 // A Word of the Day quest marked done with the word the kid was shown
-// (act.Word) whose word has changed since is ErrWordChanged, and nothing is
+// (act.Word) whose copied word (read back by the completion id) is another
+// is ErrWordChanged, and nothing is
 // written; with no word sent the copied word is not checked.
 //
 // The member locks come first, in id order, because FamilyService.Remove
@@ -415,7 +416,7 @@ func (s *QuestService) MarkDone(ctx context.Context, userID, householdID, questI
 		return QuestView{}, err
 	}
 	if row.WordOfTheDay && act.Word != "" {
-		if err := checkShownWord(ctx, qtx, householdID, questID, act.Word); err != nil {
+		if err := checkShownWord(ctx, qtx, householdID, completionID, act.Word); err != nil {
 			return QuestView{}, err
 		}
 	}
@@ -425,21 +426,18 @@ func (s *QuestService) MarkDone(ctx context.Context, userID, householdID, questI
 	return s.view(ctx, db.HouseholdQuest(row))
 }
 
-// checkShownWord reads the kid's word in the mark-done transaction, after
-// MarkQuestDone: the same NOW() and, under the member's row lock, the same
-// word age and birthday, so it is the word the completion copied. A word
-// other than the one shown is ErrWordChanged, and the caller's rollback
-// discards the completion.
-func checkShownWord(ctx context.Context, qtx *db.Queries, householdID, questID uuid.UUID, shown string) error {
-	rows, err := qtx.ListWordsOfTheDay(ctx, db.ListWordsOfTheDayParams{HouseholdID: householdID, QuestIds: []uuid.UUID{questID}})
+// checkShownWord reads back, by its id and in the mark-done transaction, the
+// word MarkQuestDone copied onto the completion: the word written, not a
+// second pick. A word other than the one shown (or none) is ErrWordChanged,
+// and the caller's rollback discards the completion.
+func checkShownWord(ctx context.Context, qtx *db.Queries, householdID, completionID uuid.UUID, shown string) error {
+	copied, err := qtx.GetCompletionWord(ctx, db.GetCompletionWordParams{HouseholdID: householdID, ID: completionID})
 	if err != nil {
-		return fmt.Errorf("list words of the day: %w", err)
+		return fmt.Errorf("read completion word: %w", err)
 	}
 	var current *string
-	for _, r := range rows {
-		if r.QuestID == questID {
-			current = &r.Word
-		}
+	if copied.Valid {
+		current = &copied.String
 	}
 	if wordChanged(shown, current) {
 		return ErrWordChanged

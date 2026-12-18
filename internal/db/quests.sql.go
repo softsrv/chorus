@@ -656,6 +656,27 @@ func (q *Queries) ExpireQuestClaim(ctx context.Context, arg ExpireQuestClaimPara
 	return id, err
 }
 
+const getCompletionWord = `-- name: GetCompletionWord :one
+SELECT word FROM quest_completions
+WHERE household_id = $1 AND id = $2
+`
+
+type GetCompletionWordParams struct {
+	HouseholdID uuid.UUID `json:"household_id"`
+	ID          uuid.UUID `json:"id"`
+}
+
+// The word a completion copied when it was marked done (NULL for an ordinary
+// quest or a kid with no word). MarkDone reads it back by the completion id
+// in its own transaction, so the word it checks against the one the kid was
+// shown is the word written, not a second pick.
+func (q *Queries) GetCompletionWord(ctx context.Context, arg GetCompletionWordParams) (pgtype.Text, error) {
+	row := q.db.QueryRow(ctx, getCompletionWord, arg.HouseholdID, arg.ID)
+	var word pgtype.Text
+	err := row.Scan(&word)
+	return word, err
+}
+
 const getHouseholdQuest = `-- name: GetHouseholdQuest :one
 SELECT id, household_id, library_id, name, points, repeat_days, notes, claimed_by, claimed_at, done_at, completed_at, available_at, created_at, updated_at, shareable, teamwork_bonus, streak_bonus, min_age, max_age, claim_expires_at, event_start_date, event_end_date, for_member_id, word_of_the_day FROM household_quests WHERE household_id = $1 AND id = $2
 `
