@@ -38,15 +38,17 @@ function wordOfTheDayTool(ctx, saved, bdays) {
   const toggle = h('label', { class: 'check' }, onBox, 'Turn on Word of the Day');
 
   const picked = new Set(saved.member_ids || []);
-  const hasBirthday = (m) => !bdays || Boolean(bdays.get(m.id)?.birthday);
+  const hasAge = (m) => !bdays || Boolean(bdays.get(m.id)?.birthday) || bdays.get(m.id)?.word_age != null;
+  // ageHint names the age a kid's words come from: the word age when set,
+  // else the real age.
+  const ageHint = (b) => (b?.word_age != null ? `word age ${b.word_age}` : b?.age != null ? `age ${b.age}` : '');
   const picks = store.members.map((m) => {
-    const ok = hasBirthday(m);
-    const age = bdays?.get(m.id)?.age;
+    const ok = hasAge(m);
     const b = h('button', {
       class: 'pick', type: 'button', disabled: !ok && !picked.has(m.id),
       attrs: { 'aria-pressed': String(picked.has(m.id)) },
     }, avatar(m, 's'), h('span', { text: m.name }),
-    h('span', { class: 'tiny muted', text: ok ? (age != null ? `age ${age}` : '') : 'needs a birthday' }),
+    h('span', { class: 'tiny muted', text: ok ? ageHint(bdays?.get(m.id)) : 'needs a birthday or word age' }),
     h('span', { class: 'pick-tick', text: '✓', attrs: { 'aria-hidden': 'true' } }));
     b.addEventListener('click', () => {
       if (picked.has(m.id)) picked.delete(m.id); else picked.add(m.id);
@@ -56,14 +58,14 @@ function wordOfTheDayTool(ctx, saved, bdays) {
     });
     return b;
   });
-  const missing = store.members.filter((m) => !hasBirthday(m));
+  const missing = store.members.filter((m) => !hasAge(m));
   const kidsErr = h('div', { class: 'field-error', attrs: { 'aria-live': 'polite' } });
   const kids = h('div', { class: 'field', attrs: { role: 'group', 'aria-label': 'Who gets a word' } },
     h('span', { class: 'field-label', text: 'Who gets a word' }),
     picks.length ? h('div', { class: 'pick-list' }, picks) : h('p', { class: 'muted', text: 'Add your kids in the Family tab first.' }),
     h('div', { class: 'tiny muted', text: 'Each kid gets their own daily quest with a word picked for their age.' }),
     missing.length > 0 && h('div', { class: 'tiny muted' },
-      `Add a birthday for ${missing.map((m) => m.name).join(', ')} in the `, h('a', { href: grownupsRoute('family'), text: 'Family tab' }), ' to include them.'),
+      `Add a birthday or word age for ${missing.map((m) => m.name).join(', ')} in the `, h('a', { href: grownupsRoute('family'), text: 'Family tab' }), ' to include them.'),
     kidsErr);
   kids.setError = (msg) => { kidsErr.textContent = msg || ''; };
 
