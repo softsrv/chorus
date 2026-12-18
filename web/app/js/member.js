@@ -36,6 +36,7 @@ export async function memberView(root, memberId) {
     pending: [],
     history: null,
     upcoming: [],
+    shown: new Map(), // quest id → the word Examine showed the kid (null: no word)
     stale: () => token !== viewToken || route().name !== 'm',
   };
 
@@ -131,18 +132,31 @@ export async function memberView(root, memberId) {
     }),
     done: (q, btn) => run(btn, async () => {
       // The server's quest, not the listed one: a grown-up may have changed
-      // its points since the list was read. A Word of the Day quest sends the
-      // word Examine showed (the listed one), so the server never records
-      // another; word_changed means a grown-up changed it meanwhile.
+      // its points since the list was read. A Word of the Day quest sends
+      // only the word Examine showed (v.shown), never the word of the quest
+      // the page last read: a poll can replace that without showing it. If
+      // Examine has not shown this quest's current word, Done shows it first
+      // and sends nothing; word_changed means a grown-up changed it after.
+      let word = null;
+      if (q.word_of_the_day) {
+        const held = v.quests.find((x) => x.id === q.id) || q;
+        const shown = v.shown.get(q.id);
+        if (shown === undefined || shown !== (held.word?.word ?? null)) {
+          if (shown !== undefined) toast(WORD_CHANGED_TEXT, 'error');
+          showWord(held);
+          return;
+        }
+        word = shown;
+      }
       let updated;
       try {
-        updated = await api('POST', `/households/${hid}/quests/${q.id}/done`, { ...memberBody(member.id), word: q.word?.word ?? null });
+        updated = await api('POST', `/households/${hid}/quests/${q.id}/done`, { ...memberBody(member.id), word });
       } catch (err) {
         if (!(err instanceof ApiError) || err.code !== 'word_changed') throw err;
         toast(questErrorText(err), 'error');
         await reload();
         const fresh = v.quests.find((x) => x.id === q.id);
-        if (fresh && !v.stale()) wordSheet(fresh, `theme-${look(v.member).color}`);
+        if (fresh && !v.stale()) showWord(fresh);
         return;
       }
       const [icon, title] = cheer();
@@ -177,8 +191,15 @@ export async function memberView(root, memberId) {
       draw();
     }),
     switchMember: () => go(ROUTES.home),
-    examine: (q) => wordSheet(q, `theme-${look(v.member).color}`),
+    examine: (q) => showWord(q),
   };
+
+  // showWord opens Examine on a quest's word and records it as the word the
+  // kid was shown: the only word Done may send for that quest.
+  function showWord(q) {
+    v.shown.set(q.id, q.word?.word ?? null);
+    wordSheet(q, `theme-${look(v.member).color}`);
+  }
 
   draw();
   pollTimer = setInterval(() => {
@@ -187,13 +208,15 @@ export async function memberView(root, memberId) {
   }, POLL_MS);
 }
 
+const WORD_CHANGED_TEXT = 'Your word changed! Here’s your new word.';
+
 function questErrorText(err) {
   if (err instanceof ApiError) {
     if (err.code === 'quest_taken') return 'Oops! Someone grabbed that one first.';
     if (err.code === 'age_restricted') return 'That quest is for a different age.';
     if (err.code === 'already_participant') return 'They’re already on this quest!';
     if (err.code === 'wrong_pin') return 'That secret code didn’t match.';
-    if (err.code === 'word_changed') return 'Your word changed! Here’s your new word.';
+    if (err.code === 'word_changed') return WORD_CHANGED_TEXT;
     if (err.status === 404) return 'That quest’s day is over. It’s back in the pool.';
   }
   return errorText(err);
@@ -348,9 +371,8 @@ function questNotes(q) {
 }
 
 // wordSheet is the Examine card of a Word of the Day quest: today's word, its
-// part of speech and meaning, set out like a dictionary entry. The word
-// comes from the quest the page last read, so it is the word the server
-// will copy when the kid marks the quest done.
+// part of speech and meaning, set out like a dictionary entry. Open it only
+// through showWord, which records the word shown as the one Done may send.
 function wordSheet(q, theme) {
   const w = q.word;
   const body = w
