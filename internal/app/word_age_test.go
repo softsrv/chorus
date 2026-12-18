@@ -36,3 +36,30 @@ func TestValidateWordOfTheDayAge(t *testing.T) {
 		}
 	}
 }
+
+// TestWordChanged covers every form of the mark-done word check: no word sent
+// (an older client) is never refused, whatever the kid's word now; a word
+// sent is refused unless it is exactly the kid's word now, including when the
+// kid now has no word.
+func TestWordChanged(t *testing.T) {
+	ptr := func(s string) *string { return &s }
+	cases := []struct {
+		name    string
+		shown   string
+		current *string
+		want    bool
+	}{
+		{"none sent, word now", "", ptr("brave"), false},
+		{"none sent, no word now", "", nil, false},
+		{"same word", "brave", ptr("brave"), false},
+		{"other word", "brave", ptr("meticulous"), true},
+		{"case differs", "brave", ptr("Brave"), true},
+		{"word sent, no word now", "brave", nil, true},
+		{"word sent, empty word now", "brave", ptr(""), true},
+	}
+	for _, tc := range cases {
+		if got := wordChanged(tc.shown, tc.current); got != tc.want {
+			t.Errorf("%s: wordChanged(%q, %v) = %v, want %v", tc.name, tc.shown, tc.current, got, tc.want)
+		}
+	}
+}

@@ -120,7 +120,7 @@ var requiredDecls = slices.Concat([]requiredDecl{
 	d("POST "+routeBase+"/quests/from-library", "library quest", map[string]expect{"library_id": r422("library_id")}),
 	d("POST "+questBase+"/accept", "available quest", map[string]expect{"member_id": r422("member_id"), "pin": acc()}),
 	d("POST "+questBase+"/abandon", "accepted quest", map[string]expect{"member_id": r422("member_id"), "pin": acc()}),
-	d("POST "+questBase+"/done", "accepted quest", map[string]expect{"member_id": r422("member_id"), "pin": acc()}),
+	d("POST "+questBase+"/done", "accepted quest", map[string]expect{"member_id": r422("member_id"), "pin": acc(), "word": acc()}),
 	d("POST "+questBase+"/share", "shareable accepted quest", map[string]expect{
 		"member_id": r422("member_id"), "pin": acc(), "target_member_id": r422("target_member_id"), "target_pin": acc()}),
 	d("POST "+routeBase+"/rewards", "signed in", map[string]expect{"description": r422("description"), "cost": r422("cost")}),

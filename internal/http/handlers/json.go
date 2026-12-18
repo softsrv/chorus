@@ -151,6 +151,8 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 		respond.Error(r.Context(), w, http.StatusConflict, "not_for_member", "This quest is just for another family member.")
 	case errors.Is(err, app.ErrWordOfTheDayQuest):
 		respond.Error(r.Context(), w, http.StatusConflict, "word_of_the_day_quest", "Word of the Day quests are changed in Educational tools.")
+	case errors.Is(err, app.ErrWordChanged):
+		respond.Error(r.Context(), w, http.StatusConflict, "word_changed", "Today's word has changed. Have a look at the new word.")
 	default:
 		slog.LogAttrs(r.Context(), slog.LevelError, "unhandled error",
 			slog.String("method", r.Method),

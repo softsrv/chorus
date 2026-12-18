@@ -264,3 +264,24 @@ func TestParseJSONRecordsDecodedType(t *testing.T) {
 		}
 	})
 }
+
+// TestWriteError_WordChanged pins the answer to a Word of the Day mark done
+// whose word changed since the kid's page read it: 409 word_changed.
+func TestWriteError_WordChanged(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodPost, "/test", nil)
+	rr := httptest.NewRecorder()
+
+	writeError(rr, req, fmt.Errorf("mark done: %w", app.ErrWordChanged))
+
+	if rr.Code != http.StatusConflict {
+		t.Errorf("status: got %d, want %d", rr.Code, http.StatusConflict)
+	}
+	var body respond.ErrorBody
+	if err := json.NewDecoder(rr.Body).Decode(&body); err != nil {
+		t.Fatalf("decode error body: %v", err)
+	}
+	if body.Error.Code != "word_changed" {
+		t.Errorf("code: got %q, want word_changed", body.Error.Code)
+	}
+}

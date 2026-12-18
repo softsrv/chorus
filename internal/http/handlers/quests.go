@@ -286,6 +286,15 @@ type questActionRequest struct {
 	PIN      *string   `json:"pin"`
 }
 
+// doneRequest is the body of a mark done: a quest action plus, on a Word of
+// the Day quest, the word the kid was shown. word absent or null (a client
+// that shows none, or predates it) is not checked.
+type doneRequest struct {
+	MemberID uuid.UUID `json:"member_id" contract:"required"`
+	PIN      *string   `json:"pin"`
+	Word     *string   `json:"word"`
+}
+
 // decodeQuestAction reads a strict questActionRequest; a missing member_id
 // is a 422 on that field.
 func decodeQuestAction(w http.ResponseWriter, r *http.Request) (app.MemberAction, bool) {
@@ -323,8 +332,8 @@ func (h *QuestHandler) Accept(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(r.Context(), w, http.StatusOK, toQuest(quest))
 }
 
-// memberAction runs one of the acting member's quest actions (abandon, mark
-// done) and answers the quest.
+// memberAction runs one of the acting member's quest actions (abandon) and
+// answers the quest.
 func (h *QuestHandler) memberAction(w http.ResponseWriter, r *http.Request,
 	do func(ctx context.Context, userID, householdID, questID uuid.UUID, act app.MemberAction) (app.QuestView, error)) {
 	hid, qid, ok := parseQuestIDs(w, r)
@@ -351,9 +360,34 @@ func (h *QuestHandler) Abandon(w http.ResponseWriter, r *http.Request) {
 
 // MarkDone marks the acting member's quest done: the quest is released and
 // rests until its cooldown ends, and a completion waits for approval:
-// {"member_id": "...", "pin": "1234"}.
+// {"member_id": "...", "pin": "1234", "word": "brave"}. A Word of the Day
+// quest whose word is no longer the one sent is 409 word_changed.
 func (h *QuestHandler) MarkDone(w http.ResponseWriter, r *http.Request) {
-	h.memberAction(w, r, h.svc.MarkDone)
+	hid, qid, ok := parseQuestIDs(w, r)
+	if !ok {
+		return
+	}
+	var req doneRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.MemberID == uuid.Nil {
+		writeError(w, r, &app.ValidationError{Fields: map[string]string{"member_id": "is required"}})
+		return
+	}
+	act := app.MemberAction{MemberID: req.MemberID}
+	if req.PIN != nil {
+		act.PIN = *req.PIN
+	}
+	if req.Word != nil {
+		act.Word = *req.Word
+	}
+	quest, err := h.svc.MarkDone(r.Context(), currentUser(r), hid, qid, act)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	respond.JSON(r.Context(), w, http.StatusOK, toQuest(quest))
 }
 
 // shareRequest is the body of a share: the sharing member and their PIN, and

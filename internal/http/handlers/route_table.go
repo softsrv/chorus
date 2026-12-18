@@ -82,7 +82,7 @@ var APIRoutes = []RouteTypes{
 	{"DELETE /api/v1/households/{householdID}/quests/{questID}", nil, nil},
 	{"POST /api/v1/households/{householdID}/quests/{questID}/accept", typeFor[questActionRequest](), typeFor[questJSON]()},
 	{"POST /api/v1/households/{householdID}/quests/{questID}/abandon", typeFor[questActionRequest](), typeFor[questJSON]()},
-	{"POST /api/v1/households/{householdID}/quests/{questID}/done", typeFor[questActionRequest](), typeFor[questJSON]()},
+	{"POST /api/v1/households/{householdID}/quests/{questID}/done", typeFor[doneRequest](), typeFor[questJSON]()},
 	{"POST /api/v1/households/{householdID}/quests/{questID}/share", typeFor[shareRequest](), typeFor[questJSON]()},
 	{"POST /api/v1/households/{householdID}/quest-completions/{completionID}/approve", typeFor[emptyBody](), typeFor[approveResponse]()},
 	{"POST /api/v1/households/{householdID}/quest-completions/{completionID}/reject", typeFor[emptyBody](), typeFor[completionResponse]()},

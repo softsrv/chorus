@@ -15,10 +15,24 @@ import (
 )
 
 // MemberAction names the family member taking a quest action and the PIN
-// that proves it. PIN is empty when the member has none.
+// that proves it. PIN is empty when the member has none. Word is read only by
+// MarkDone: the Word of the Day word the kid was shown, empty when the client
+// sent none.
 type MemberAction struct {
 	MemberID uuid.UUID
 	PIN      string
+	Word     string
+}
+
+// wordChanged reports whether a Word of the Day completion would copy a word
+// other than the one the kid was shown. shown is empty when the client sent
+// no word (an older client): nothing to compare, so it never refuses.
+// current is the kid's word now, nil when they have none.
+func wordChanged(shown string, current *string) bool {
+	if shown == "" {
+		return false
+	}
+	return current == nil || *current != shown
 }
 
 // QuestAvailable reports whether a quest is in the pool: nobody holds it and
@@ -365,6 +379,9 @@ func memberLockOrder(a, b uuid.UUID) []uuid.UUID {
 // the member is not on, a quest whose claim day has ended (claim_expires_at
 // at or before now, even before the expiry sweep has released it), or a
 // member removed meanwhile, is ErrNotFound: no completion, no streak step.
+// A Word of the Day quest marked done with the word the kid was shown
+// (act.Word) whose word has changed since is ErrWordChanged, and nothing is
+// written; with no word sent the copied word is not checked.
 //
 // The member locks come first, in id order, because FamilyService.Remove
 // takes a member's lock before it releases that member's quests and
@@ -397,10 +414,35 @@ func (s *QuestService) MarkDone(ctx context.Context, userID, householdID, questI
 	if err != nil {
 		return QuestView{}, err
 	}
+	if row.WordOfTheDay && act.Word != "" {
+		if err := checkShownWord(ctx, qtx, householdID, questID, act.Word); err != nil {
+			return QuestView{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return QuestView{}, fmt.Errorf("commit: %w", err)
 	}
 	return s.view(ctx, db.HouseholdQuest(row))
+}
+
+// checkShownWord reads the kid's word in the mark-done transaction, after
+// MarkQuestDone: the same NOW() and, under the member's row lock, the same
+// word age and birthday, so it is the word the completion copied. A word
+// other than the one shown is ErrWordChanged, and the caller's rollback
+// discards the completion.
+func checkShownWord(ctx context.Context, qtx *db.Queries, householdID, questID uuid.UUID, shown string) error {
+	rows, err := qtx.ListWordsOfTheDay(ctx, db.ListWordsOfTheDayParams{HouseholdID: householdID, QuestIds: []uuid.UUID{questID}})
+	if err != nil {
+		return fmt.Errorf("list words of the day: %w", err)
+	}
+	var current *string
+	if len(rows) > 0 {
+		current = &rows[0].Word
+	}
+	if wordChanged(shown, current) {
+		return ErrWordChanged
+	}
+	return nil
 }
 
 // verifyActingMember checks the user belongs to the household and that the

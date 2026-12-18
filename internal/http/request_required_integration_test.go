@@ -303,7 +303,12 @@ func requiredSetups() map[string]func(*testing.T) probe {
 			if accepted {
 				h.s.expect(http.StatusOK, "POST", h.hp+"/quests/"+q.String()+"/accept", h.tok.AccessToken, map[string]any{"member_id": kid}, nil)
 			}
-			return h.probe("POST", "/quests/"+q.String()+"/"+verb, map[string]any{"member_id": kid, "pin": nil})
+			body := map[string]any{"member_id": kid, "pin": nil}
+			if verb == "done" {
+				// An ordinary quest: the shown word is not checked.
+				body["word"] = nil
+			}
+			return h.probe("POST", "/quests/"+q.String()+"/"+verb, body)
 		}
 	}
 	qb := rb + "/quests/{questID}"

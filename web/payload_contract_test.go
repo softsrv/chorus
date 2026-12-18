@@ -471,7 +471,7 @@ var browserPayloadUnresolvedBodies = []browserPayloadException{
 	{"app/js/grownups.js", "admin('POST', hpath('/rewards'), body)", 0, "reward " + bodyFromForm},
 	{"app/js/tools.js", "ctx.admin('PUT', ctx.hpath('/word-of-the-day'), body)", 0, "word of the day " + bodyFromForm},
 	{"app/js/member.js", "api('POST', `/households/${hid}/quests/${q.id}/accept`, memberBody(member.id))", 0, "accept " + bodyFromHelper},
-	{"app/js/member.js", "api('POST', `/households/${hid}/quests/${q.id}/done`, memberBody(member.id))", 0, "done " + bodyFromHelper},
+	{"app/js/member.js", "api('POST', `/households/${hid}/quests/${q.id}/done`, { ...memberBody(member.id), word: q.word?.word ?? null })", 0, "done spreads " + bodyFromHelper + ", plus the word Examine showed"},
 	{"app/js/member.js", "api('POST', `/households/${hid}/quests/${q.id}/abandon`, memberBody(member.id))", 0, "abandon " + bodyFromHelper},
 	{"app/js/member.js", "api('POST', `/households/${hid}/quests/${q.id}/share`, { ...memberBody(member.id), target_member_id: target.id, target_pin: targetPin })", 0, "share spreads " + bodyFromHelper},
 	{"app/js/member.js", "api('POST', `/households/${hid}/rewards/${r.id}/redeem`, memberBody(member.id))", 0, "redeem " + bodyFromHelper},

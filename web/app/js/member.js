@@ -131,8 +131,20 @@ export async function memberView(root, memberId) {
     }),
     done: (q, btn) => run(btn, async () => {
       // The server's quest, not the listed one: a grown-up may have changed
-      // its points since the list was read.
-      const updated = await api('POST', `/households/${hid}/quests/${q.id}/done`, memberBody(member.id));
+      // its points since the list was read. A Word of the Day quest sends the
+      // word Examine showed (the listed one), so the server never records
+      // another; word_changed means a grown-up changed it meanwhile.
+      let updated;
+      try {
+        updated = await api('POST', `/households/${hid}/quests/${q.id}/done`, { ...memberBody(member.id), word: q.word?.word ?? null });
+      } catch (err) {
+        if (!(err instanceof ApiError) || err.code !== 'word_changed') throw err;
+        toast(questErrorText(err), 'error');
+        await reload();
+        const fresh = v.quests.find((x) => x.id === q.id);
+        if (fresh && !v.stale()) wordSheet(fresh, `theme-${look(v.member).color}`);
+        return;
+      }
       const [icon, title] = cheer();
       const stars = memberStars(updated, v.member)?.points || 0;
       celebrate({ icon, title, text: stars > 0 ? `${plural(stars, 'star')} on the way once a grown-up checks!` : 'A grown-up will check it soon.', theme: `theme-${look(v.member).color}` });
@@ -181,6 +193,7 @@ function questErrorText(err) {
     if (err.code === 'age_restricted') return 'That quest is for a different age.';
     if (err.code === 'already_participant') return 'They’re already on this quest!';
     if (err.code === 'wrong_pin') return 'That secret code didn’t match.';
+    if (err.code === 'word_changed') return 'Your word changed! Here’s your new word.';
     if (err.status === 404) return 'That quest’s day is over. It’s back in the pool.';
   }
   return errorText(err);
