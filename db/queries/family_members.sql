@@ -50,7 +50,7 @@ WHERE m.household_id = sqlc.arg(household_id) AND m.id = sqlc.arg(id)
 RETURNING m.id, m.birthday, COALESCE(quest_member_age(m.birthday, h.timezone), 0)::int AS age, m.word_age;
 
 -- name: SetFamilyMemberWordAge :one
--- Sets a member's word of the day age (5 to 18, the column's CHECK), or clears
+-- Sets a member's word of the day age, 5 to 18 by the column's CHECK, or clears
 -- it with NULL. It writes only word_age: the birthday and the real age
 -- (quest_member_age, read back here as in SetFamilyMemberBirthday) are not
 -- touched. A member id of another household matches no row.

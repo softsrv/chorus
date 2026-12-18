@@ -678,7 +678,7 @@ type Querier interface {
 	// another household matches no row.
 	SetFamilyMemberBirthday(ctx context.Context, arg SetFamilyMemberBirthdayParams) (SetFamilyMemberBirthdayRow, error)
 	SetFamilyMemberPin(ctx context.Context, arg SetFamilyMemberPinParams) (FamilyMember, error)
-	// Sets a member's word of the day age (5 to 18, the column's CHECK), or clears
+	// Sets a member's word of the day age, 5 to 18 by the column's CHECK, or clears
 	// it with NULL. It writes only word_age: the birthday and the real age
 	// (quest_member_age, read back here as in SetFamilyMemberBirthday) are not
 	// touched. A member id of another household matches no row.

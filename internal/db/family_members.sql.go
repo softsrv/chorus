@@ -468,7 +468,7 @@ type SetFamilyMemberWordAgeRow struct {
 	WordAge  pgtype.Int4 `json:"word_age"`
 }
 
-// Sets a member's word of the day age (5 to 18, the column's CHECK), or clears
+// Sets a member's word of the day age, 5 to 18 by the column's CHECK, or clears
 // it with NULL. It writes only word_age: the birthday and the real age
 // (quest_member_age, read back here as in SetFamilyMemberBirthday) are not
 // touched. A member id of another household matches no row.
