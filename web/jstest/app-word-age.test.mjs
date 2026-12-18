@@ -31,6 +31,7 @@ async function openFamily({ wordAge = null, birthdays, putWordAge } = {}) {
     [`GET ${hp}/family-members/birthdays`]: birthdays || (() => [200, { items: [{ member_id: FAMILY_MEMBER.id, birthday: '2018-03-04', age: 8, word_age: wordAge }] }]),
     [`PUT ${hp}/family-members/m-1/birthday`]: (req) => [200, { member_id: 'm-1', birthday: req.body.birthday, age: req.body.birthday ? 8 : null, word_age: wordAge }],
     [`PUT ${hp}/family-members/m-1/word-age`]: putWordAge || ((req) => [200, { member_id: 'm-1', birthday: '2018-03-04', age: 8, word_age: req.body.word_age }]),
+    [`PUT ${hp}/family-members/m-1`]: (req) => [200, { ...FAMILY_MEMBER, name: req.body.name }],
     [`POST ${hp}/family-members`]: (req) => [201, { ...FAMILY_MEMBER, id: 'm-new', name: req.body.name, points: 0 }],
   });
   await bootFamilyApp('#/grownups/family');
@@ -194,9 +195,10 @@ test('when birthdays cannot load, the word age field is absent and nothing is se
   assert.equal(writes(calls).length, 0);
 });
 
-test('after a partial save, restoring the original birthday on the open sheet is sent again', async () => {
-  // Birthday cleared, then the word age clear fails (422): the birthday write
-  // already took, so the sheet's baseline is now "no birthday".
+test('after a partial save, restoring the original name and birthday on the open sheet sends both again', async () => {
+  // Renamed and birthday cleared, then the word age clear fails (422): the
+  // rename and birthday writes already took, so the sheet's record of what the
+  // server holds is now name "Bo" and no birthday.
   let failClear = true;
   const { calls, s } = await openEdit({
     wordAge: 8,
@@ -204,23 +206,30 @@ test('after a partial save, restoring the original birthday on the open sheet is
       ? [422, { error: { code: 'validation_failed', message: 'Check the fields.', fields: { word_age: 'needs a birthday or a word age' } } }]
       : [200, { member_id: 'm-1', birthday: '2018-03-04', age: 8, word_age: null }]),
   });
+  const nameBox = field(s, 'Name').querySelector('input');
   const birthdayBox = field(s, BIRTHDAY).querySelector('input');
+  nameBox.value = 'Bo';
   birthdayBox.value = '';
   boxOf(s).value = '';
   await submit(s.querySelector('form'));
   assert.deepEqual(writes(calls).map((c) => [c.method, c.path.split('/').at(-1), c.body]), [
+    ['PUT', 'm-1', { name: 'Bo' }],
     ['PUT', 'birthday', { birthday: null }],
     ['PUT', 'word-age', { word_age: null }],
   ]);
   assert.ok(s.open, 'the sheet stays open after the failed clear');
 
-  // Retype the original birthday and word age; the word age is unchanged from
-  // what the server holds, the birthday is not.
+  // Retype the original name, birthday and word age; the word age is unchanged
+  // from what the server holds, the name and birthday are not.
   failClear = false;
   calls.length = 0;
+  nameBox.value = FAMILY_MEMBER.name;
   birthdayBox.value = '2018-03-04';
   boxOf(s).value = '8';
   await submit(s.querySelector('form'));
-  assert.deepEqual(writes(calls).map((c) => [c.method, c.path.split('/').at(-1), c.body]), [['PUT', 'birthday', { birthday: '2018-03-04' }]]);
+  assert.deepEqual(writes(calls).map((c) => [c.method, c.path.split('/').at(-1), c.body]), [
+    ['PUT', 'm-1', { name: FAMILY_MEMBER.name }],
+    ['PUT', 'birthday', { birthday: '2018-03-04' }],
+  ]);
   assert.ok(!s.open, 'the sheet closes once everything saved');
 });

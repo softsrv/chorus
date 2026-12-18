@@ -392,7 +392,7 @@ function memberSheet(m, ctx, bday) {
   const today = localToday(store.household?.timezone);
   const bdayIn = input({ type: 'date', value: bday?.birthday || '', max: today });
   const birthday = (!m || bday) && field('Birthday (optional)', bdayIn, 'Lets you make quests for certain ages, and older kids earn more stars. Only grown-ups see it.');
-  const wordAge = wordAgeField(m, bday); let accepted = bday?.birthday ?? null; // last birthday the server took
+  const accepted = { name: m?.name, birthday: bday?.birthday ?? null, word_age: bday?.word_age ?? null }, wordAge = wordAgeField(m, bday, accepted); // what the server holds; each write advances its field
   const pin = field(m ? 'New secret code (optional)' : 'Secret code (optional)', pinInput(), m?.has_pin ? 'Leave empty to keep the current code.' : `${LIMITS.PIN_DIGITS} digits. Kids type it to open their page.`);
   const removePin = m?.has_pin ? h('label', { class: 'check' }, h('input', { type: 'checkbox' }), 'Remove the secret code') : null;
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: m ? 'Save' : 'Add to family' });
@@ -405,7 +405,7 @@ function memberSheet(m, ctx, bday) {
     const n = goTrim(name.querySelector('input').value);
     const p = pin.querySelector('input').value.trim();
     const bd = birthday ? bdayIn.value : '';
-    const problem = (!m || n !== m.name) && textProblem(n, LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES, 'Please add a name.');
+    const problem = (!m || n !== accepted.name) && textProblem(n, LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES, 'Please add a name.');
     if (problem) { name.setError(problem); return; }
     if (birthday && bdayIn.validity?.badInput) { birthday.setError('Pick a full date.'); return; }
     if (bd > today) { birthday.setError('A birthday can’t be in the future.'); return; }
@@ -423,9 +423,9 @@ function memberSheet(m, ctx, bday) {
           toast(`${n} was added, but the birthday didn’t save. Tap Edit to try again. ${errorText(err)}`, 'error');
         }
       } else {
-        if (n !== m.name) await admin('PUT', hpath(`/family-members/${m.id}`), { name: n });
+        if (n !== accepted.name) { await admin('PUT', hpath(`/family-members/${m.id}`), { name: n }); accepted.name = n; }
         await wordAge?.save('set', putWordAge);
-        if (birthday && (bd || null) !== accepted) { await admin('PUT', hpath(`/family-members/${m.id}/birthday`), { birthday: bd || null }); accepted = bd || null; }
+        if (birthday && (bd || null) !== accepted.birthday) { await admin('PUT', hpath(`/family-members/${m.id}/birthday`), { birthday: bd || null }); accepted.birthday = bd || null; }
         await wordAge?.save('clear', putWordAge);
         if (removePin?.querySelector('input').checked) await admin('DELETE', hpath(`/family-members/${m.id}/pin`));
         else if (p) await admin('PUT', hpath(`/family-members/${m.id}/pin`), { pin: p });

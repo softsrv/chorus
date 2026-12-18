@@ -23,7 +23,7 @@ var formLimitSites = map[string][]formLimitSite{
 		{"function authView/function send", "display_name submit", "const nameMsg = isSignup && textProblem(displayName, @LIMITS.MIN_DISPLAY_NAME_RUNES, LIMITS.MAX_DISPLAY_NAME_RUNES@,"},
 	},
 	"app/js/grownups.js": {
-		{"function memberSheet/function send", "name add/rename", "const problem = (!m || n !== m.name) && textProblem(n, @LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES@,"},
+		{"function memberSheet/function send", "name add/rename", "const problem = (!m || n !== accepted.name) && textProblem(n, @LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES@,"},
 		{"function settingsTab", "household name submit", "busy(saveHh, async () => { const n = goTrim(name.querySelector('input').value); const problem = textProblem(n, @LIMITS.MIN_HOUSEHOLD_NAME_RUNES, LIMITS.MAX_HOUSEHOLD_NAME_RUNES@,"},
 		{"function comboSheet/function send", "name submit", "const problem = textProblem(n, @LIMITS.MIN_COMBO_NAME_RUNES, LIMITS.MAX_COMBO_NAME_RUNES@,"},
 		{"function comboSheet", "bonus min", "const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_COMBO_BONUS_POINTS@,"},
