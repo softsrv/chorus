@@ -57,6 +57,14 @@ var formLimitSites = map[string][]formLimitSite{
 		{"function vacationSheet/function send", "start max submit", "if (startIn.value > @addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)@) { start.setError("},
 		{"function vacationSheet/function send", "duration max submit", "if (tripDays(startIn.value, endIn.value) > @LIMITS.MAX_VACATION_DAYS@) { end.setError("},
 	},
+	"app/js/word-age.js": {
+		{"function wordAgeField", "word age min", "const box = input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_WORD_OF_THE_DAY_AGE@,"},
+		{"function wordAgeField", "word age max", "min: LIMITS.MIN_WORD_OF_THE_DAY_AGE, max: @LIMITS.MAX_WORD_OF_THE_DAY_AGE@,"},
+		{"function wordAgeField", "word age help", "const el = field('Word of the Day age (optional)', box, @`Daily words are picked for this age, from ${LIMITS.MIN_WORD_OF_THE_DAY_AGE} to ${LIMITS.MAX_WORD_OF_THE_DAY_AGE}. Leave empty to use their birthday. Their real age and stars don’t change.`@);"},
+		{"function wordAgeField", "word age message", "const message = @`Use a whole number from ${LIMITS.MIN_WORD_OF_THE_DAY_AGE} to ${LIMITS.MAX_WORD_OF_THE_DAY_AGE}, or leave it empty.`@;"},
+		{"function wordAgeField/check", "word age range submit", "Number.isInteger(n) && n >= @LIMITS.MIN_WORD_OF_THE_DAY_AGE@ && n <= LIMITS.MAX_WORD_OF_THE_DAY_AGE"},
+		{"function wordAgeField/check", "word age max submit", "n >= LIMITS.MIN_WORD_OF_THE_DAY_AGE && n <= @LIMITS.MAX_WORD_OF_THE_DAY_AGE@"},
+	},
 	"app/js/tools.js": {
 		{"function wordOfTheDayTool", "points min", "const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_WORD_OF_THE_DAY_POINTS@,"},
 		{"function wordOfTheDayTool", "streak min", "const streak = field('Streak bonus', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS@,"},
@@ -223,7 +231,7 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 	for _, site := range formLengthExceptions[file] {
 		check(site, false, true)
 	}
-	if len(formLimitSites[file]) > 0 || file == "app/js/ui.js" || file == "app/js/member.js" {
+	if len(formLimitSites[file]) > 0 || file == "app/js/ui.js" || file == "app/js/member.js" || file == "app/js/pin-input.js" {
 		checkFormLimitImport(text, "LIMITS", "./contract.gen.js", func(i int) bool {
 			if i+2 >= len(text) || text[i+1] != "." {
 				return false
@@ -319,6 +327,7 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 	limits := readBrowserFormLimits(t)
 	grownups := readApp(t, "js/grownups.js")
 	tools := readApp(t, "js/tools.js")
+	wordAge := readApp(t, "js/word-age.js")
 	dev := readStatic(t, "js/family.js")
 	generatedHint := func(name string) string {
 		t.Helper()
@@ -346,6 +355,9 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 		{"inline Bonus stars help", "app/js/grownups.js", grownups, "}), AGE_COMBO_BONUS_HINT);", "}), " + comboHintLiteral + ");", "Bonus stars help: expected AGE_COMBO_BONUS_HINT"},
 		{"local Bonus stars help shadows import", "app/js/grownups.js", grownups, "function comboSheet(c, quests, ctx) {", "function comboSheet(c, quests, ctx) {\n  const AGE_COMBO_BONUS_HINT = " + comboHintLiteral + ";", "unexpected AGE_COMBO_BONUS_HINT binding"},
 		{"local Bonus stars help replaces import", "app/js/grownups.js", grownups, "import { AGE_COMBO_BONUS_HINT } from './contract.gen.js';", "const AGE_COMBO_BONUS_HINT = " + comboHintLiteral + ";", "expected named import of AGE_COMBO_BONUS_HINT"},
+		{"word age min literal", "app/js/word-age.js", wordAge, "min: LIMITS.MIN_WORD_OF_THE_DAY_AGE, max", "min: " + strconv.Itoa(limits["MIN_WORD_OF_THE_DAY_AGE"]) + ", max", "word age min: expected LIMITS.MIN_WORD_OF_THE_DAY_AGE"},
+		{"word age max literal", "app/js/word-age.js", wordAge, "max: LIMITS.MAX_WORD_OF_THE_DAY_AGE,", "max: " + strconv.Itoa(limits["MAX_WORD_OF_THE_DAY_AGE"]) + ",", "word age max: expected LIMITS.MAX_WORD_OF_THE_DAY_AGE"},
+		{"word age submit literal", "app/js/word-age.js", wordAge, "n <= LIMITS.MAX_WORD_OF_THE_DAY_AGE", "n <= " + strconv.Itoa(limits["MAX_WORD_OF_THE_DAY_AGE"]), "word age max submit: expected LIMITS.MAX_WORD_OF_THE_DAY_AGE"},
 		{"wrong equal-valued key", "app/js/tools.js", tools, "min: LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS", "min: LIMITS.MIN_WORD_OF_THE_DAY_POINTS", "streak min: expected LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS"},
 		{"vacation lead render literal", "app/js/grownups.js", grownups, "max: addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)", "max: addDays(today, " + strconv.Itoa(limits["MAX_VACATION_LEAD_DAYS"]) + ")", "start max:"},
 		{"vacation lead submit literal", "app/js/grownups.js", grownups, "startIn.value > addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)", "startIn.value > addDays(today, " + strconv.Itoa(limits["MAX_VACATION_LEAD_DAYS"]) + ")", "start max submit:"},

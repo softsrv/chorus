@@ -29,17 +29,19 @@ var authLimitChecks = map[string][]struct {
 		{formLimitSite{"function resetView/function send", "reset submit", "const passwordMsg = @passwordProblem(secret, minimum)@;"}, "localPasswordProblem(secret, 8)"},
 	},
 	"app/js/grownups.js": {
-		{formLimitSite{"", "PIN pattern width", "const pinPattern = @`[0-9]{${LIMITS.PIN_DIGITS}}`@;"}, "'[0-9]{%pin%}'"},
-		{formLimitSite{"", "PIN validator", "const validPin = (value) => @new RegExp(`^(?:${pinPattern})$`).test(value)@;"}, `/^\d{%pin%}$/.test(value)`},
-		{formLimitSite{"", "PIN input max", "autocomplete: 'off', maxLength: @LIMITS.PIN_DIGITS@, pattern: pinPattern"}, "%pin%"},
-		{formLimitSite{"", "PIN input pattern", "maxLength: LIMITS.PIN_DIGITS, pattern: @pinPattern@, placeholder:"}, "'[0-9]{%pin%}'"},
-		{formLimitSite{"", "PIN placeholder", "pattern: pinPattern, placeholder: @'•'.repeat(LIMITS.PIN_DIGITS)@,"}, "'••••'"},
 		{formLimitSite{"function familyTab", "empty family PIN copy", "'No one here yet', @`Add each kid with a name and an optional ${LIMITS.PIN_DIGITS}-digit secret code.`@,"}, "'Add each kid with a name and an optional %pin%-digit secret code.'"},
 		{formLimitSite{"function memberSheet", "member PIN help", "'Leave empty to keep the current code.' : @`${LIMITS.PIN_DIGITS} digits. Kids type it to open their page.`@);"}, "'%pin% digits. Kids type it to open their page.'"},
 		{formLimitSite{"function memberSheet/function send", "member PIN check", "if (p && !@validPin(p)@) { pin.setError("}, `/^\d{%pin%}$/.test(p)`},
 		{formLimitSite{"function memberSheet/function send", "member PIN error", "if (p && !validPin(p)) { pin.setError(@`Use exactly ${LIMITS.PIN_DIGITS} digits.`@);"}, "'Use exactly %pin% digits.'"},
 		{formLimitSite{"function settingsTab", "admin PIN check", "const p = newPin.querySelector('input').value.trim();\n      if (!@validPin(p)@) { newPin.setError("}, `/^\d{%pin%}$/.test(p)`},
 		{formLimitSite{"function settingsTab", "admin PIN error", "if (!validPin(p)) { newPin.setError(@`Use exactly ${LIMITS.PIN_DIGITS} digits.`@);"}, "'Use exactly %pin% digits.'"},
+	},
+	"app/js/pin-input.js": {
+		{formLimitSite{"", "PIN pattern width", "const pinPattern = @`[0-9]{${LIMITS.PIN_DIGITS}}`@;"}, "'[0-9]{%pin%}'"},
+		{formLimitSite{"", "PIN validator", "const validPin = (value) => @new RegExp(`^(?:${pinPattern})$`).test(value)@;"}, `/^\d{%pin%}$/.test(value)`},
+		{formLimitSite{"", "PIN input max", "autocomplete: 'off', maxLength: @LIMITS.PIN_DIGITS@, pattern: pinPattern"}, "%pin%"},
+		{formLimitSite{"", "PIN input pattern", "maxLength: LIMITS.PIN_DIGITS, pattern: @pinPattern@, placeholder:"}, "'[0-9]{%pin%}'"},
+		{formLimitSite{"", "PIN placeholder", "pattern: pinPattern, placeholder: @'•'.repeat(LIMITS.PIN_DIGITS)@,"}, "'••••'"},
 	},
 	"app/js/ui.js": {
 		{formLimitSite{"function pinPad", "keypad dots", "Array.from({ length: @LIMITS.PIN_DIGITS@ }, () => h('span'))"}, "%pin%"},
@@ -88,8 +90,10 @@ func checkAuthLimitBindings(file string, text []string, problem func(int, string
 				problem(i, "auth password inputs cannot use native length attributes")
 			}
 		}
-	case "app/js/grownups.js":
+	case "app/js/pin-input.js":
 		countName("pinPattern", 3)
+	case "app/js/grownups.js":
+		countName("pinPattern", 0)
 		countName("validPin", 3)
 	case "static/js/family.js":
 		importName("PIN_DIGITS", "./household.js", "}")
