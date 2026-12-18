@@ -60,7 +60,7 @@ beforeEach((t) => {
       return [201, v];
     },
     [`GET ${HP}/events`]: () => [200, { status: 'not_configured', items: [], members: [] }],
-    [`PUT ${HP}/family-members/m-maya/birthday`]: (q) => [200, { member_id: 'm-maya', birthday: q.body.birthday, age: 5 }],
+    [`PUT ${HP}/family-members/m-maya/birthday`]: (q) => [200, { member_id: 'm-maya', birthday: q.body.birthday, age: 5, word_age: null }],
     [`DELETE ${HP}/vacations/v1`]: () => { srv.vacations = srv.vacations.filter((v) => v.id !== 'v1'); return [204, null]; },
   });
   calls = installTypedFetch(t, routes);

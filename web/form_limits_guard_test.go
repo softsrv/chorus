@@ -23,7 +23,7 @@ var formLimitSites = map[string][]formLimitSite{
 		{"function authView/function send", "display_name submit", "const nameMsg = isSignup && textProblem(displayName, @LIMITS.MIN_DISPLAY_NAME_RUNES, LIMITS.MAX_DISPLAY_NAME_RUNES@,"},
 	},
 	"app/js/grownups.js": {
-		{"function memberSheet/function send", "name add/rename", "const problem = (!m || n !== m.name) && textProblem(n, @LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES@,"},
+		{"function memberSheet/function send", "name add/rename", "const problem = (!m || n !== accepted.name) && textProblem(n, @LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES@,"},
 		{"function settingsTab", "household name submit", "busy(saveHh, async () => { const n = goTrim(name.querySelector('input').value); const problem = textProblem(n, @LIMITS.MIN_HOUSEHOLD_NAME_RUNES, LIMITS.MAX_HOUSEHOLD_NAME_RUNES@,"},
 		{"function comboSheet/function send", "name submit", "const problem = textProblem(n, @LIMITS.MIN_COMBO_NAME_RUNES, LIMITS.MAX_COMBO_NAME_RUNES@,"},
 		{"function comboSheet", "bonus min", "const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_COMBO_BONUS_POINTS@,"},
@@ -56,6 +56,14 @@ var formLimitSites = map[string][]formLimitSite{
 		{"function vacationSheet/function sync", "end max", "endIn.max = @addDays(startIn.value, LIMITS.MAX_VACATION_DAYS - 1)@;"},
 		{"function vacationSheet/function send", "start max submit", "if (startIn.value > @addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)@) { start.setError("},
 		{"function vacationSheet/function send", "duration max submit", "if (tripDays(startIn.value, endIn.value) > @LIMITS.MAX_VACATION_DAYS@) { end.setError("},
+	},
+	"app/js/word-age.js": {
+		{"function wordAgeField", "word age min", "const box = input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_WORD_OF_THE_DAY_AGE@,"},
+		{"function wordAgeField", "word age max", "min: LIMITS.MIN_WORD_OF_THE_DAY_AGE, max: @LIMITS.MAX_WORD_OF_THE_DAY_AGE@,"},
+		{"function wordAgeField", "word age help", "const el = field('Word of the Day age (optional)', box, @`Daily words are picked for this age, from ${LIMITS.MIN_WORD_OF_THE_DAY_AGE} to ${LIMITS.MAX_WORD_OF_THE_DAY_AGE}. Leave empty to use their birthday. Their real age and stars don’t change.`@);"},
+		{"function wordAgeField", "word age message", "const message = @`Use a whole number from ${LIMITS.MIN_WORD_OF_THE_DAY_AGE} to ${LIMITS.MAX_WORD_OF_THE_DAY_AGE}, or leave it empty.`@;"},
+		{"function wordAgeField/check", "word age range submit", "Number.isInteger(n) && n >= @LIMITS.MIN_WORD_OF_THE_DAY_AGE@ && n <= LIMITS.MAX_WORD_OF_THE_DAY_AGE"},
+		{"function wordAgeField/check", "word age max submit", "n >= LIMITS.MIN_WORD_OF_THE_DAY_AGE && n <= @LIMITS.MAX_WORD_OF_THE_DAY_AGE@"},
 	},
 	"app/js/tools.js": {
 		{"function wordOfTheDayTool", "points min", "const points = field('Stars', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_WORD_OF_THE_DAY_POINTS@,"},
@@ -223,7 +231,7 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 	for _, site := range formLengthExceptions[file] {
 		check(site, false, true)
 	}
-	if len(formLimitSites[file]) > 0 || file == "app/js/ui.js" || file == "app/js/member.js" {
+	if len(formLimitSites[file]) > 0 || file == "app/js/ui.js" || file == "app/js/member.js" || file == "app/js/pin-input.js" {
 		checkFormLimitImport(text, "LIMITS", "./contract.gen.js", func(i int) bool {
 			if i+2 >= len(text) || text[i+1] != "." {
 				return false
@@ -259,14 +267,21 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 // other than the exact named import or covered read/call would allow a local
 // declaration, parameter, destructuring alias, or reassignment to mask it.
 func checkFormLimitImport(text []string, name, module string, use func(int) bool, problem func(int, string)) {
-	pattern := formLimitTokens("import { " + name + " } from '" + module + "';")
+	checkFormLimitImportOf(text, []string{name}, name, module, use, problem)
+}
+
+// checkFormLimitImportOf is checkFormLimitImport for a name imported with
+// others in one statement, `import { names... } from 'module';`, exactly.
+func checkFormLimitImportOf(text, names []string, name, module string, use func(int) bool, problem func(int, string)) {
+	pattern := formLimitTokens("import { " + strings.Join(names, ", ") + " } from '" + module + "';")
 	start := uniqueFormLimitMatch(text, pattern)
-	if start < 0 {
+	at := slices.Index(names, name)
+	if start < 0 || at < 0 {
 		problem(0, "expected named import of "+name+" from "+module)
 		return
 	}
 	for i, word := range text {
-		if word == name && i != start+2 && ((i > 0 && text[i-1] == ".") || !use(i)) {
+		if word == name && i != start+2+2*at && ((i > 0 && text[i-1] == ".") || !use(i)) {
 			problem(i, "unexpected "+name+" binding or use; use the generated import directly")
 		}
 	}
@@ -319,6 +334,7 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 	limits := readBrowserFormLimits(t)
 	grownups := readApp(t, "js/grownups.js")
 	tools := readApp(t, "js/tools.js")
+	wordAge := readApp(t, "js/word-age.js")
 	dev := readStatic(t, "js/family.js")
 	generatedHint := func(name string) string {
 		t.Helper()
@@ -346,6 +362,9 @@ func TestBrowserFormLimitsRejectDrift(t *testing.T) {
 		{"inline Bonus stars help", "app/js/grownups.js", grownups, "}), AGE_COMBO_BONUS_HINT);", "}), " + comboHintLiteral + ");", "Bonus stars help: expected AGE_COMBO_BONUS_HINT"},
 		{"local Bonus stars help shadows import", "app/js/grownups.js", grownups, "function comboSheet(c, quests, ctx) {", "function comboSheet(c, quests, ctx) {\n  const AGE_COMBO_BONUS_HINT = " + comboHintLiteral + ";", "unexpected AGE_COMBO_BONUS_HINT binding"},
 		{"local Bonus stars help replaces import", "app/js/grownups.js", grownups, "import { AGE_COMBO_BONUS_HINT } from './contract.gen.js';", "const AGE_COMBO_BONUS_HINT = " + comboHintLiteral + ";", "expected named import of AGE_COMBO_BONUS_HINT"},
+		{"word age min literal", "app/js/word-age.js", wordAge, "min: LIMITS.MIN_WORD_OF_THE_DAY_AGE, max", "min: " + strconv.Itoa(limits["MIN_WORD_OF_THE_DAY_AGE"]) + ", max", "word age min: expected LIMITS.MIN_WORD_OF_THE_DAY_AGE"},
+		{"word age max literal", "app/js/word-age.js", wordAge, "max: LIMITS.MAX_WORD_OF_THE_DAY_AGE,", "max: " + strconv.Itoa(limits["MAX_WORD_OF_THE_DAY_AGE"]) + ",", "word age max: expected LIMITS.MAX_WORD_OF_THE_DAY_AGE"},
+		{"word age submit literal", "app/js/word-age.js", wordAge, "n <= LIMITS.MAX_WORD_OF_THE_DAY_AGE", "n <= " + strconv.Itoa(limits["MAX_WORD_OF_THE_DAY_AGE"]), "word age max submit: expected LIMITS.MAX_WORD_OF_THE_DAY_AGE"},
 		{"wrong equal-valued key", "app/js/tools.js", tools, "min: LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS", "min: LIMITS.MIN_WORD_OF_THE_DAY_POINTS", "streak min: expected LIMITS.MIN_WORD_OF_THE_DAY_STREAK_BONUS"},
 		{"vacation lead render literal", "app/js/grownups.js", grownups, "max: addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)", "max: addDays(today, " + strconv.Itoa(limits["MAX_VACATION_LEAD_DAYS"]) + ")", "start max:"},
 		{"vacation lead submit literal", "app/js/grownups.js", grownups, "startIn.value > addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)", "startIn.value > addDays(today, " + strconv.Itoa(limits["MAX_VACATION_LEAD_DAYS"]) + ")", "start max submit:"},

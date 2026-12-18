@@ -10,6 +10,8 @@ import { LIMITS } from './contract.gen.js';
 import { AGE_STARS_HINT } from './contract.gen.js';
 import { AGE_COMBO_BONUS_HINT } from './contract.gen.js';
 import { textProblem } from './form-limits.js';
+import { pinInput, validPin } from './pin-input.js';
+import { wordAgeField } from './word-age.js';
 
 const TABS = [
   ['approvals', '✅', 'Approvals'],
@@ -383,24 +385,18 @@ function vacationSheet(today, ctx) {
   }
 }
 
-// A PIN is masked text, not a password field, so password managers don't
-// offer to save it or overlay the page.
-const pinPattern = `[0-9]{${LIMITS.PIN_DIGITS}}`;
-const validPin = (value) => new RegExp(`^(?:${pinPattern})$`).test(value);
-const pinInput = () => input({ class: 'input pin-input', type: 'text', inputMode: 'numeric', autocomplete: 'off', maxLength: LIMITS.PIN_DIGITS, pattern: pinPattern, placeholder: '•'.repeat(LIMITS.PIN_DIGITS), attrs: { 'data-1p-ignore': true, 'data-bwignore': true, 'data-lpignore': 'true' } });
-
-// memberSheet adds or edits a kid. bday is the member's {birthday, age} from
-// the birthdays list; undefined (that list failed to load) hides the field so
-// a save cannot clear a birthday the sheet never saw.
+// memberSheet adds or edits a kid. bday is the member's {birthday, age, word_age} from the
+// birthdays list; undefined (it failed to load) hides both fields, so a save cannot clear them.
 function memberSheet(m, ctx, bday) {
   const name = field('Name', input({ value: m?.name || '', autocomplete: 'off', placeholder: 'e.g. Sam' }));
   const today = localToday(store.household?.timezone);
   const bdayIn = input({ type: 'date', value: bday?.birthday || '', max: today });
   const birthday = (!m || bday) && field('Birthday (optional)', bdayIn, 'Lets you make quests for certain ages, and older kids earn more stars. Only grown-ups see it.');
+  const accepted = { name: m?.name, birthday: bday?.birthday ?? null, word_age: bday?.word_age ?? null }, wordAge = wordAgeField(m, bday, accepted); // what the server holds; each write advances its field
   const pin = field(m ? 'New secret code (optional)' : 'Secret code (optional)', pinInput(), m?.has_pin ? 'Leave empty to keep the current code.' : `${LIMITS.PIN_DIGITS} digits. Kids type it to open their page.`);
   const removePin = m?.has_pin ? h('label', { class: 'check' }, h('input', { type: 'checkbox' }), 'Remove the secret code') : null;
   const save = h('button', { class: 'btn btn-grape', type: 'submit', text: m ? 'Save' : 'Add to family' });
-  const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, name, birthday, pin, removePin, save);
+  const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, name, birthday, wordAge?.el, pin, removePin, save);
   const s = sheet({ title: m ? `Edit ${m.name}` : 'Add a kid', body: form });
   name.querySelector('input').focus();
 
@@ -409,11 +405,13 @@ function memberSheet(m, ctx, bday) {
     const n = goTrim(name.querySelector('input').value);
     const p = pin.querySelector('input').value.trim();
     const bd = birthday ? bdayIn.value : '';
-    const problem = (!m || n !== m.name) && textProblem(n, LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES, 'Please add a name.');
+    const problem = (!m || n !== accepted.name) && textProblem(n, LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES, 'Please add a name.');
     if (problem) { name.setError(problem); return; }
     if (birthday && bdayIn.validity?.badInput) { birthday.setError('Pick a full date.'); return; }
     if (bd > today) { birthday.setError('A birthday can’t be in the future.'); return; }
     if (p && !validPin(p)) { pin.setError(`Use exactly ${LIMITS.PIN_DIGITS} digits.`); return; }
+    if (wordAge && !wordAge.check()) return;
+    const putWordAge = (word_age) => admin('PUT', hpath(`/family-members/${m.id}/word-age`), { word_age });
     try {
       if (!m) {
         const made = await admin('POST', hpath('/family-members'), p ? { name: n, pin: p } : { name: n });
@@ -425,8 +423,10 @@ function memberSheet(m, ctx, bday) {
           toast(`${n} was added, but the birthday didn’t save. Tap Edit to try again. ${errorText(err)}`, 'error');
         }
       } else {
-        if (n !== m.name) await admin('PUT', hpath(`/family-members/${m.id}`), { name: n });
-        if (birthday && (bd || null) !== (bday.birthday ?? null)) await admin('PUT', hpath(`/family-members/${m.id}/birthday`), { birthday: bd || null });
+        if (n !== accepted.name) { await admin('PUT', hpath(`/family-members/${m.id}`), { name: n }); accepted.name = n; }
+        await wordAge?.save('set', putWordAge);
+        if (birthday && (bd || null) !== accepted.birthday) { await admin('PUT', hpath(`/family-members/${m.id}/birthday`), { birthday: bd || null }); accepted.birthday = bd || null; }
+        await wordAge?.save('clear', putWordAge);
         if (removePin?.querySelector('input').checked) await admin('DELETE', hpath(`/family-members/${m.id}/pin`));
         else if (p) await admin('PUT', hpath(`/family-members/${m.id}/pin`), { pin: p });
         toast('Saved!', 'good');
@@ -438,7 +438,8 @@ function memberSheet(m, ctx, bday) {
         if (err.fields.name) name.setError(err.fields.name);
         if (err.fields.birthday && birthday) birthday.setError(err.fields.birthday);
         if (err.fields.pin) pin.setError(err.fields.pin);
-        if (!err.fields.name && !err.fields.pin && !(err.fields.birthday && birthday)) toast(errorText(err), 'error');
+        const onWordAge = wordAge ? wordAge.fail(err.fields) : false;
+        if (!err.fields.name && !err.fields.pin && !(err.fields.birthday && birthday) && !onWordAge) toast(errorText(err), 'error');
       } else toast(errorText(err), 'error');
     }
   }

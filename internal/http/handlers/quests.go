@@ -286,6 +286,42 @@ type questActionRequest struct {
 	PIN      *string   `json:"pin"`
 }
 
+// doneRequest is the body of a mark done: a quest action plus, on a Word of
+// the Day quest, the word the kid was shown. word is raw so an explicit null
+// (the kid was shown no word) stays apart from an omitted key (a client that
+// predates it): null is compared with the word the completion copies, an
+// omitted key is not checked.
+type doneRequest struct {
+	MemberID uuid.UUID       `json:"member_id" contract:"required"`
+	PIN      *string         `json:"pin"`
+	Word     json.RawMessage `json:"word"`
+}
+
+// stringValue is an optional JSON string as it arrived: no key (zero), null
+// (Null), a string (Value) or another type (Invalid).
+type stringValue struct {
+	Value   string
+	Null    bool
+	Invalid bool
+}
+
+// stringField reads an optional JSON string: no key is the zero stringValue,
+// null is Null, a string is its Value, anything else is Invalid. Unlike a
+// *string it keeps an omitted key apart from an explicit null.
+func stringField(raw json.RawMessage) stringValue {
+	if len(raw) == 0 {
+		return stringValue{}
+	}
+	if bytes.Equal(raw, []byte("null")) {
+		return stringValue{Null: true}
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return stringValue{Invalid: true}
+	}
+	return stringValue{Value: s}
+}
+
 // decodeQuestAction reads a strict questActionRequest; a missing member_id
 // is a 422 on that field.
 func decodeQuestAction(w http.ResponseWriter, r *http.Request) (app.MemberAction, bool) {
@@ -323,8 +359,8 @@ func (h *QuestHandler) Accept(w http.ResponseWriter, r *http.Request) {
 	respond.JSON(r.Context(), w, http.StatusOK, toQuest(quest))
 }
 
-// memberAction runs one of the acting member's quest actions (abandon, mark
-// done) and answers the quest.
+// memberAction runs one of the acting member's quest actions (abandon) and
+// answers the quest.
 func (h *QuestHandler) memberAction(w http.ResponseWriter, r *http.Request,
 	do func(ctx context.Context, userID, householdID, questID uuid.UUID, act app.MemberAction) (app.QuestView, error)) {
 	hid, qid, ok := parseQuestIDs(w, r)
@@ -351,9 +387,36 @@ func (h *QuestHandler) Abandon(w http.ResponseWriter, r *http.Request) {
 
 // MarkDone marks the acting member's quest done: the quest is released and
 // rests until its cooldown ends, and a completion waits for approval:
-// {"member_id": "...", "pin": "1234"}.
+// {"member_id": "...", "pin": "1234", "word": "brave"}. A Word of the Day
+// quest whose word is no longer the one sent is 409 word_changed.
 func (h *QuestHandler) MarkDone(w http.ResponseWriter, r *http.Request) {
-	h.memberAction(w, r, h.svc.MarkDone)
+	hid, qid, ok := parseQuestIDs(w, r)
+	if !ok {
+		return
+	}
+	var req doneRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.MemberID == uuid.Nil {
+		writeError(w, r, &app.ValidationError{Fields: map[string]string{"member_id": "is required"}})
+		return
+	}
+	word := stringField(req.Word)
+	if word.Invalid {
+		writeError(w, r, &app.ValidationError{Fields: map[string]string{"word": "has the wrong type"}})
+		return
+	}
+	act := app.MemberAction{MemberID: req.MemberID, Word: word.Value, WordNull: word.Null}
+	if req.PIN != nil {
+		act.PIN = *req.PIN
+	}
+	quest, err := h.svc.MarkDone(r.Context(), currentUser(r), hid, qid, act)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	respond.JSON(r.Context(), w, http.StatusOK, toQuest(quest))
 }
 
 // shareRequest is the body of a share: the sharing member and their PIN, and

@@ -30,9 +30,10 @@ var decoderOf = map[string]string{
 	"integer|null": "numberField",
 	"date|null":    "dateField",
 	"uuid|null":    "idField",
+	"string|null":  "stringField",
 }
 
-var rawDecoderNames = []string{"numberField", "dateField", "idField"}
+var rawDecoderNames = []string{"numberField", "dateField", "idField", "stringField"}
 
 // rawDecoderCalls finds every call of the package-level numberField,
 // dateField or idField in c (function literals and package-level
@@ -292,6 +293,34 @@ func TestIDFieldAcceptsDeclaredType(t *testing.T) {
 				t.Fatalf("idField(%q) = %+v, want %+v", tc.raw, got, tc.want)
 			}
 		})
+	}
+}
+
+// stringField serves the string|null field doneRequest.word, where an omitted
+// key and an explicit null stay apart.
+func TestStringFieldAcceptsDeclaredType(t *testing.T) {
+	for _, tc := range []struct {
+		label string
+		raw   string
+		want  stringValue
+	}{
+		{"word", `"brave"`, stringValue{Value: "brave"}},
+		{"empty string", `""`, stringValue{}},
+		{"absent", ``, stringValue{}},
+		{"null", `null`, stringValue{Null: true}},
+		{"number", `5`, stringValue{Invalid: true}},
+		{"bool", `false`, stringValue{Invalid: true}},
+		{"object", `{}`, stringValue{Invalid: true}},
+		{"array", `["a"]`, stringValue{Invalid: true}},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			if got := stringField(rawJSON(tc.raw)); got != tc.want {
+				t.Fatalf("stringField(%q) = %+v, want %+v", tc.raw, got, tc.want)
+			}
+		})
+	}
+	if stringField(nil) == stringField(json.RawMessage(`null`)) {
+		t.Fatal("absent and null decode alike; a mark done could not tell no word sent from no word shown")
 	}
 }
 

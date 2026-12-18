@@ -62,7 +62,7 @@ SELECT q.id AS quest_id, w.word, w.part_of_speech, w.definition
 FROM household_quests q
 JOIN households h ON h.id = q.household_id
 JOIN family_members m ON m.household_id = q.household_id AND m.id = q.for_member_id
-JOIN vocabulary_words w ON w.id = word_of_the_day_id(m.id, m.birthday, h.timezone, NOW())
+JOIN vocabulary_words w ON w.id = word_of_the_day_id(m.id, m.birthday, m.word_age, h.timezone, NOW())
 WHERE q.household_id = $1 AND q.word_of_the_day
   AND q.id = ANY($2::uuid[])
 `
@@ -81,7 +81,8 @@ type ListWordsOfTheDayRow struct {
 
 // Today's word (household-local date at NOW()) for each listed quest that is
 // a Word of the Day quest of the household (word_of_the_day_id). A quest
-// whose kid has no birthday, or whose age has no words, has no row.
+// whose kid has neither a word age nor a birthday, or whose age has no
+// words, has no row. The word age, when set, stands in for the birthday's age.
 func (q *Queries) ListWordsOfTheDay(ctx context.Context, arg ListWordsOfTheDayParams) ([]ListWordsOfTheDayRow, error) {
 	rows, err := q.db.Query(ctx, listWordsOfTheDay, arg.HouseholdID, arg.QuestIds)
 	if err != nil {
@@ -108,7 +109,7 @@ func (q *Queries) ListWordsOfTheDay(ctx context.Context, arg ListWordsOfTheDayPa
 }
 
 const lockWordOfTheDayMembers = `-- name: LockWordOfTheDayMembers :many
-SELECT id, name, birthday
+SELECT id, name, birthday, word_age
 FROM family_members
 WHERE household_id = $1 AND id = ANY($2::uuid[])
 ORDER BY id
@@ -124,11 +125,12 @@ type LockWordOfTheDayMembersRow struct {
 	ID       uuid.UUID   `json:"id"`
 	Name     string      `json:"name"`
 	Birthday pgtype.Date `json:"birthday"`
+	WordAge  pgtype.Int4 `json:"word_age"`
 }
 
 // Locks the listed members of the household, in id order (the order every
 // transaction that locks several member rows takes them in), and returns
-// each with their name and birthday. An id of another household (or none)
+// each with their name, birthday and word age. An id of another household (or none)
 // matches no row.
 func (q *Queries) LockWordOfTheDayMembers(ctx context.Context, arg LockWordOfTheDayMembersParams) ([]LockWordOfTheDayMembersRow, error) {
 	rows, err := q.db.Query(ctx, lockWordOfTheDayMembers, arg.HouseholdID, arg.MemberIds)
@@ -139,7 +141,12 @@ func (q *Queries) LockWordOfTheDayMembers(ctx context.Context, arg LockWordOfThe
 	items := []LockWordOfTheDayMembersRow{}
 	for rows.Next() {
 		var i LockWordOfTheDayMembersRow
-		if err := rows.Scan(&i.ID, &i.Name, &i.Birthday); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Birthday,
+			&i.WordAge,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -82,9 +82,11 @@ func TestPublishedRawFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The 14 json.RawMessage request fields of handlers rawFieldTypes.
-	if len(got) != 14 {
-		t.Errorf("contract publishes %d raw request fields, want 14: %v", len(got), got)
+	// The numeric, date and id json.RawMessage request fields of handlers
+	// rawFieldTypes (not doneRequest.word, a string|null), and
+	// setWordAgeRequest.word_age, a *int32 published integer|null.
+	if len(got) != 15 {
+		t.Errorf("contract publishes %d raw request fields, want 15: %v", len(got), got)
 	}
 	for key, want := range map[string]string{
 		"pointsAdjustmentRequest.points": "integer",

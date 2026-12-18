@@ -45,9 +45,9 @@ export const RAKE_LEAVES = ageQuest({
 // deliberately not what his date gives today: the browser shows the server's.
 export const BIRTHDAYS = {
   items: [
-    { member_id: SAM.id, birthday: '2015-04-02', age: 11 },
-    { member_id: AVA.id, birthday: null, age: null },
-    { member_id: LEO.id, birthday: '2020-01-01', age: 42 },
+    { member_id: SAM.id, birthday: '2015-04-02', age: 11, word_age: null },
+    { member_id: AVA.id, birthday: null, age: null, word_age: null },
+    { member_id: LEO.id, birthday: '2020-01-01', age: 42, word_age: null },
   ],
 };
 

@@ -311,6 +311,8 @@ func browserFormLimits() map[string]int {
 		"MAX_ADJUST_POINTS_MAGNITUDE":      app.MaxAdjustPointsMagnitude,
 		"MIN_WORD_OF_THE_DAY_POINTS":       app.MinWordOfTheDayPoints,
 		"MIN_WORD_OF_THE_DAY_STREAK_BONUS": app.MinWordOfTheDayStreakBonus,
+		"MIN_WORD_OF_THE_DAY_AGE":          app.MinWordOfTheDayAge,
+		"MAX_WORD_OF_THE_DAY_AGE":          app.MaxWordOfTheDayAge,
 		"MAX_VACATION_DAYS":                app.MaxVacationDays,
 		"MAX_VACATION_LEAD_DAYS":           app.MaxVacationLeadDays,
 	}

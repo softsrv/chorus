@@ -292,6 +292,7 @@ func driveFamilyRoutes(t *testing.T, s *testServer) {
 	s.expect(http.StatusOK, "DELETE", pp+"/pin", tok, nil, nil)
 	s.expect(http.StatusOK, "PUT", pp+"/avatar", tok, map[string]any{"buddy": nil, "color": nil}, nil)
 	s.expect(http.StatusOK, "PUT", pp+"/birthday", tok, map[string]string{"birthday": "2015-04-02"}, nil)
+	s.expect(http.StatusOK, "PUT", pp+"/word-age", tok, map[string]any{"word_age": 10}, nil)
 	s.expect(http.StatusOK, "GET", hp+"/family-members/birthdays", tok, nil, nil)
 	ap := hp + "/family-members/" + ava.ID.String()
 	s.expect(http.StatusOK, "POST", ap+"/points-adjustments", tok, map[string]any{"points": 120}, nil)

@@ -357,9 +357,9 @@ test('sharing CLM-12: share picker decides eligibility only from ineligible_memb
   ageHousehold();
   srv.members = [SAM, AVA, LEO];
   srv.extra[`GET ${HP}/family-members/birthdays`] = () => [200, { items: [
-    { member_id: SAM.id, birthday: '2013-01-01', age: 12 },
-    { member_id: AVA.id, birthday: '2013-01-01', age: 12 },
-    { member_id: LEO.id, birthday: '2019-01-01', age: 6 },
+    { member_id: SAM.id, birthday: '2013-01-01', age: 12, word_age: null },
+    { member_id: AVA.id, birthday: '2013-01-01', age: 12, word_age: null },
+    { member_id: LEO.id, birthday: '2019-01-01', age: 6, word_age: null },
   ] }];
   srv.quests = [quest({
     id: 'q-share', name: 'Board game', available: false, claimed_by: SAM.id, shareable: true,

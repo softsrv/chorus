@@ -303,7 +303,12 @@ func requiredSetups() map[string]func(*testing.T) probe {
 			if accepted {
 				h.s.expect(http.StatusOK, "POST", h.hp+"/quests/"+q.String()+"/accept", h.tok.AccessToken, map[string]any{"member_id": kid}, nil)
 			}
-			return h.probe("POST", "/quests/"+q.String()+"/"+verb, map[string]any{"member_id": kid, "pin": nil})
+			body := map[string]any{"member_id": kid, "pin": nil}
+			if verb == "done" {
+				// An ordinary quest: the shown word is not checked.
+				body["word"] = nil
+			}
+			return h.probe("POST", "/quests/"+q.String()+"/"+verb, body)
 		}
 	}
 	qb := rb + "/quests/{questID}"
@@ -395,6 +400,10 @@ func requiredSetups() map[string]func(*testing.T) probe {
 	add("PUT "+mb+"/birthday", "member", func(t *testing.T) probe {
 		h := newHome(t)
 		return h.probe("PUT", "/family-members/"+h.member("Kid", "").String()+"/birthday", map[string]any{"birthday": "2016-05-01"})
+	})
+	add("PUT "+mb+"/word-age", "member", func(t *testing.T) probe {
+		h := newHome(t)
+		return h.probe("PUT", "/family-members/"+h.member("Kid", "").String()+"/word-age", map[string]any{"word_age": 10})
 	})
 	add("PUT "+mb+"/pin", "member", func(t *testing.T) probe {
 		h := newHome(t)

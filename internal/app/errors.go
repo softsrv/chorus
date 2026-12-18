@@ -46,6 +46,10 @@ var (
 	// ErrWordOfTheDayQuest is returned when a Word of the Day quest is edited
 	// as an ordinary quest: it is managed through the Word of the Day settings.
 	ErrWordOfTheDayQuest = errors.New("quest is a Word of the Day quest")
+	// ErrWordChanged is returned when a Word of the Day quest is marked done
+	// with a word that is no longer the kid's word (a grown-up changed their
+	// word age or birthday since the kid's page read it): nothing is written.
+	ErrWordChanged = errors.New("the word of the day has changed")
 )
 
 // RateLimitedError is returned when an operation is attempted too frequently.

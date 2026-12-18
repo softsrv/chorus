@@ -218,7 +218,7 @@ test('CLM-23: Save birthday PUTs the date with the admin PIN and re-renders from
   assert.match(familyRow('Ava').textContent, /Not set: Ava can do every quest/, 'the shown birthday is kept');
   assert.equal(dateInput('Ava').value, '');
 
-  reply = (r) => [200, { member_id: AVA.id, birthday: r.body.birthday, age: 11 }];
+  reply = (r) => [200, { member_id: AVA.id, birthday: r.body.birthday, age: 11, word_age: null }];
   dateInput('Ava').value = '2015-04-02';
   await click(buttons(familyRow('Ava'), 'Save birthday')[0]);
   assert.deepEqual(puts().at(-1).body, { birthday: '2015-04-02' });
@@ -227,7 +227,7 @@ test('CLM-23: Save birthday PUTs the date with the admin PIN and re-renders from
   assert.doesNotMatch(familyRow('Ava').textContent, /Not set|can't be in the future/);
   assert.equal(buttons(familyRow('Ava'), 'Clear').length, 1);
 
-  reply = () => [200, { member_id: SAM.id, birthday: null, age: null }];
+  reply = () => [200, { member_id: SAM.id, birthday: null, age: null, word_age: null }];
   const $clear = buttons(familyRow('Sam'), 'Clear')[0];
   await click($clear);
   assert.equal(puts().filter((c) => c.path.includes(SAM.id)).length, 0, 'Clear asks first');
