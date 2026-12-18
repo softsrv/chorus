@@ -436,8 +436,10 @@ func checkShownWord(ctx context.Context, qtx *db.Queries, householdID, questID u
 		return fmt.Errorf("list words of the day: %w", err)
 	}
 	var current *string
-	if len(rows) > 0 {
-		current = &rows[0].Word
+	for _, r := range rows {
+		if r.QuestID == questID {
+			current = &r.Word
+		}
 	}
 	if wordChanged(shown, current) {
 		return ErrWordChanged
