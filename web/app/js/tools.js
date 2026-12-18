@@ -37,28 +37,30 @@ function wordOfTheDayTool(ctx, saved, bdays) {
   const onBox = h('input', { type: 'checkbox', checked: saved.enabled });
   const toggle = h('label', { class: 'check' }, onBox, 'Turn on Word of the Day');
 
-  const picked = new Set(saved.member_ids || []);
-  const hasAge = (m) => !bdays || Boolean(bdays.get(m.id)?.birthday) || bdays.get(m.id)?.word_age != null;
+  const hasAge = (id) => !bdays || Boolean(bdays.get(id)?.birthday) || bdays.get(id)?.word_age != null;
+  // A saved pick who has since lost both age sources is dropped, never
+  // shown as picked or sent again.
+  const picked = new Set((saved.member_ids || []).filter(hasAge));
   // ageHint names the age a kid's words come from: the word age when set,
   // else the real age.
   const ageHint = (b) => (b?.word_age != null ? `word age ${b.word_age}` : b?.age != null ? `age ${b.age}` : '');
   const picks = store.members.map((m) => {
-    const ok = hasAge(m);
+    const ok = hasAge(m.id);
     const b = h('button', {
-      class: 'pick', type: 'button', disabled: !ok && !picked.has(m.id),
+      class: 'pick', type: 'button', disabled: !ok,
       attrs: { 'aria-pressed': String(picked.has(m.id)) },
     }, avatar(m, 's'), h('span', { text: m.name }),
     h('span', { class: 'tiny muted', text: ok ? ageHint(bdays?.get(m.id)) : 'needs a birthday or word age' }),
     h('span', { class: 'pick-tick', text: '✓', attrs: { 'aria-hidden': 'true' } }));
     b.addEventListener('click', () => {
+      if (!ok) return;
       if (picked.has(m.id)) picked.delete(m.id); else picked.add(m.id);
       b.setAttribute('aria-pressed', String(picked.has(m.id)));
-      b.disabled = !ok && !picked.has(m.id);
       kids.setError('');
     });
     return b;
   });
-  const missing = store.members.filter((m) => !hasAge(m));
+  const missing = store.members.filter((m) => !hasAge(m.id));
   const kidsErr = h('div', { class: 'field-error', attrs: { 'aria-live': 'polite' } });
   const kids = h('div', { class: 'field', attrs: { role: 'group', 'aria-label': 'Who gets a word' } },
     h('span', { class: 'field-label', text: 'Who gets a word' }),

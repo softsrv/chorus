@@ -4,7 +4,7 @@
 // neither a birthday nor a word age is tested in Go.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { walk } from './harness.mjs';
+import { click, settle, submit, walk } from './harness.mjs';
 import { bootFamilyApp, installFamilyBrowser, installFamilyFetch, familyRoutes, FAMILY_MEMBER } from './family-app-boot.mjs';
 
 let $app;
@@ -29,13 +29,17 @@ const MEMBERS = [kid('m-both', 'Bo'), kid('m-bday', 'Bea'), kid('m-word', 'Wren'
 const ITEMS = [['m-both', STATES.both], ['m-bday', STATES.birthdayOnly], ['m-word', STATES.wordAgeOnly], ['m-none', STATES.neither]]
   .map(([member_id, s]) => ({ member_id, ...s }));
 
-async function openTools(birthdays) {
-  installFetch({
+const SETTINGS_OFF = { enabled: false, member_ids: [], points: 5, streak_bonus: 2 };
+
+async function openTools(birthdays, settings = SETTINGS_OFF) {
+  const calls = installFetch({
     ...familyRoutes({ members: MEMBERS }),
-    [`GET ${hp}/word-of-the-day`]: () => [200, { enabled: false, member_ids: [], points: 5, streak_bonus: 2 }],
+    [`GET ${hp}/word-of-the-day`]: () => [200, settings],
     [`GET ${hp}/family-members/birthdays`]: birthdays,
+    [`PUT ${hp}/word-of-the-day`]: (req) => [200, { ...req.body }],
   });
   await bootFamilyApp('#/grownups/tools');
+  return calls;
 }
 
 const picks = () => walk($app).filter((n) => n.tagName === 'BUTTON' && (n.className || '').split(/\s+/).includes('pick'));
@@ -78,6 +82,22 @@ test('only the both-null state is refused: each other state is pickable and unli
   for (const name of ['Bo', 'Bea', 'Wren']) assert.doesNotMatch(note, new RegExp(`\\b${name}\\b`));
 });
 
+test('a saved pick with neither a birthday nor a word age is disabled, not selected and not sent on save', async () => {
+  const calls = await openTools(() => [200, { items: ITEMS }], { enabled: true, member_ids: ['m-both', 'm-none', 'm-word'], points: 5, streak_bonus: 2 });
+  const nia = pick('Nia');
+  assert.equal(nia.disabled, true);
+  assert.equal(nia.attributes['aria-pressed'], 'false', 'saved but ineligible is not shown as picked');
+  assert.match(missingNote().textContent, /for Nia in the/);
+  click(nia); // a browser never fires this on a disabled button; the card refuses it anyway
+  await settle();
+  assert.equal(pick('Nia').attributes['aria-pressed'], 'false', 'a click cannot pick it');
+  for (const name of ['Bo', 'Wren']) assert.equal(pick(name).attributes['aria-pressed'], 'true', `${name} stays picked`);
+  await submit(walk($app).find((n) => n.tagName === 'FORM'));
+  const puts = calls.filter((c) => c.method === 'PUT' && c.path === `${hp}/word-of-the-day`);
+  assert.equal(puts.length, 1);
+  assert.deepEqual(puts[0].body.member_ids, ['m-both', 'm-word'], 'the ineligible saved ID is not resubmitted');
+});
+
 test('when birthdays cannot load, every kid stays pickable and none is listed as missing', async () => {
   await openTools(() => [500, { error: { code: 'internal', message: 'Oops.' } }]);
   assert.equal(picks().length, MEMBERS.length);
@@ -86,4 +106,13 @@ test('when birthdays cannot load, every kid stays pickable and none is listed as
     assert.doesNotMatch(b.textContent, /needs a birthday/);
   }
   assert.equal(missingNote(), undefined, 'no missing list');
+});
+
+test('when birthdays cannot load, saved picks stay selected and are sent on save', async () => {
+  const calls = await openTools(() => [500, { error: { code: 'internal', message: 'Oops.' } }], { enabled: true, member_ids: ['m-none'], points: 5, streak_bonus: 2 });
+  assert.equal(pick('Nia').disabled, false);
+  assert.equal(pick('Nia').attributes['aria-pressed'], 'true');
+  await submit(walk($app).find((n) => n.tagName === 'FORM'));
+  const puts = calls.filter((c) => c.method === 'PUT' && c.path === `${hp}/word-of-the-day`);
+  assert.deepEqual(puts.map((c) => c.body.member_ids), [['m-none']]);
 });
