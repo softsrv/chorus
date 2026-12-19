@@ -4,14 +4,14 @@ import { avatar, brand, confirmSheet, empty, errorText, loading, pinPad, section
 import { addDays, ageRangeText, agoText, comboQuests, dateRangeText, eventWindowText, formatQuestNotes, forMemberPlan, goTrim, isEvent, localToday, parseAgeLimit, parseQuestNotes, plural, questIcon, questNotesLength, repeatText, rewardIcon, sortVacations, tripDays, vacationStatus } from './util.js';
 import { adminHeaders, memberById, store } from './store.js';
 import { signOut } from './auth.js';
-import { ROUTES, go, grownupsRoute } from './nav.js';
+import { ROUTES, go, grownupsMemberRoute, grownupsRoute } from './nav.js';
+import { memberPage, memberSheet } from './grownups-member.js';
 import { toolsTab } from './tools.js';
 import { LIMITS } from './contract.gen.js';
 import { AGE_STARS_HINT } from './contract.gen.js';
 import { AGE_COMBO_BONUS_HINT } from './contract.gen.js';
 import { textProblem } from './form-limits.js';
 import { pinInput, validPin } from './pin-input.js';
-import { wordAgeField } from './word-age.js';
 
 const TABS = [
   ['approvals', '✅', 'Approvals'],
@@ -61,7 +61,7 @@ async function admin(method, path, body) {
 
 const hpath = (rest = '') => `/households/${store.household.id}${rest}`;
 
-export async function grownupsView(root, tab = 'approvals') {
+export async function grownupsView(root, tab = 'approvals', memberId = '') {
   if (!TABS.some(([id]) => id === tab)) tab = 'approvals';
   if (!store.adminPin) {
     mount(root, loading('Checking the grown-up lock…'));
@@ -98,10 +98,13 @@ export async function grownupsView(root, tab = 'approvals') {
     hpath,
     setBadge: (n) => { pendingBadge.textContent = String(n); pendingBadge.classList.toggle('hidden', !n); },
     rerender: () => draw(),
+    refreshMembers,
   };
   const draw = async () => {
     try {
-      const view = await ({ approvals: approvalsTab, family: familyTab, quests: questsTab, rewards: rewardsTab, tools: toolsTab, settings: settingsTab })[tab](ctx);
+      const view = tab === 'family' && memberId
+        ? await memberPage(ctx, memberId)
+        : await ({ approvals: approvalsTab, family: familyTab, quests: questsTab, rewards: rewardsTab, tools: toolsTab, settings: settingsTab })[tab](ctx);
       mount(body, view);
     } catch (err) {
       mount(body, empty('🙈', 'Couldn’t load this', errorText(err), h('button', { class: 'btn btn-grape', text: 'Try again', onclick: draw })));
@@ -197,7 +200,8 @@ async function approvalsTab(ctx) {
 async function familyTab(ctx) {
   // Vacations are the family section's own: if they cannot load, the rest of
   // the tab still shows, with the error in the vacations section. Birthdays
-  // likewise: when they cannot load, rows say so and the sheet leaves them be.
+  // likewise: when they cannot load, rows say so. Each row opens the kid's
+  // own page (grownups-member.js) for stars, edits and removing them.
   const [, trips, bdays] = await Promise.all([
     refreshMembers(),
     admin('GET', hpath('/vacations')).then((res) => ({ items: res.items || [] }), (err) => ({ error: err })),
@@ -208,31 +212,16 @@ async function familyTab(ctx) {
     .filter((v) => vacationStatus(v, today).when === 'now')
     .flatMap((v) => v.member_ids || []));
   const items = store.members.map((m) => {
-    const btn = (text, cls, fn) => {
-      const b = h('button', { class: `btn ${cls} btn-small`, type: 'button', text });
-      b.addEventListener('click', () => fn(b));
-      return b;
-    };
-    // undefined when birthdays failed to load: the sheet then hides the field.
-    const bday = bdays ? (bdays.get(m.id) || { birthday: null, age: null }) : undefined;
+    // null when birthdays failed to load.
+    const bday = bdays ? (bdays.get(m.id) || { age: null }) : null;
     const ageText = !bday ? '🎂 ?' : bday.age === null ? '🎂 No birthday' : `🎂 Age ${bday.age}`;
-    return h('div', { class: 'gu-item' },
+    return h('a', { class: 'gu-item gu-link', href: grownupsMemberRoute(m.id) },
       avatar(m, 'm'),
       h('div', { class: 'gi-body' },
         h('div', { class: 'gi-title' }, h('span', { text: m.name }),
           awayNow.has(m.id) && h('span', { class: 'chip chip-sky' }, emoji('🏖️'), 'On vacation')),
         h('div', { class: 'gi-sub', text: `⭐ ${m.points} · ${ageText} · ${m.has_pin ? '🔒 Has a secret code' : 'No secret code'}` })),
-      h('div', { class: 'gi-actions' },
-        btn('Stars ±', 'btn-sun', () => starsSheet(m, ctx)),
-        btn('Edit', 'btn-soft', () => memberSheet(m, ctx, bday)),
-        btn('Remove', 'btn-ghost', async (b) => {
-          const ok = await confirmSheet({ title: `Remove ${m.name}?`, message: 'Their stars and history go too. Quests they’re holding go back to the pool.', yes: 'Remove', danger: true });
-          if (!ok) return;
-          await busy(b, async () => {
-            try { await admin('DELETE', hpath(`/family-members/${m.id}`)); toast(`${m.name} was removed.`); } catch (err) { toast(errorText(err), 'error'); }
-          });
-          ctx.rerender();
-        })));
+      h('span', { class: 'gi-go', text: '›', attrs: { 'aria-hidden': 'true' } }));
   });
   return h('div', { class: 'stack-l' },
     h('section', { class: 'stack' },
@@ -383,95 +372,6 @@ function vacationSheet(today, ctx) {
       } else toast(errorText(err), 'error');
     }
   }
-}
-
-// memberSheet adds or edits a kid. bday is the member's {birthday, age, word_age} from the
-// birthdays list; undefined (it failed to load) hides both fields, so a save cannot clear them.
-function memberSheet(m, ctx, bday) {
-  const name = field('Name', input({ value: m?.name || '', autocomplete: 'off', placeholder: 'e.g. Sam' }));
-  const today = localToday(store.household?.timezone);
-  const bdayIn = input({ type: 'date', value: bday?.birthday || '', max: today });
-  const birthday = (!m || bday) && field('Birthday (optional)', bdayIn, 'Lets you make quests for certain ages, and older kids earn more stars. Only grown-ups see it.');
-  const accepted = { name: m?.name, birthday: bday?.birthday ?? null, word_age: bday?.word_age ?? null }, wordAge = wordAgeField(m, bday, accepted); // what the server holds; each write advances its field
-  const pin = field(m ? 'New secret code (optional)' : 'Secret code (optional)', pinInput(), m?.has_pin ? 'Leave empty to keep the current code.' : `${LIMITS.PIN_DIGITS} digits. Kids type it to open their page.`);
-  const removePin = m?.has_pin ? h('label', { class: 'check' }, h('input', { type: 'checkbox' }), 'Remove the secret code') : null;
-  const save = h('button', { class: 'btn btn-grape', type: 'submit', text: m ? 'Save' : 'Add to family' });
-  const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => { e.preventDefault(); busy(save, send); } }, name, birthday, wordAge?.el, pin, removePin, save);
-  const s = sheet({ title: m ? `Edit ${m.name}` : 'Add a kid', body: form });
-  name.querySelector('input').focus();
-
-  async function send() {
-    name.setError(''); pin.setError(''); if (birthday) birthday.setError('');
-    const n = goTrim(name.querySelector('input').value);
-    const p = pin.querySelector('input').value.trim();
-    const bd = birthday ? bdayIn.value : '';
-    const problem = (!m || n !== accepted.name) && textProblem(n, LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES, 'Please add a name.');
-    if (problem) { name.setError(problem); return; }
-    if (birthday && bdayIn.validity?.badInput) { birthday.setError('Pick a full date.'); return; }
-    if (bd > today) { birthday.setError('A birthday can’t be in the future.'); return; }
-    if (p && !validPin(p)) { pin.setError(`Use exactly ${LIMITS.PIN_DIGITS} digits.`); return; }
-    if (wordAge && !wordAge.check()) return;
-    const putWordAge = (word_age) => admin('PUT', hpath(`/family-members/${m.id}/word-age`), { word_age });
-    try {
-      if (!m) {
-        const made = await admin('POST', hpath('/family-members'), p ? { name: n, pin: p } : { name: n });
-        try {
-          if (bd) await admin('PUT', hpath(`/family-members/${made.id}/birthday`), { birthday: bd });
-          toast(`Welcome to the family, ${n}! 🎉`, 'good');
-        } catch (err) {
-          // The kid is in; only the birthday is missing. Say so and move on.
-          toast(`${n} was added, but the birthday didn’t save. Tap Edit to try again. ${errorText(err)}`, 'error');
-        }
-      } else {
-        if (n !== accepted.name) { await admin('PUT', hpath(`/family-members/${m.id}`), { name: n }); accepted.name = n; }
-        await wordAge?.save('set', putWordAge);
-        if (birthday && (bd || null) !== accepted.birthday) { await admin('PUT', hpath(`/family-members/${m.id}/birthday`), { birthday: bd || null }); accepted.birthday = bd || null; }
-        await wordAge?.save('clear', putWordAge);
-        if (removePin?.querySelector('input').checked) await admin('DELETE', hpath(`/family-members/${m.id}/pin`));
-        else if (p) await admin('PUT', hpath(`/family-members/${m.id}/pin`), { pin: p });
-        toast('Saved!', 'good');
-      }
-      s.close();
-      ctx.rerender();
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 422) {
-        if (err.fields.name) name.setError(err.fields.name);
-        if (err.fields.birthday && birthday) birthday.setError(err.fields.birthday);
-        if (err.fields.pin) pin.setError(err.fields.pin);
-        const onWordAge = wordAge ? wordAge.fail(err.fields) : false;
-        if (!err.fields.name && !err.fields.pin && !(err.fields.birthday && birthday) && !onWordAge) toast(errorText(err), 'error');
-      } else toast(errorText(err), 'error');
-    }
-  }
-}
-
-function starsSheet(m, ctx) {
-  const amount = field('How many stars?', input({ type: 'number', inputMode: 'numeric', min: LIMITS.MIN_ADJUST_POINTS_MAGNITUDE, max: LIMITS.MAX_ADJUST_POINTS_MAGNITUDE, value: '5' }));
-  const reason = field('Why? (optional)', input({ placeholder: 'e.g. Helped a neighbor' }));
-  const give = h('button', { class: 'btn btn-mint', type: 'button', text: 'Give stars' });
-  const take = h('button', { class: 'btn btn-coral', type: 'button', text: 'Take stars' });
-  const send = (sign, btn) => busy(btn, async () => {
-    amount.setError(''); reason.setError('');
-    const n = Number(amount.querySelector('input').value);
-    if (!Number.isInteger(n) || n < LIMITS.MIN_ADJUST_POINTS_MAGNITUDE) { amount.setError(`Use a whole number of at least ${LIMITS.MIN_ADJUST_POINTS_MAGNITUDE}.`); return; }
-    if (n > LIMITS.MAX_ADJUST_POINTS_MAGNITUDE) { amount.setError(`Use at most ${LIMITS.MAX_ADJUST_POINTS_MAGNITUDE} stars.`); return; }
-    const why = goTrim(reason.querySelector('input').value);
-    const problem = textProblem(why, LIMITS.MIN_ADJUST_REASON_RUNES, LIMITS.MAX_ADJUST_REASON_RUNES, 'Please add a reason.');
-    reason.setError(problem);
-    if (problem) return;
-    try {
-      const res = await admin('POST', hpath(`/family-members/${m.id}/points-adjustments`), { points: sign * n, reason: why });
-      toast(`${m.name} now has ${plural(res.points, 'star')}.`, 'good');
-      s.close();
-      ctx.rerender();
-    } catch (err) {
-      if (err instanceof ApiError && err.fields.points) amount.setError(err.fields.points);
-      else toast(errorText(err), 'error');
-    }
-  });
-  give.addEventListener('click', () => send(1, give));
-  take.addEventListener('click', () => send(-1, take));
-  const s = sheet({ title: `${m.name}’s stars`, body: h('div', { class: 'stack' }, h('p', { class: 'muted', text: `${m.name} has ${plural(m.points, 'star')}.` }), amount, reason), actions: [take, give] });
 }
 
 // ── Quests ────────────────────────────────────────────────────────────────

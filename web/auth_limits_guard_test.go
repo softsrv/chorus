@@ -28,11 +28,13 @@ var authLimitChecks = map[string][]struct {
 		{formLimitSite{"function authView/function send", "auth submit", "const passwordMsg = @passwordProblem(secret, minimum)@;"}, "localPasswordProblem(secret, 8)"},
 		{formLimitSite{"function resetView/function send", "reset submit", "const passwordMsg = @passwordProblem(secret, minimum)@;"}, "localPasswordProblem(secret, 8)"},
 	},
-	"app/js/grownups.js": {
-		{formLimitSite{"function familyTab", "empty family PIN copy", "'No one here yet', @`Add each kid with a name and an optional ${LIMITS.PIN_DIGITS}-digit secret code.`@,"}, "'Add each kid with a name and an optional %pin%-digit secret code.'"},
+	"app/js/grownups-member.js": {
 		{formLimitSite{"function memberSheet", "member PIN help", "'Leave empty to keep the current code.' : @`${LIMITS.PIN_DIGITS} digits. Kids type it to open their page.`@);"}, "'%pin% digits. Kids type it to open their page.'"},
 		{formLimitSite{"function memberSheet/function send", "member PIN check", "if (p && !@validPin(p)@) { pin.setError("}, `/^\d{%pin%}$/.test(p)`},
 		{formLimitSite{"function memberSheet/function send", "member PIN error", "if (p && !validPin(p)) { pin.setError(@`Use exactly ${LIMITS.PIN_DIGITS} digits.`@);"}, "'Use exactly %pin% digits.'"},
+	},
+	"app/js/grownups.js": {
+		{formLimitSite{"function familyTab", "empty family PIN copy", "'No one here yet', @`Add each kid with a name and an optional ${LIMITS.PIN_DIGITS}-digit secret code.`@,"}, "'Add each kid with a name and an optional %pin%-digit secret code.'"},
 		{formLimitSite{"function settingsTab", "admin PIN check", "const p = newPin.querySelector('input').value.trim();\n      if (!@validPin(p)@) { newPin.setError("}, `/^\d{%pin%}$/.test(p)`},
 		{formLimitSite{"function settingsTab", "admin PIN error", "if (!validPin(p)) { newPin.setError(@`Use exactly ${LIMITS.PIN_DIGITS} digits.`@);"}, "'Use exactly %pin% digits.'"},
 	},
@@ -92,9 +94,11 @@ func checkAuthLimitBindings(file string, text []string, problem func(int, string
 		}
 	case "app/js/pin-input.js":
 		countName("pinPattern", 3)
-	case "app/js/grownups.js":
+	case "app/js/grownups.js", "app/js/grownups-member.js":
 		countName("pinPattern", 0)
-		countName("validPin", 3)
+		// Each module imports validPin and calls it once: the grown-up PIN in
+		// grownups.js, a kid's secret code in grownups-member.js.
+		countName("validPin", 2)
 		// The PIN helpers and the word-age field are bound to the modules
 		// that own them, so a same-name local copy cannot stand in.
 		pinHelpers := []string{"pinInput", "validPin"}
@@ -103,7 +107,9 @@ func checkAuthLimitBindings(file string, text []string, problem func(int, string
 				return i+1 < len(text) && text[i+1] == "(" && (i == 0 || text[i-1] != "function")
 			}, problem)
 		}
-		importName("wordAgeField", "./word-age.js", "(")
+		if file == "app/js/grownups-member.js" {
+			importName("wordAgeField", "./word-age.js", "(")
+		}
 	case "static/js/family.js":
 		importName("PIN_DIGITS", "./household.js", "}")
 		importName("checkPin", "./household.js", "(")
@@ -172,17 +178,24 @@ func TestBrowserFormLimitsRejectAuthDrift(t *testing.T) {
 	mutate(file, src, mirror, mirror+"\n"+mirror, "PIN mirror: expected ")
 	mutate(file, src, mirror, mirror+"\n{ const PIN_DIGITS = "+pin+"; }", "unexpected PIN_DIGITS binding")
 
-	// grownups.js keeps its PIN validator and word-age field bound to the
-	// modules that own them: a same-name copy keeps every call site and
-	// count unchanged, so only the import origin can catch it.
-	file = "app/js/grownups.js"
-	src = readApp(t, "js/grownups.js")
+	// grownups.js and grownups-member.js keep their PIN validator, and
+	// grownups-member.js its word-age field, bound to the modules that own
+	// them: a same-name copy keeps every call site and count unchanged, so
+	// only the import origin can catch it.
 	pinImport := "import { pinInput, validPin } from './pin-input.js';"
 	localPin := "const validPin = (value) => /^\\d{" + pin + "}$/.test(value);"
-	mutate(file, src, pinImport, "import { pinInput, validPin } from './local-pin.js';", "expected named import of validPin from ./pin-input.js")
-	mutate(file, src, pinImport, "import { pinInput } from './pin-input.js';\n"+localPin, "expected named import of validPin from ./pin-input.js")
-	mutate(file, src, "function memberSheet(", localPin+"\nfunction memberSheet(", "unexpected validPin binding")
-	mutate(file, src, pinImport, "import { validPin, pinInput } from './pin-input.js';", "expected named import of pinInput from ./pin-input.js")
+	for _, c := range []struct{ file, path, anchor string }{
+		{"app/js/grownups.js", "js/grownups.js", "async function settingsTab("},
+		{"app/js/grownups-member.js", "js/grownups-member.js", "export function memberSheet("},
+	} {
+		src = readApp(t, c.path)
+		mutate(c.file, src, pinImport, "import { pinInput, validPin } from './local-pin.js';", "expected named import of validPin from ./pin-input.js")
+		mutate(c.file, src, pinImport, "import { pinInput } from './pin-input.js';\n"+localPin, "expected named import of validPin from ./pin-input.js")
+		mutate(c.file, src, c.anchor, localPin+"\n"+c.anchor, "unexpected validPin binding")
+		mutate(c.file, src, pinImport, "import { validPin, pinInput } from './pin-input.js';", "expected named import of pinInput from ./pin-input.js")
+	}
+	file = "app/js/grownups-member.js"
+	src = readApp(t, "js/grownups-member.js")
 	wordAgeImport := "import { wordAgeField } from './word-age.js';"
 	mutate(file, src, wordAgeImport, "import { wordAgeField } from './word-age-copy.js';", "expected named import of wordAgeField from ./word-age.js")
 	mutate(file, src, wordAgeImport, "const wordAgeField = () => null;", "expected named import of wordAgeField from ./word-age.js")

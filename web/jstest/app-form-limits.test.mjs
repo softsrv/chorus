@@ -103,7 +103,7 @@ for (const mode of ['add', 'edit', 'admin']) {
     const path = mode === 'admin' ? `${hp}/admin-pin` : mode === 'edit' ? `${hp}/family-members/m-1/pin` : `${hp}/family-members`;
     const answer = mode === 'add' ? [201, FAMILY_MEMBER] : mode === 'edit' ? [200, FAMILY_MEMBER] : [200, { set: true }];
     const calls = installFamilyFetch(t, { ...familyRoutes(), [`${mode === 'add' ? 'POST' : 'PUT'} ${path}`]: () => answer });
-    await bootFamilyApp(mode === 'admin' ? '#/grownups/settings' : '#/grownups/family');
+    await bootFamilyApp({ admin: '#/grownups/settings', add: '#/grownups/family', edit: '#/grownups/family/m-1' }[mode]);
     if (mode === 'add') await click(walk($app).find((n) => n.tagName === 'BUTTON' && n.textContent.endsWith('Add a kid')));
     if (mode === 'edit') await click(buttons($app, 'Edit')[0]);
     const pin = field(mode === 'admin' ? $app : document.body, { add: 'Secret code (optional)', edit: 'New secret code (optional)', admin: 'Grown-up PIN' }[mode]);
@@ -140,7 +140,7 @@ test('keypad shows its width and submits only at that width', async () => {
 
 const cases = [
   { title: 'member add', hash: '#/grownups/family', label: 'Name', max: 50, method: 'POST', path: `${hp}/family-members`, key: 'name', missing: 'Please add a name.', open: (app) => click([...app.querySelectorAll('button')].find((b) => b.textContent.endsWith('Add a kid'))) },
-  { title: 'member rename', hash: '#/grownups/family', label: 'Name', max: 50, method: 'PUT', path: `${hp}/family-members/m-1`, key: 'name', missing: 'Please add a name.', open: (app) => click(buttons(app, 'Edit')[0]) },
+  { title: 'member rename', hash: '#/grownups/family/m-1', label: 'Name', max: 50, method: 'PUT', path: `${hp}/family-members/m-1`, key: 'name', missing: 'Please add a name.', open: (app) => click(buttons(app, 'Edit')[0]) },
   { title: 'signup', hash: '#/signup', label: 'Your name', max: 50, method: 'POST', path: '/auth/register', key: 'display_name', missing: 'Please add your name.' },
   { title: 'household save', hash: '#/grownups/settings', label: 'Household name', max: 100, method: 'PUT', path: hp, key: 'name', missing: 'Please add a household name.' },
 ];
@@ -195,7 +195,7 @@ for (const [action, sign] of [['Give stars', 1], ['Take stars', -1]]) {
     clearTokens();
     const path = `${hp}/family-members/m-1/points-adjustments`;
     const calls = installFamilyFetch(t, { ...familyRoutes(), [`POST ${path}`]: () => [200, FAMILY_MEMBER] });
-    await bootFamilyApp('#/grownups/family');
+    await bootFamilyApp('#/grownups/family/m-1');
     await click(buttons($app, 'Stars ±')[0]);
     const wrap = field(document.body, 'How many stars?');
     const amount = wrap.querySelector('input');

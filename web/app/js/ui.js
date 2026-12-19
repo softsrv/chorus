@@ -1,5 +1,5 @@
-import { h, emoji } from './dom.js';
-import { lookFor } from './util.js';
+import { h, emoji, field, input } from './dom.js';
+import { confirmWord, confirmWordMatches, lookFor } from './util.js';
 import { ROUTES } from './nav.js';
 import { LIMITS } from './contract.gen.js';
 
@@ -85,6 +85,35 @@ export function confirmSheet({ title, message, yes = 'Yes', no = 'Cancel', dange
       ],
       onClose: () => resolve(answer),
     });
+  });
+}
+
+// confirmNameSheet guards a step that cannot be undone: the grown-up types
+// the kid's first name (confirmWord) by hand (pasting and dropping text are refused) before
+// the danger button wakes up. Resolves true on yes.
+export function confirmNameSheet({ title, message, name, yes = 'Remove' }) {
+  return new Promise((resolve) => {
+    let answer = false;
+    const want = confirmWord(name);
+    const box = input({ autocomplete: 'off', spellcheck: false, attrs: { autocapitalize: 'off', autocorrect: 'off' } });
+    const typed = field(`Type “${want}” to confirm`, box, 'Type it in yourself, so a stray tap can’t remove anyone.');
+    const ok = h('button', { class: 'btn btn-coral', type: 'submit', text: yes, disabled: true });
+    const sync = () => { ok.disabled = !confirmWordMatches(box.value, name); };
+    const refuse = (e) => { e.preventDefault(); typed.setError('Please type the name instead of pasting it.'); };
+    box.addEventListener('input', () => { typed.setError(''); sync(); });
+    box.addEventListener('paste', refuse);
+    box.addEventListener('drop', refuse);
+    const form = h('form', { class: 'stack', noValidate: true, onsubmit: (e) => {
+      e.preventDefault();
+      if (!confirmWordMatches(box.value, name)) { typed.setError(`That isn’t “${want}”.`); return; }
+      answer = true;
+      s.close();
+    } },
+    message && h('p', { class: 'muted', text: message }),
+    typed,
+    h('div', { class: 'sheet-actions' }, h('button', { class: 'btn btn-soft', type: 'button', text: 'Cancel', onclick: () => s.close() }), ok));
+    const s = sheet({ title, body: form, onClose: () => resolve(answer) });
+    box.focus();
   });
 }
 

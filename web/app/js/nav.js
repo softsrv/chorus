@@ -18,6 +18,9 @@ export const memberRoute = (id) => `#/m/${encodeURIComponent(id)}`;
 
 export const grownupsRoute = (tab) => (tab ? `${ROUTES.grownups}/${encodeURIComponent(tab)}` : ROUTES.grownups);
 
+// grownupsMemberRoute is one kid's page in the grown-ups' Family tab.
+export const grownupsMemberRoute = (id) => `${grownupsRoute('family')}/${encodeURIComponent(id)}`;
+
 let render = () => {};
 
 export function onNavigate(fn) { render = fn; }

@@ -457,3 +457,24 @@ export function runeLength(text) {
 export function questNotesLength(description, rewards = []) {
   return runeLength(formatQuestNotes(description, rewards));
 }
+
+// confirmWord is what a grown-up types to confirm removing a kid: the first
+// word of their name, split where the server trims (Go's spaces, via goTrim
+// and isGoSpace). A name the browser cannot show as typeable text (only
+// format characters such as U+FEFF) falls back to the word "remove", so the
+// kid can still be removed.
+export function confirmWord(name) {
+  const trimmed = goTrim(String(name || ''));
+  let end = 0;
+  while (end < trimmed.length && !isGoSpace(trimmed.charCodeAt(end))) end++;
+  const word = trimmed.slice(0, end);
+  return /[\p{L}\p{N}\p{S}]/u.test(word) ? word : 'remove';
+}
+
+// confirmWordMatches says whether what was typed is the kid's confirm word,
+// ignoring case and the spaces around it. Empty input never matches.
+export function confirmWordMatches(typed, name) {
+  const norm = (s) => s.normalize('NFC').toLocaleLowerCase();
+  const got = goTrim(String(typed || ''));
+  return got !== '' && norm(got) === norm(confirmWord(name));
+}

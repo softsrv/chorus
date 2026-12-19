@@ -17,6 +17,18 @@ export function h(tag, props = {}, ...children) {
   return node;
 }
 
+// svg builds an SVG element: every prop is an attribute, and children are
+// elements or text, as with h().
+const SVG_NS = 'http://www.w3.org/2000/svg';
+export function svg(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [a, v] of Object.entries(attrs || {})) {
+    if (v !== undefined && v !== null && v !== false) node.setAttribute(a, String(v));
+  }
+  append(node, children);
+  return node;
+}
+
 function append(node, children) {
   for (const child of children.flat(Infinity)) {
     if (child === null || child === undefined || child === false) continue;

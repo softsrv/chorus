@@ -67,6 +67,7 @@ var APIRoutes = []RouteTypes{
 	{"POST /api/v1/households/{householdID}/family-members/{memberID}/verify", typeFor[verifyMemberPinRequest](), typeFor[memberResponse]()},
 	{"GET /api/v1/households/{householdID}/family-members/{memberID}/points-history", nil, typeFor[listResponse[pointsAwardJSON]]()},
 	{"POST /api/v1/households/{householdID}/family-members/{memberID}/points-adjustments", typeFor[pointsAdjustmentRequest](), typeFor[memberResponse]()},
+	{"GET /api/v1/households/{householdID}/family-members/{memberID}/stars-per-day", nil, typeFor[starsPerDayJSON]()},
 	{"GET /api/v1/households/{householdID}/admin-pin", nil, typeFor[adminPinStatusResponse]()},
 	{"PUT /api/v1/households/{householdID}/admin-pin", typeFor[adminPinRequest](), typeFor[adminPinStatusResponse]()},
 	{"DELETE /api/v1/households/{householdID}/admin-pin", nil, nil},

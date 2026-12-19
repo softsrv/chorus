@@ -22,8 +22,14 @@ var formLimitSites = map[string][]formLimitSite{
 	"app/js/auth.js": {
 		{"function authView/function send", "display_name submit", "const nameMsg = isSignup && textProblem(displayName, @LIMITS.MIN_DISPLAY_NAME_RUNES, LIMITS.MAX_DISPLAY_NAME_RUNES@,"},
 	},
-	"app/js/grownups.js": {
+	"app/js/grownups-member.js": {
 		{"function memberSheet/function send", "name add/rename", "const problem = (!m || n !== accepted.name) && textProblem(n, @LIMITS.MIN_MEMBER_NAME_RUNES, LIMITS.MAX_MEMBER_NAME_RUNES@,"},
+		{"function starsSheet", "reason submit", "const problem = textProblem(why, @LIMITS.MIN_ADJUST_REASON_RUNES, LIMITS.MAX_ADJUST_REASON_RUNES@,"},
+		{"function starsSheet", "amount range", "const amount = field('How many stars?', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_ADJUST_POINTS_MAGNITUDE, max: LIMITS.MAX_ADJUST_POINTS_MAGNITUDE@,"},
+		{"function starsSheet", "amount min submit", "if (!Number.isInteger(n) || n < @LIMITS.MIN_ADJUST_POINTS_MAGNITUDE@) { amount.setError("},
+		{"function starsSheet", "amount max submit", "if (n > @LIMITS.MAX_ADJUST_POINTS_MAGNITUDE@) { amount.setError("},
+	},
+	"app/js/grownups.js": {
 		{"function settingsTab", "household name submit", "busy(saveHh, async () => { const n = goTrim(name.querySelector('input').value); const problem = textProblem(n, @LIMITS.MIN_HOUSEHOLD_NAME_RUNES, LIMITS.MAX_HOUSEHOLD_NAME_RUNES@,"},
 		{"function comboSheet/function send", "name submit", "const problem = textProblem(n, @LIMITS.MIN_COMBO_NAME_RUNES, LIMITS.MAX_COMBO_NAME_RUNES@,"},
 		{"function comboSheet", "bonus min", "const bonus = field('Bonus stars', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_COMBO_BONUS_POINTS@,"},
@@ -47,10 +53,6 @@ var formLimitSites = map[string][]formLimitSite{
 		{"function questSheet/function send", "both ages submit", "const age = inp.validity?.badInput ? undefined : parseAgeLimit(inp.value); return age !== null && age < @LIMITS.MIN_QUEST_AGE@ ? undefined : age;"},
 		{"function rewardSheet/function send", "description submit", "const problem = textProblem(text, @LIMITS.MIN_REWARD_DESCRIPTION_RUNES, LIMITS.MAX_REWARD_DESCRIPTION_RUNES@,"},
 		{"function rewardSheet", "cost min", "const cost = field('Costs (stars)', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_REWARD_COST@,"},
-		{"function starsSheet", "reason submit", "const problem = textProblem(why, @LIMITS.MIN_ADJUST_REASON_RUNES, LIMITS.MAX_ADJUST_REASON_RUNES@,"},
-		{"function starsSheet", "amount range", "const amount = field('How many stars?', input({ type: 'number', inputMode: 'numeric', min: @LIMITS.MIN_ADJUST_POINTS_MAGNITUDE, max: LIMITS.MAX_ADJUST_POINTS_MAGNITUDE@,"},
-		{"function starsSheet", "amount min submit", "if (!Number.isInteger(n) || n < @LIMITS.MIN_ADJUST_POINTS_MAGNITUDE@) { amount.setError("},
-		{"function starsSheet", "amount max submit", "if (n > @LIMITS.MAX_ADJUST_POINTS_MAGNITUDE@) { amount.setError("},
 		{"function vacationSheet", "start max", "const startIn = input({ type: 'date', value: today, min: today, max: @addDays(today, LIMITS.MAX_VACATION_LEAD_DAYS)@,"},
 		{"function vacationSheet", "initial end date", "const endIn = input({ type: 'date', value: @addDays(today, Math.min(7, LIMITS.MAX_VACATION_DAYS) - 1)@,"},
 		{"function vacationSheet/function sync", "end max", "endIn.max = @addDays(startIn.value, LIMITS.MAX_VACATION_DAYS - 1)@;"},
@@ -242,7 +244,7 @@ func browserFormLimitProblems(file, src string, limits map[string]int) []string 
 			}
 			return true
 		}, problem)
-		if file == "app/js/auth.js" || file == "app/js/grownups.js" {
+		if file == "app/js/auth.js" || file == "app/js/grownups.js" || file == "app/js/grownups-member.js" {
 			checkFormLimitImport(text, "textProblem", "./form-limits.js", func(i int) bool {
 				return i+1 < len(text) && text[i+1] == "(" && (i == 0 || text[i-1] != "function")
 			}, problem)
