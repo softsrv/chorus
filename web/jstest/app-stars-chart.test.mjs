@@ -1,10 +1,10 @@
 // The pure helpers behind the grown-ups' stars-per-day chart
-// (web/app/js/stars-chart.js) and the first-name check that guards removing
-// a kid (web/app/js/util.js).
+// (web/app/js/stars-chart.js) and the confirm word that guards removing a kid
+// (web/app/js/util.js).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { areaPath, averageText, chartPoints, linePath, niceMax, starsSummary } from '../app/js/stars-chart.js';
-import { firstName, firstNameMatches } from '../app/js/util.js';
+import { confirmWord, confirmWordMatches } from '../app/js/util.js';
 
 const days = (...stars) => stars.map((s, i) => ({ date: `2026-12-${String(i + 1).padStart(2, '0')}`, stars: s }));
 
@@ -54,17 +54,24 @@ test('chartPoints spreads the days across and scales the stars up', () => {
   assert.deepEqual(chartPoints(days(3), 5).map((p) => p.x), [50]);
 });
 
-test('firstName is the first word of the name', () => {
-  assert.equal(firstName('Sam'), 'Sam');
-  assert.equal(firstName('  Mary Jane Watson '), 'Mary');
-  assert.equal(firstName(''), '');
+test('confirmWord is the first word of the name, split where the server trims', () => {
+  assert.equal(confirmWord('Sam'), 'Sam');
+  assert.equal(confirmWord('  Mary Jane Watson '), 'Mary');
+  assert.equal(confirmWord('Ana\u00a0Lu'), 'Ana');
+  assert.equal(confirmWord('🦄 Bo'), '🦄');
 });
 
-test('firstNameMatches ignores case and surrounding spaces, nothing else', () => {
-  assert.equal(firstNameMatches('sam', 'Sam'), true);
-  assert.equal(firstNameMatches('  MARY ', 'Mary Jane'), true);
-  assert.equal(firstNameMatches('Mary Jane', 'Mary Jane'), false);
-  assert.equal(firstNameMatches('Sa', 'Sam'), false);
-  assert.equal(firstNameMatches('', ''), false);
-  assert.equal(firstNameMatches('Zoë', 'Zoë'), true);
+test('confirmWord falls back to "remove" when the name has nothing typeable', () => {
+  assert.equal(confirmWord('\uFEFF'), 'remove');
+  assert.equal(confirmWord(''), 'remove');
+  assert.equal(confirmWordMatches('Remove', '\uFEFF'), true);
+});
+
+test('confirmWordMatches ignores case and surrounding spaces, nothing else', () => {
+  assert.equal(confirmWordMatches('sam', 'Sam'), true);
+  assert.equal(confirmWordMatches('  MARY ', 'Mary Jane'), true);
+  assert.equal(confirmWordMatches('Mary Jane', 'Mary Jane'), false);
+  assert.equal(confirmWordMatches('Sa', 'Sam'), false);
+  assert.equal(confirmWordMatches('', 'Sam'), false);
+  assert.equal(confirmWordMatches('Zoë', 'Zoe\u0308'), true);
 });

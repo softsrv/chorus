@@ -22,6 +22,7 @@ func TestAPI_StarsPerDay(t *testing.T) {
 	s.deleteHouseholdAfter(h.ID)
 	hp := "/api/v1/households/" + h.ID.String()
 
+	today := time.Now().UTC().Format(time.DateOnly)
 	var sam struct{ ID uuid.UUID }
 	s.expect(http.StatusCreated, "POST", hp+"/family-members", admin.AccessToken, map[string]string{"name": "Sam"}, &sam)
 	s.expect(http.StatusOK, "POST", hp+"/family-members/"+sam.ID.String()+"/points-adjustments", admin.AccessToken,
@@ -36,7 +37,9 @@ func TestAPI_StarsPerDay(t *testing.T) {
 		MemberSince string `json:"member_since"`
 	}
 	s.expect(http.StatusOK, "GET", path, admin.AccessToken, nil, &got)
-	today := time.Now().UTC().Format(time.DateOnly)
+	if time.Now().UTC().Format(time.DateOnly) != today {
+		t.Skip("UTC midnight passed during setup or the read; the expected day moved")
+	}
 	if len(got.Days) != 30 {
 		t.Fatalf("len(days) = %d, want 30", len(got.Days))
 	}

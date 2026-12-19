@@ -54,8 +54,7 @@ func (s *FamilyService) StarsPerDay(ctx context.Context, userID, householdID, me
 	if err != nil {
 		return MemberStarsHistory{}, fmt.Errorf("load household timezone %q: %w", h.Timezone, err)
 	}
-	now := time.Now().In(loc)
-	since := time.Date(now.Year(), now.Month(), now.Day()+1-StarsHistoryDays, 0, 0, 0, 0, loc)
+	days, since := starsHistoryWindow(time.Now(), loc)
 	rows, err := s.q.ListMemberDailyStars(ctx, db.ListMemberDailyStarsParams{
 		Timezone:    h.Timezone,
 		HouseholdID: householdID,
@@ -69,13 +68,28 @@ func (s *FamilyService) StarsPerDay(ctx context.Context, userID, householdID, me
 	for _, r := range rows {
 		earned[r.Day.Time.Format(time.DateOnly)] = r.Stars
 	}
-	days := make([]DailyStars, StarsHistoryDays)
 	for i := range days {
-		d := since.AddDate(0, 0, i).Format(time.DateOnly)
-		days[i] = DailyStars{Date: d, Stars: earned[d]}
+		days[i].Stars = earned[days[i].Date]
 	}
 	return MemberStarsHistory{
 		Days:        days,
 		MemberSince: localDate(m.CreatedAt.Time, loc).Format(time.DateOnly),
 	}, nil
+}
+
+// starsHistoryWindow is the window ending on now's date in loc: its
+// StarsHistoryDays dates, oldest first with 0 stars, and since, the earliest
+// instant to read awards from. The dates are civil dates (stepped as UTC
+// midnights), so a timezone that skips or repeats local midnight cannot repeat
+// or drop a day. Where the first day's midnight does not exist, Go resolves
+// since to an instant next to the gap; awards before the first day's real
+// start land on a date outside the window and are not counted.
+func starsHistoryWindow(now time.Time, loc *time.Location) ([]DailyStars, time.Time) {
+	first := localDate(now, loc).AddDate(0, 0, 1-StarsHistoryDays)
+	since := time.Date(first.Year(), first.Month(), first.Day(), 0, 0, 0, 0, loc)
+	days := make([]DailyStars, StarsHistoryDays)
+	for i := range days {
+		days[i].Date = first.AddDate(0, 0, i).Format(time.DateOnly)
+	}
+	return days, since
 }

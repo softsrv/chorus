@@ -63,6 +63,9 @@ func TestIntegration_StarsPerDay(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StarsPerDay: %v", err)
 	}
+	if time.Now().In(loc).Format(time.DateOnly) != now.Format(time.DateOnly) {
+		t.Skip("Honolulu midnight passed during the test; the expected window moved")
+	}
 	if len(hist.Days) != app.StarsHistoryDays {
 		t.Fatalf("len(Days) = %d, want %d", len(hist.Days), app.StarsHistoryDays)
 	}
@@ -76,8 +79,8 @@ func TestIntegration_StarsPerDay(t *testing.T) {
 			t.Errorf("Days[%d] (%s) = %d stars, want %d", i, d.Date, d.Stars, want[back])
 		}
 	}
-	if today := now.Format(time.DateOnly); hist.MemberSince != today {
-		t.Errorf("MemberSince = %s, want %s", hist.MemberSince, today)
+	if want := kid.CreatedAt.In(loc).Format(time.DateOnly); hist.MemberSince != want {
+		t.Errorf("MemberSince = %s, want %s", hist.MemberSince, want)
 	}
 }
 
