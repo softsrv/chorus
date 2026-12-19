@@ -67,7 +67,7 @@ export async function memberPage(ctx, id) {
     h('section', { class: 'card card-tight gk-danger' },
       h('div', { class: 'gk-danger-text' },
         h('h3', { text: 'Remove from family' }),
-        h('p', { class: 'muted small', text: `Takes away ${m.name} and all their stars and history. You’ll type their first name to be sure.` })),
+        h('p', { class: 'muted small', text: `Takes away ${m.name} and all their stars and history. This cannot be undone.` })),
       remove));
 }
 
