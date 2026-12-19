@@ -22,7 +22,7 @@ const writes = (calls) => calls.filter((c) => c.method !== 'GET');
 const BIRTHDAY = 'Birthday (optional)';
 
 // ── birthdays on the Family tab ─────────────────────────────────────────────
-async function openFamily({ birthday = '2018-03-04', age = 8, birthdays } = {}) {
+async function openFamily({ birthday = '2018-03-04', age = 8, birthdays, hash = '#/grownups/family' } = {}) {
   const calls = installFetch({
     ...familyRoutes(),
     [`GET ${hp}/vacations`]: () => [200, { items: [] }],
@@ -31,9 +31,11 @@ async function openFamily({ birthday = '2018-03-04', age = 8, birthdays } = {}) 
     [`POST ${hp}/family-members`]: (req) => [201, { ...FAMILY_MEMBER, id: 'm-new', name: req.body.name, points: 0 }],
     [`PUT ${hp}/family-members/m-new/birthday`]: (req) => [200, { member_id: 'm-new', birthday: req.body.birthday, age: 5, word_age: null }],
   });
-  await bootFamilyApp('#/grownups/family');
+  await bootFamilyApp(hash);
   return calls;
 }
+// openKid opens the kid's own page, where Edit lives.
+const openKid = (opts = {}) => openFamily({ ...opts, hash: '#/grownups/family/m-1' });
 
 test('each kid shows their age, or that no birthday is set', async () => {
   await openFamily();
@@ -44,7 +46,7 @@ test('each kid shows their age, or that no birthday is set', async () => {
 });
 
 test('editing a kid shows their birthday and sends it only when it changes', async () => {
-  let calls = await openFamily();
+  let calls = await openKid();
   await click(editButtons()[0]);
   let s = sheetNode();
   const bday = field(s, BIRTHDAY).querySelector('input');
@@ -54,7 +56,7 @@ test('editing a kid shows their birthday and sends it only when it changes', asy
   assert.equal(writes(calls).length, 0, 'an unchanged birthday is not sent');
 
   ({ $app } = installFamilyBrowser());
-  calls = await openFamily();
+  calls = await openKid();
   await click(editButtons()[0]);
   s = sheetNode();
   field(s, BIRTHDAY).querySelector('input').value = '2017-06-01';
@@ -63,7 +65,7 @@ test('editing a kid shows their birthday and sends it only when it changes', asy
 });
 
 test('clearing a birthday sends null', async () => {
-  const calls = await openFamily();
+  const calls = await openKid();
   await click(editButtons()[0]);
   const s = sheetNode();
   field(s, BIRTHDAY).querySelector('input').value = '';
@@ -72,7 +74,7 @@ test('clearing a birthday sends null', async () => {
 });
 
 test('a birthday in the future is refused on the field and nothing is sent', async () => {
-  const calls = await openFamily();
+  const calls = await openKid();
   await click(editButtons()[0]);
   const s = sheetNode();
   field(s, BIRTHDAY).querySelector('input').value = '2999-01-01';
@@ -82,7 +84,7 @@ test('a birthday in the future is refused on the field and nothing is sent', asy
 });
 
 test('a server 422 on birthday shows on the field', async () => {
-  const calls = await openFamily();
+  const calls = await openKid();
   calls.length = 0;
   installFetch({
     ...familyRoutes(),
@@ -111,7 +113,7 @@ test('adding a kid with a birthday creates them, then sets the birthday on the n
 });
 
 test('when birthdays cannot load, the row says so and the edit sheet leaves the birthday alone', async () => {
-  const calls = await openFamily({ birthdays: () => [500, { error: { code: 'internal', message: 'Oops.' } }] });
+  const calls = await openKid({ birthdays: () => [500, { error: { code: 'internal', message: 'Oops.' } }] });
   assert.match($app.textContent, /🎂 \?/);
   await click(editButtons()[0]);
   const s = sheetNode();

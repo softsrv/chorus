@@ -24,7 +24,7 @@ const editButtons = () => walk($app).filter((n) => n.tagName === 'BUTTON' && n.t
 const writes = (calls) => calls.filter((c) => c.method !== 'GET' && c.path !== '/auth/refresh');
 const boxOf = (s) => field(s, WORD_AGE).querySelector('input');
 
-async function openFamily({ wordAge = null, birthdays, putWordAge } = {}) {
+async function openFamily({ wordAge = null, birthdays, putWordAge, hash = '#/grownups/family' } = {}) {
   const calls = installFetch({
     ...familyRoutes(),
     [`GET ${hp}/vacations`]: () => [200, { items: [] }],
@@ -34,12 +34,12 @@ async function openFamily({ wordAge = null, birthdays, putWordAge } = {}) {
     [`PUT ${hp}/family-members/m-1`]: (req) => [200, { ...FAMILY_MEMBER, name: req.body.name }],
     [`POST ${hp}/family-members`]: (req) => [201, { ...FAMILY_MEMBER, id: 'm-new', name: req.body.name, points: 0 }],
   });
-  await bootFamilyApp('#/grownups/family');
+  await bootFamilyApp(hash);
   return calls;
 }
 
 async function openEdit(opts) {
-  const calls = await openFamily(opts);
+  const calls = await openFamily({ ...opts, hash: '#/grownups/family/m-1' }); // Edit lives on the kid's own page
   await click(editButtons()[0]);
   return { calls, s: sheetNode() };
 }

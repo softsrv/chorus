@@ -457,3 +457,17 @@ export function runeLength(text) {
 export function questNotesLength(description, rewards = []) {
   return runeLength(formatQuestNotes(description, rewards));
 }
+
+// firstName is the first word of a kid's name: what a grown-up types to
+// confirm removing them.
+export function firstName(name) {
+  return String(name || '').trim().split(/\s+/)[0] || '';
+}
+
+// firstNameMatches says whether what was typed is the kid's first name,
+// ignoring case and the spaces around it.
+export function firstNameMatches(typed, name) {
+  const want = firstName(name);
+  const norm = (s) => s.normalize('NFC').toLocaleLowerCase();
+  return want !== '' && norm(String(typed || '').trim()) === norm(want);
+}

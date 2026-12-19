@@ -57,6 +57,59 @@ func (q *Queries) InsertPointsAward(ctx context.Context, arg InsertPointsAwardPa
 	return i, err
 }
 
+const listMemberDailyStars = `-- name: ListMemberDailyStars :many
+SELECT (earned_at AT TIME ZONE $1::text)::date AS day,
+       SUM(points)::bigint AS stars
+FROM points_awards
+WHERE household_id = $2
+  AND member_id = $3
+  AND points > 0
+  AND earned_at >= $4
+GROUP BY day
+ORDER BY day
+`
+
+type ListMemberDailyStarsParams struct {
+	Timezone    string             `json:"timezone"`
+	HouseholdID uuid.UUID          `json:"household_id"`
+	MemberID    uuid.UUID          `json:"member_id"`
+	Since       pgtype.Timestamptz `json:"since"`
+}
+
+type ListMemberDailyStarsRow struct {
+	Day   pgtype.Date `json:"day"`
+	Stars int64       `json:"stars"`
+}
+
+// The stars a member earned on each household-local day from since on: every
+// credit (quests, bonuses, a grown-up's gift). Spending on rewards and a
+// grown-up's take-back are not earning, so negative rows are left out. Days
+// with nothing earned have no row.
+func (q *Queries) ListMemberDailyStars(ctx context.Context, arg ListMemberDailyStarsParams) ([]ListMemberDailyStarsRow, error) {
+	rows, err := q.db.Query(ctx, listMemberDailyStars,
+		arg.Timezone,
+		arg.HouseholdID,
+		arg.MemberID,
+		arg.Since,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMemberDailyStarsRow{}
+	for rows.Next() {
+		var i ListMemberDailyStarsRow
+		if err := rows.Scan(&i.Day, &i.Stars); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listMemberPointsAwards = `-- name: ListMemberPointsAwards :many
 SELECT id, household_id, member_id, kind, reason, points, earned_at, created_at FROM points_awards
 WHERE household_id = $1 AND member_id = $2

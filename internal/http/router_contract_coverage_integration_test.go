@@ -297,6 +297,7 @@ func driveFamilyRoutes(t *testing.T, s *testServer) {
 	ap := hp + "/family-members/" + ava.ID.String()
 	s.expect(http.StatusOK, "POST", ap+"/points-adjustments", tok, map[string]any{"points": 120}, nil)
 	s.expect(http.StatusOK, "GET", ap+"/points-history", tok, nil, nil)
+	s.expect(http.StatusOK, "GET", ap+"/stars-per-day", tok, nil, nil)
 	s.expect(http.StatusNoContent, "DELETE", hp+"/family-members/"+temp.ID.String(), tok, nil, nil)
 
 	// Quests.

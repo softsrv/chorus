@@ -34,3 +34,12 @@ test('grownupsRoute gives the bare route or one tab', () => {
     assert.deepEqual(route(), { name: 'grownups', args: [tab] });
   }
 });
+
+test('grownupsMemberRoute is a kid under the Family tab, and route() reads it back', async () => {
+  const { grownupsMemberRoute } = await import('../app/js/nav.js');
+  assert.equal(grownupsMemberRoute('m-1'), '#/grownups/family/m-1');
+  for (const id of ['01a23316-c78f', 'a b/c?d#e']) {
+    globalThis.location = { hash: grownupsMemberRoute(id) };
+    assert.deepEqual(route(), { name: 'grownups', args: ['family', id] });
+  }
+});

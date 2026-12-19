@@ -163,6 +163,7 @@ export function familyRoutes({ household = FAMILY_HOUSEHOLD, members = [FAMILY_M
     routes[`GET ${hp}/family-members/${m.id}/upcoming-quests`] = none;
     routes[`GET ${hp}/family-members/${m.id}/points-history`] = none;
     routes[`GET ${hp}/family-members/${m.id}/reward-redemptions/pending`] = none;
+    routes[`GET ${hp}/family-members/${m.id}/stars-per-day`] = () => [200, { days: [{ date: '2025-01-01', stars: 0 }], member_since: '2025-01-01' }];
   }
   return routes;
 }

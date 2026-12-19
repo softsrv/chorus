@@ -26,6 +26,7 @@ type familyServicer interface {
 	ListBirthdays(ctx context.Context, userID, householdID uuid.UUID, adminPin string) ([]app.MemberBirthday, error)
 	Verify(ctx context.Context, userID, householdID, memberID uuid.UUID, pin string) (app.Member, error)
 	PointsHistory(ctx context.Context, userID, householdID, memberID uuid.UUID, memberPin, adminPin string, limit, offset int32) ([]app.PointsAward, error)
+	StarsPerDay(ctx context.Context, userID, householdID, memberID uuid.UUID, adminPin string) (app.MemberStarsHistory, error)
 	AdjustPoints(ctx context.Context, userID, householdID, memberID uuid.UUID, in app.AdjustPointsInput, adminPin string) (app.Member, error)
 	AdminPinSet(ctx context.Context, userID, householdID uuid.UUID) (bool, error)
 	SetAdminPin(ctx context.Context, userID, householdID uuid.UUID, newPin, currentAdminPin string) error
@@ -124,6 +125,27 @@ type birthdayJSON struct {
 	Birthday *string   `json:"birthday"`
 	Age      *int32    `json:"age"`
 	WordAge  *int32    `json:"word_age"`
+}
+
+// dailyStarsJSON is what a member earned on one household-local day.
+type dailyStarsJSON struct {
+	Date  string `json:"date"`
+	Stars int64  `json:"stars"`
+}
+
+// starsPerDayJSON is a member's stars per day for the grown-ups: days oldest
+// first ending today, and the household-local date the member was added.
+type starsPerDayJSON struct {
+	Days        []dailyStarsJSON `json:"days"`
+	MemberSince string           `json:"member_since"`
+}
+
+func toStarsPerDayJSON(s app.MemberStarsHistory) starsPerDayJSON {
+	days := mapSlice(s.Days, func(d app.DailyStars) dailyStarsJSON { return dailyStarsJSON{Date: d.Date, Stars: d.Stars} })
+	if days == nil {
+		days = []dailyStarsJSON{}
+	}
+	return starsPerDayJSON{Days: days, MemberSince: s.MemberSince}
 }
 
 func toBirthdayJSON(b app.MemberBirthday) birthdayJSON {
@@ -494,6 +516,22 @@ func (h *FamilyMemberHandler) PointsHistory(w http.ResponseWriter, r *http.Reque
 	respond.JSON(r.Context(), w, http.StatusOK, listResponse[pointsAwardJSON]{
 		Items: mapSlice(awards, toPointsAward),
 	})
+}
+
+// StarsPerDay returns the stars a member earned on each of the last days, for
+// the grown-ups' member page.
+// GET /api/v1/households/{householdID}/family-members/{memberID}/stars-per-day
+func (h *FamilyMemberHandler) StarsPerDay(w http.ResponseWriter, r *http.Request) {
+	hid, mid, ok := parseMemberIDs(w, r)
+	if !ok {
+		return
+	}
+	hist, err := h.svc.StarsPerDay(r.Context(), currentUser(r), hid, mid, r.Header.Get("X-Admin-PIN"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	respond.JSON(r.Context(), w, http.StatusOK, toStarsPerDayJSON(hist))
 }
 
 // AdjustPoints adds or removes an admin's points for a member and returns

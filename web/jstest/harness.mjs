@@ -100,6 +100,7 @@ export function installBrowser() {
   const byId = {};
   const document = {
     createElement: (t) => new Element(t),
+    createElementNS: (_ns, t) => new Element(t),
     createTextNode: (d) => new Text(String(d)),
     body: new Element('body'),
     getElementById: (id) => (byId[id] ||= new Element('div')),

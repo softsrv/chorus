@@ -375,6 +375,11 @@ type Querier interface {
 	// and quests without limits never appear. Only this household's members are
 	// read.
 	ListIneligibleMemberIDs(ctx context.Context, arg ListIneligibleMemberIDsParams) ([]ListIneligibleMemberIDsRow, error)
+	// The stars a member earned on each household-local day from since on: every
+	// credit (quests, bonuses, a grown-up's gift). Spending on rewards and a
+	// grown-up's take-back are not earning, so negative rows are left out. Days
+	// with nothing earned have no row.
+	ListMemberDailyStars(ctx context.Context, arg ListMemberDailyStarsParams) ([]ListMemberDailyStarsRow, error)
 	ListMemberPendingRedemptions(ctx context.Context, arg ListMemberPendingRedemptionsParams) ([]RewardRedemption, error)
 	ListMemberPointsAwards(ctx context.Context, arg ListMemberPointsAwardsParams) ([]PointsAward, error)
 	// The member's approved requests, newest approval first. Each row carries

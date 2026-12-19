@@ -6,6 +6,7 @@
 //   #/home        who's here? (member picker)
 //   #/m/<id>      one family member's page
 //   #/grownups[/<tab>]
+//   #/grownups/family/<id>  one kid's page for the grown-ups
 import { api, hasStoredSession, refresh, session } from './api.js';
 import { h, mount } from './dom.js';
 import { authView, forgotView, landingView, resetView, signOut, verifyLinkView, verifyView } from './auth.js';
@@ -106,7 +107,7 @@ async function render() {
 
   if (name === 'home') homeView(root);
   else if (name === 'm' && args[0]) await memberView(root, args[0]);
-  else if (name === 'grownups') await grownupsView(root, args[0]);
+  else if (name === 'grownups') await grownupsView(root, args[0], args[1]);
   else go(ROUTES.home);
 }
 
