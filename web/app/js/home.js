@@ -61,7 +61,7 @@ export function homeView(root) {
     h('main', {},
       h('div', { class: 'picker-head' },
         h('h1', { text: members.length ? 'Who’s ready for a quest?' : 'Welcome to QuestParty!' }),
-        h('p', { text: members.length ? 'Tap your picture to jump in.' : store.household?.name || '' })),
+        !members.length && h('p', { text: store.household?.name || '' })),
       members.length
         ? h('div', { class: 'picker-grid' }, tiles)
         : h('div', { class: 'page narrow' }, empty('🐣', 'No family members yet', 'Add your kids in the grown-ups area and they’ll show up right here.',
