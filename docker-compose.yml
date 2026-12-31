@@ -56,7 +56,7 @@ services:
     networks: [backend, default]
 
   smtp4dev:
-    image: rnwood/smtp4dev:3.16.1@sha256:211a60c1a4f51ff7ace4a35de055797348994b0e84ab36734991235f90f9ac75
+    image: rnwood/smtp4dev:3.21.2@sha256:5f0564ecfb6b77c59987e8186a197efb408f61d64a7637b5ed4525aa45519933
     ports:
       - "127.0.0.1:5080:80"     # web UI: read verification / reset emails here
     networks: [backend, default]
